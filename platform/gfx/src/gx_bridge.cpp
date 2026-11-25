@@ -32,12 +32,15 @@ extern "C" void swv_gfx_get_stats(SwvGfxStats* out) {
   out->tex_invalidations = g_stats.texInvalidations;
 }
 
+// `(a, b)` -> `, a, b` (and `()` -> nothing) for gx_trace_call
+#define SWV_TRACE_ARGS(...) __VA_OPT__(, ) __VA_ARGS__
 // FIFO-writing pass-through. (These macros must not forward `name` to SWV_GAME: a forwarded parameter is
 // macro-expanded, i.e. renamed to aurora_<name>; see bridge.hpp.)
 #define PASS(ret, name, params, args)                                                                          \
   extern "C" ret swvg_##name params __asm__(SWV_LABEL_PREFIX #name);                                           \
   extern "C" ret swvg_##name params {                                                                          \
     gx_pre(#name);                                                                                             \
+    gx_trace_call(#name SWV_TRACE_ARGS args);                                                                  \
     return name args;                                                                                          \
   }
 // no FIFO traffic (pure computation / object setup / queries)
@@ -78,8 +81,22 @@ PASS(void, GXSetCopyFilter, (GXBool aa, const u8 pattern[12][2], GXBool vf, cons
      (aa, pattern, vf, vfilter))
 PASS(void, GXSetPixelFmt, (GXPixelFmt pix, GXZFmt16 z), (pix, z))
 PASS(void, GXSetTexCopySrc, (u16 l, u16 t, u16 w, u16 h), (l, t, w, h))
-PASS(void, GXSetTexCopyDst, (u16 w, u16 h, GXTexFmt fmt, GXBool mip), (w, h, fmt, mip))
-PASS(void, GXCopyTex, (void* dest, GXBool clear), (dest, clear))
+// EFB -> texture copies. aurora keeps each copy on the GPU keyed by its destination pointer and serves any
+// later GXLoadTexObj of that pointer from it, for as long as the program runs. The bridge records the
+// destinations so that a copy can be dropped once the CPU rewrites that memory (gx_texobj.cpp).
+static u32 s_copyDstBytes;
+SWV_GAME(void, GXSetTexCopyDst, (u16 w, u16 h, GXTexFmt fmt, GXBool mip)) {
+  gx_pre("GXSetTexCopyDst");
+  gx_trace_call("GXSetTexCopyDst", w, h, fmt, mip);
+  s_copyDstBytes = GXGetTexBufferSize(w, h, fmt, GX_FALSE, 0);
+  GXSetTexCopyDst(w, h, fmt, mip);
+}
+SWV_GAME(void, GXCopyTex, (void* dest, GXBool clear)) {
+  gx_pre("GXCopyTex");
+  gx_trace_call("GXCopyTex", dest, clear);
+  tex_note_copy(dest, s_copyDstBytes);
+  GXCopyTex(dest, clear);
+}
 NOPRE(u16, GXGetNumXfbLines, (u16 efbHeight, f32 yScale), (efbHeight, yScale))
 NOPRE(f32, GXGetYScaleFactor, (u16 efbHeight, u16 xfbHeight), (efbHeight, xfbHeight))
 

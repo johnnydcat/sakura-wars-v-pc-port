@@ -212,8 +212,11 @@ void replay_bytes(const u8* p, u32 n) {
   }
 }
 
+} // namespace
+
 // SWV_DUMP_PRIMS=N: log every immediate-mode primitive of presented frame N (type, vertex count and size, and
-// the first vertex's leading position floats and following bytes), for draw-order / geometry debugging.
+// the first vertex's leading position floats and following bytes), for draw-order / geometry debugging; the
+// GX entry points log their calls in that frame too (gx_trace_call).
 bool dump_prims_now() {
   static const long frame = [] {
     const char* v = std::getenv("SWV_DUMP_PRIMS");
@@ -222,6 +225,7 @@ bool dump_prims_now() {
   return frame >= 0 && g_stats.frames == static_cast<unsigned>(frame);
 }
 
+namespace {
 void dump_prim(u8 prim, u8 fmt, u16 nverts, u32 vsize, const u8* b) {
   auto f32be = [](const u8* p) {
     const u32 u = u32(p[0]) << 24 | u32(p[1]) << 16 | u32(p[2]) << 8 | p[3];
@@ -285,6 +289,8 @@ inline void put_bytes(const u8* b, u32 n) {
 }
 
 } // namespace
+
+bool vtx_in_display_list() { return s_inDL; }
 
 void vtx_init() {
   std::memset(s_vcd, 0, sizeof(s_vcd));

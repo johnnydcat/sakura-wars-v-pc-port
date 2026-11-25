@@ -106,12 +106,8 @@ colours render correctly (caution window, `n1_caution.png`).
 * Pre-swapped constants (`f8 = 0x10000000`, `fC = 1` relocation flags) were fixed where found; a generic scan is
   still missing.
 
-* ADV message window in episode 1 (new game): only the portrait ring is visible, the window body is not. In
-  episode 2 (after loading a save) the windows render. Findings so far: `HySprData_DrawQuads` emits the window
-  quads every frame (white vertex colour, texture 0 = a 256x256 CI8 with the game's two-IA8-TLUT RGBA mode; the
-  dumped texture decodes correctly: beige body with alpha ~0.84, gold ring), and the sort-key, fade and texture paths check
-  out. A `SWV_DUMP_PRIMS` dump of one episode-1 frame showed only background and bust tiles (that frame may have
-  preceded the window: frame timing varies between runs). Not resolved.
+* ~~ADV message window in episode 1 (new game): only the portrait ring is visible~~ Fixed, see "Fixed: ADV
+  message window missing after New Game (stale EFB copy)" at the end of this file.
 * `SWV_DUMP_PRIMS=N` (platform/gfx) logs every primitive of presented frame N (type, vertex count/size, first
   vertices) for draw debugging.
 
@@ -252,3 +248,57 @@ All decomp edits are under `#ifdef TARGET_PC` or exact-token macros (`SWV_SWAP32
   `build build-gfx32`: 0 (1257 sites).
 * `tools/rvl_test`: 151/151.
 * Matching build: `build/SAKENS/main.dol` = `bcac2ab28662d7cb7460a520d5e90cf8e5d4aa60`.
+
+## Fixed: ADV message window missing after New Game (stale EFB copy)
+
+Symptom: after New Game the ADV message window (frame, body and gold ring) was not drawn; only the portrait was.
+After Load Game the same windows rendered. This happens in any episode: loading the early episode-1 save
+(`save_ep1`, 00:11) also showed the window. So the trigger was the New Game path, not the episode.
+
+Evidence:
+* `SWV_DUMP_PRIMS` now also logs every pass-through GX call of the frame with its arguments, plus each
+  `GXLoadTexObj`/`GXLoadTlut` (data pointer, size, format, TLUT entries). A New Game frame and a Load frame
+  with the window were compared. The GX calls for the window are identical: two TLUT loads, the 256x256 C8
+  texture on maps 0/1, the same four TEV stages, blend, z mode, alpha compare and konst colours, and the same
+  quads (white, z -552). Only the texture's address differs (New Game `0x911ee880`, Load `0x9110d880`).
+* gdb on `GXCopyTex` (New Game run): the prologue's glare filter (`HyEnv_GlareFilterCallback` →
+  `IzGlare_Draw`, frames 10800-10951, the cherry-blossom scene) copies the EFB into heap buffers `0x911ce800`,
+  `0x911de840` and `0x911ee880` every frame. At frame 11029 the loader thread builds the window texture
+  (`GnuTexture_Phase2Pre` → `HyTexture_ctor` → `HyTexUnit_ctor2` → `IzStdMemcpyStore` → `DCStoreRange
+  0x911ee450+0x10440`) in the freed glare buffer: its TLUTs are at `0x911ee480`/`0x911ee680` and its texels at
+  `0x911ee880`.
+* aurora keeps every EFB copy keyed only by its destination pointer (`g_gxState.copyTextures`) and never drops
+  it. `resolve_sampled_textures` then treated the C8 window texture as a palette lookup of the old glare copy
+  (`resolve_dynamic_palette_texture`), so the quads were drawn with stale, transparent texels. The Load path
+  never runs the glare filter, so nothing is left at those addresses.
+
+Fix (platform layer, `platform/gfx`): the bridge records each `GXCopyTex` destination and its size (from
+`GXSetTexCopyDst`). A DC flush or store that overlaps a recorded destination (`swv_gfx_invalidate_range`)
+means the CPU has rewritten that memory, so the copy is marked stale. The bridge then calls aurora's
+`GXDestroyCopyTex` on the GX thread, before the next `GXLoadTexObj` or at present, outside display-list
+recording. A new `GXCopyTex` to the same address cancels a pending eviction. This matches the hardware, where
+the CPU's writes replace the copied texels. Files: `platform/gfx/src/gx_bridge.cpp` (`GXSetTexCopyDst`,
+`GXCopyTex`, GX call trace in `PASS`), `gx_texobj.cpp` (`tex_note_copy`, stale-copy eviction, load traces),
+`gx_vertex.cpp` (`dump_prims_now` exported, `vtx_in_display_list`), `bridge.hpp`. No decomp change; the
+matching build is unchanged. The run logs `GX: EFB copy at 0x911ce800/0x911de840/0x911ee880 dropped`
+once each after the prologue. The window renders from its first line ("(Wow, so that's Sakura Shinguji...)").
+The Load path is unchanged.
+
+Other instances of the bug class (a GPU-side cache keyed by a game address that outlives the memory):
+* The bridge's `GXTexObj`/`GXTlutObj` side tables are keyed by address too, but they compare a snapshot of
+  the object bytes and are re-versioned by `GXInvalidateTexAll` every frame (aurora then re-hashes the
+  data), so they are safe.
+* Vertex arrays are re-emitted after each frame begins.
+* aurora's pointer-keyed texture replacements are not used.
+* Not covered: a copy buffer reused by data that arrives without any DC flush or store (for example a DVD
+  read, which the game prepares with `DCInvalidateRange`; that call is not hooked, because games call it on
+  copy buffers before reading them). No such case has been seen.
+
+Screenshot tooling: `import -window` of a covered window is black, and another agent's game window was
+covering this one. The scratchpad's `w1/redirect.py PID` composite-redirects the game's X window (offscreen
+backing pixmap, `XCompositeRedirectWindow`), so screenshots work while other windows cover it.
+`w1/run.sh LOG ARGS...` wraps a run with it. New Game sequence (fresh save dir): `--input 2500:a:8 --input
+3000:a:8 --input-every 9200:400:a`; the first ADV window appears around frame 14000.
+
+Checks: `tools/abi_check.py build-w1` 0, `--O0` 0; `tools/gfx_test/sdk_abi_check.py build-w1 build-w1` 0
+mismatched calls (129 bridge functions, 1111 sites).

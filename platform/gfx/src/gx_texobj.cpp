@@ -23,6 +23,7 @@
 #include "swv/gfx.h"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -71,6 +72,24 @@ u32 s_epoch = 1;  // bumped by GXInvalidateTexAll
 // thread inside a frame and outside display-list recording: retired objects are destroyed at present time.
 std::vector<GXTexObj> s_retiredTex;
 std::vector<GXTlutObj> s_retiredTlut;
+// GXCopyTex destinations aurora serves from its GPU-side EFB copies (destination -> byte size), and the
+// ones whose memory the CPU has rewritten since (a DC flush/store overlapped them). aurora never forgets a
+// copy: when the game frees a copy buffer and its heap later hands the same address to a texture it builds
+// on the CPU, every GXLoadTexObj of that texture would sample the old EFB copy instead (the ADV message
+// window after the prologue's glare filter). On the Wii the CPU's writes simply replace the copied texels.
+std::unordered_map<const void*, u32> s_copies;
+std::vector<const void*> s_staleCopies;
+std::atomic<bool> s_haveStaleCopies{false};
+
+// caller holds s_mutex; GX thread, frame open, not recording a display list (GXDestroyCopyTex writes the FIFO)
+void evict_stale_copies_locked() {
+  for (const void* dest : s_staleCopies) {
+    SWV_LOG_LIMITED(16, "GX: EFB copy at %p dropped: the CPU rewrote that memory", dest);
+    GXDestroyCopyTex(const_cast<void*>(dest));
+  }
+  s_staleCopies.clear();
+  s_haveStaleCopies.store(false, std::memory_order_relaxed);
+}
 
 constexpr GXTexFilter kHwToFilter[8] = {GX_NEAR,   GX_NEAR_MIP_NEAR, GX_NEAR_MIP_LIN, GX_NEAR,
                                         GX_LINEAR, GX_LIN_MIP_NEAR,  GX_LIN_MIP_LIN,  GX_NEAR};
@@ -190,6 +209,9 @@ TlutEntry& tlut_entry(const void* gobj) {
 
 void tex_flush_retired() {
   std::lock_guard lk(s_mutex);
+  if (!vtx_in_display_list()) {
+    evict_stale_copies_locked();
+  }
   for (auto& o : s_retiredTex) {
     GXDestroyTexObj(&o);
   }
@@ -206,8 +228,33 @@ void tex_invalidate_all() {
   ++g_stats.texInvalidations;
 }
 
+void tex_note_copy(const void* dest, u32 bytes) {
+  std::lock_guard lk(s_mutex);
+  s_copies[dest] = bytes ? bytes : 1;
+  // a copy made after the CPU wrote the memory is the newer content
+  std::erase(s_staleCopies, dest);
+}
+
+void tex_evict_stale_copies() {
+  if (!s_haveStaleCopies.load(std::memory_order_relaxed) || vtx_in_display_list()) {
+    return;
+  }
+  std::lock_guard lk(s_mutex);
+  evict_stale_copies_locked();
+}
+
 void tex_invalidate_range(uintptr_t lo, uintptr_t hi) {
   std::lock_guard lk(s_mutex);
+  for (auto it = s_copies.begin(); it != s_copies.end();) {
+    const auto d = reinterpret_cast<uintptr_t>(it->first);
+    if (d < hi && lo < d + it->second) {
+      s_staleCopies.push_back(it->first);
+      s_haveStaleCopies.store(true, std::memory_order_relaxed);
+      it = s_copies.erase(it);
+    } else {
+      ++it;
+    }
+  }
   for (auto& [k, e] : s_tex) {
     if (e.live && e.lo < hi && lo < e.hi) {
       e.epoch = 0;  // stale: never equal to s_epoch
@@ -314,6 +361,7 @@ SWV_GAME(u32, GXGetTexObjTlut, (const void* obj)) { return static_cast<const Gam
 
 SWV_GAME(void, GXLoadTexObj, (void* obj, GXTexMapID id)) {
   gx_pre("GXLoadTexObj");
+  tex_evict_stale_copies();  // before this load can resolve to a stale copy
   std::unique_lock lk(s_mutex);
   TexEntry& e = entry(obj);
   if (e.epoch != s_epoch) {
@@ -322,6 +370,12 @@ SWV_GAME(void, GXLoadTexObj, (void* obj, GXTexMapID id)) {
     e.epoch = s_epoch;
   }
   GXTexObj copy = e.obj;
+  if (dump_prims_now()) [[unlikely]] {
+    const GameTexObj& g = e.snap;
+    std::fprintf(stderr, "[gx] GXLoadTexObj %p map %u: data %#x %ux%u fmt %u tlut %u mode0 %#x mode1 %#x flags %u\n", obj,
+                 unsigned(id), g.image3, bits(g.image0, 0, 10) + 1, bits(g.image0, 10, 10) + 1, g.fmt, g.tlutName,
+                 g.mode0, g.mode1, g.flags);
+  }
   ++g_trace.texLoads[GXGetTexObjFmt(&copy) & 15];
   lk.unlock();
   GXLoadTexObj(&copy, id);
@@ -353,6 +407,11 @@ SWV_GAME(void, GXLoadTlut, (const void* obj, u32 idx)) {
     e.epoch = s_epoch;
   }
   GXTlutObj copy = e.obj;
+  if (dump_prims_now()) [[unlikely]] {
+    const u8* d = reinterpret_cast<const u8*>(static_cast<uintptr_t>(e.snap.loadTlut0));
+    std::fprintf(stderr, "[gx] GXLoadTlut %p -> %u: data %p fmt %u n %u first %02x%02x %02x%02x\n", obj, idx, d,
+                 bits(e.snap.tlut, 10, 2), e.snap.numEntries, d ? d[0] : 0, d ? d[1] : 0, d ? d[2] : 0, d ? d[3] : 0);
+  }
   lk.unlock();
   GXLoadTlut(&copy, idx);
 }

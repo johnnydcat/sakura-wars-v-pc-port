@@ -23,6 +23,8 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstring>
+#include <cstdio>
+#include <type_traits>
 
 #define SWV_STR2_(x) #x
 #define SWV_STR_(x) SWV_STR2_(x)
@@ -62,11 +64,14 @@ inline void gx_pre(const char* who) {
   }
 }
 void vtx_frame_begun();          // a new aurora frame was begun (array emission must be redone)
+bool vtx_in_display_list();      // between GXBeginDisplayList and GXEndDisplayList
 
 // gx_texobj.cpp
 void tex_invalidate_all();       // GXInvalidateTexAll
 void tex_flush_retired();        // destroy replaced aurora objects (GX thread, frame open, no DL)
 void tex_invalidate_range(uintptr_t lo, uintptr_t hi);
+void tex_note_copy(const void* dest, u32 bytes); // GXCopyTex: aurora now serves `dest` from its EFB copy
+void tex_evict_stale_copies();   // drop EFB copies whose memory the CPU rewrote (GX thread, frame open, no DL)
 
 // vi.cpp
 bool on_gx_thread();
@@ -85,5 +90,35 @@ struct Trace {
 };
 inline Trace g_trace{};
 bool trace_gx();
+
+// SWV_DUMP_PRIMS=N (gx_vertex.cpp): true while presented frame N is being built. The pass-through GX entry
+// points then also log their name and arguments (gx_trace_call), so the dump shows the full GX state per draw.
+bool dump_prims_now();
+inline void gx_trace_arg(char*& p, char* e, float v) { p += std::snprintf(p, e - p, " %g", v); }
+inline void gx_trace_arg(char*& p, char* e, double v) { p += std::snprintf(p, e - p, " %g", v); }
+inline void gx_trace_arg(char*& p, char* e, const void* v) { p += std::snprintf(p, e - p, " %p", v); }
+inline void gx_trace_arg(char*& p, char* e, GXColor c) {
+  p += std::snprintf(p, e - p, " rgba(%02x%02x%02x%02x)", c.r, c.g, c.b, c.a);
+}
+inline void gx_trace_arg(char*& p, char* e, GXColorS10 c) {
+  p += std::snprintf(p, e - p, " s10(%d,%d,%d,%d)", c.r, c.g, c.b, c.a);
+}
+template <typename T>
+inline void gx_trace_arg(char*& p, char* e, T v) {
+  if constexpr (std::is_pointer_v<T>) {
+    p += std::snprintf(p, e - p, " %p", static_cast<const void*>(v));
+  } else {
+    p += std::snprintf(p, e - p, " %#lx", static_cast<unsigned long>(v));
+  }
+}
+template <typename... A>
+inline void gx_trace_call(const char* name, A... a) {
+  if (!dump_prims_now()) [[likely]] {
+    return;
+  }
+  char buf[512], *p = buf, *e = buf + sizeof buf;
+  (gx_trace_arg(p, e, a), ...);
+  std::fprintf(stderr, "[gx] %s%s\n", name, buf);
+}
 
 } // namespace swv::gfx

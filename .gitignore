@@ -9,3 +9,5 @@ compile_commands.json
 *.dol
 /gamedata/
 /.claude/
+__pycache__/
+*.pyc

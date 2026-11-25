@@ -148,6 +148,18 @@ equals a `GXCopyTex` destination samples the copy. Verified with an RGBA8 copy o
 texture. `GX_CTF_A8` is supported by aurora (`lib/gfx/tex_copy_conv.cpp`), not exercised by the test. No game
 code reads copy destinations on the CPU (workstream D's inference).
 
+aurora never forgets a copy: its table is keyed by the destination pointer only. When the game frees a copy
+buffer and its heap later gives the same address to a texture built on the CPU, every load of that texture
+would sample the old EFB copy. On the Wii the CPU's writes simply replace the copied texels. So the bridge
+records each `GXCopyTex` destination and its size (from `GXSetTexCopyDst`). When a DC flush or store overlaps
+one, the copy is marked stale. The bridge then calls `GXDestroyCopyTex` on the GX thread, at the next
+`GXLoadTexObj` or present, outside display-list recording. A new `GXCopyTex` to the same address cancels a
+pending eviction. This caused the missing ADV message window after New Game (see `bringup.md`).
+
+`SWV_DUMP_PRIMS=N` also logs every pass-through GX call of frame N with its arguments (`[gx] ...`), plus
+`GXLoadTexObj`/`GXLoadTlut` with the object's data pointer, size, format and TLUT entries, so two runs can be
+diffed call by call.
+
 **`emulateXfb` must be true.** With `emulateXfb = false` aurora presents the EFB at `aurora_end_frame` and
 ignores `GXCopyDisp`. `IzFrame_End` does `GXCopyDisp(xfb, 0)` and then `IzGxCopyEfbToTexture`, a full-EFB
 `GXCopyTex` *with clear*, so the presented EFB would be the cleared one (black). gfx_test reproduces this
