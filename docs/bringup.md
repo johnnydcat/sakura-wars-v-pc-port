@@ -334,8 +334,39 @@ Fixes on the way (decomp, all PC-only):
   NULL bone when the battle UI appeared.
 
 State reached: opening event plays through with models, BGM and dialogue. Player turn (`MYTURN_STAY`) has
-the ARMS gauge and the command wheel. `--key 22500:W:500` enters `MOVE`, and with D the unit turns. Open:
-in `MOVE` the unit does not translate and the move gauge does not drain. Start looking at
-`SlgPadSys_CalcStick` (`text_80187CF0.cpp`: the `f4C`/`f48` 64-bit flag views, `IzPadClient_GetAxisF`) and
-the MOVE state's velocity path. With A pressed while not moving, the turn passes to the next unit (Shinjiro
-Taiga).
+the ARMS gauge and the command wheel. The stick (`--key F:W:LEN`) enters `MOVE`; the unit moves and the move
+gauge drains.
+
+Fixed (fourth pass): MOVE did not translate the unit. The stick, `SlgPadSys_CalcStick`, the camera-relative
+direction and dt were all correct (instrumented: `dir = (0, 0, -5)` per frame, `dt = 1`). The movement was
+zeroed in the collision step: `fn_801C92AC` → `fn_801BB434` → `CollQuery_Begin` hit a capsule with a NaN
+normal and depth, and the NaN then spread to every unit's `f3BC`. Cause: `CollSphereCapsule`
+(`text_80061188.cpp`) passes `&sp98` to `IzPointSegmentDistance`, which reads `{start, direction}` as one
+32-byte block. On the PPC `sp98` (start) and `spA8` (direction) were adjacent in the frame; on the PC they are
+separate locals → on PC they are one `Vec4 swv_seg[2]`. Class: stack locals the original laid out
+contiguously and passed as one block.
+
+FourCC scan (fourth pass, scratchpad `tools/fcscan.py`): every 8-hex-digit constant with 4 printable bytes
+(at least 2 letters) in `src/`, classified by context. Wrapped in `SWV_FOURCC`: 664. Raw: 365 stores (344
+are `->f0 = 'XXXX'` object signatures set in ctors), 83 call arguments (`GnuChunk_Find`/`FindNth` 66, which
+swap inside the helper on the PC; `IzFourCC` 9 type tags stored raw in MlSfd objects; `swap32` 6, which
+swaps on the PC), 52 table entries (text tables, MSL/HBM/CRI data, `GnuChunk_Find` casts), 10 raw compares
+(9 in `CRI/`, which the PC build does not compile; 1 in the non-PC branch of an `#ifdef`). Cross-check:
+no constant is stored raw and compared wrapped, or the other way round. Byte-reversed loads
+(`__lwbrx(&v, 0)`, 728 sites): every one whose variable is assigned a constant now gets a `SWV_FOURCC`
+value, apart from data loads. One remaining bug fixed: `text_8016678C.cpp` (`for (id = 'SLSA'; ...; id += 2)
+tag = id;` → `SWV_FOURCC(id)`, the same tags as the already-wrapped site in that file). The other
+`__lwbrx(&tag, 0)` helpers (`SwapTag`, `SwapInitTag`, `swap32`, `SwapId48220`) only ever receive
+`SWV_FOURCC` arguments.
+
+Fixed (fourth pass): `ATK_NORMAL` → `*** stack smashing detected ***` in `SlgUnit_OnMsg16` (`text_801BC2B8.c`).
+The file declares `S3_801AE0DC HyVecToAnglesV(void *)`, a struct return, and calls it through a cast,
+`((void (*)(void *, void *))HyVecToAnglesV)(out, v)`. LLVM folds the cast back into a direct call and keeps the
+declaration's `sret`. On i386 the caller then expects the callee to pop the hidden pointer (`ret $4`) and
+re-subtracts 4 from `esp`; the real `void HyVecToAnglesV(out, v)` does a plain `ret`, so `esp` ended 4 bytes
+low, and the canary check and return address were read from the wrong slots. On the PC the declaration is
+now `void HyVecToAnglesV(void *, void *)` in `text_801BC2B8.c`, `text_801AE04C.c` (2) and
+`text_80189FE0.c`; `text_801B7410.c` already had it. Mechanical check over the PC binary
+(`objdump -d`): a `call X` followed by `sub $0x4,%esp` with no push after it, where `X` never does
+`ret $4`. Before the fix this found 4 game call sites (all `HyVecToAnglesV`), after it 0. The reverse check
+(callee does `ret $4`, caller does not compensate) finds only aurora/xxhash tail calls.
