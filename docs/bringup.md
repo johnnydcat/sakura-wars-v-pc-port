@@ -64,10 +64,16 @@ stderr warning printer in `platform/rvl/src/runtime.c`.
 | 9 | title screen with BGM (`GnkMsPlayBGM Id[28]`, ADX through `swv_cri`, audio peaks around -5 dBFS) | `m5_title.png` |
 | 10 | title → attract loop (second attract movie) → title; A on the second title pass (the logo is skippable only after one full pass, `lbl_8056FEE8`) opens the main menu with its BGM (`GnkMsPlayBGM Id[4]`) | `m7_attract_movie2_montage.png`, `m8_main_menu_montage.png` |
 | 11 | second boot finds and loads the save (`DataExistCheck > OK`, `CmdMcLoad`) | log |
-| - | **not reached**: new game / first ADV scene (blocked, see "Current blocker") | |
+| 12 | caution window and main menu items render (3D-model UI fixed) | `n1_caution.png`, `n2_main_menu.png` |
+| 13 | main menu accepts input; New Game → "Game data loaded" → new-game sequence (`AdvSequence`, MARS memory map, script load) | `n3_menu_loaded_montage.png`, log `MARS:Script :0x90020980-...` |
+| 14 | first ADV scene: intro still, background, Shinjiro/Sakura busts, portrait, message text in the game font, scene BGM (`BGM046`), lip/eye animation | `n4_adv_intro.png`, `n5_first_adv_text.png` |
+| 15 | dialogue advances with A (Sakura's lines, portrait switches) | `n6_adv_dialogue_montage.png`, `n6_adv_sakura_line.png` |
+| 16 | voice: Sakura's first line plays voice 15000 (`GnkMsPlayVoiceById` → AFS partition 0 file 509 through `swv_cri`); `SWV_TRACE=audio` output rises from about -8 dBFS (BGM) to -1..-2 dBFS while it plays | gdb `dprintf` log (scratchpad `g45.out`) |
+| - | not reached: first SLG battle (stretch) | |
 
 Automated sequence used (fresh `--save` dir, realtime): `--input 2500:a:8 --input 3000:a:8` (create the save file),
-then A once the title is shown for the second time (~frame 9400-9800, timing varies with load times).
+then A every 400 frames from 9200 (second title pass → main menu → New Game → ADV text pages); the ADV scene
+starts around frame 13000.
 
 ## Fixed: 3D-model UI was invisible (second session)
 
@@ -96,6 +102,7 @@ colours render correctly (caution window, `n1_caution.png`).
 * Pre-swapped constants (`f8 = 0x10000000`, `fC = 1` relocation flags) were fixed where found; a generic scan is
   still missing.
 
+* The message window frame behind the ADV text looks mostly transparent in screenshots (only a dark disc behind the\n  portrait); not compared against the Wii yet.\n* `(KSAT)/Vib Chunk not set` from `GnuMovie_AddMovie` before the ADV scene (harmless so far).\n
 ## Bugs fixed (by category)
 
 All decomp edits are under `#ifdef TARGET_PC` or exact-token macros (`SWV_SWAP32/16`, `SWV_FOURCC`,
@@ -152,6 +159,10 @@ All decomp edits are under `#ifdef TARGET_PC` or exact-token macros (`SWV_SWAP32
   (`f48` hold, `f50` trigger, `f58` release, `f60` repeat) are read by some views as u64 and by others as u32 halves
   (`f4C`/`f54`/`f64` = low words on the Wii): `SWV_U64_LO(field)`, `SWV_U64_HALVES(hi, lo)`, `f48_w[SWV_W64LO]`.
   The button-map tables are u64 pairs (`be_tables.txt`: `8*`). Symptom: A was ignored on the title screen.
+* `MrsPad` (the script/ADV pad) maps buttons with `lbl_803B86E8`, `{source u64, result u64}` pairs written as
+  `u32` `{hi, lo}` words, and seeds its stick axes from `lbl_803B8778` (`{hi, lo}` axis masks); the title's axis
+  setup writes `maskPos_w[0]`/`[1]`. On the PC the pairs are stored `{lo, hi}` and the indices are
+  `SWV_W64HI/LO`. Symptom: A produced 0x10 instead of the decide bit 0x01000000, so ADV text never advanced.
 * `lbl_803DDBE8` (the save file description: u64 save size, s64 banner size) as `void *[]` with {hi, lo} words: the
   banner was written with 0 bytes and the next boot reported "no game file".
 
@@ -190,7 +201,7 @@ All decomp edits are under `#ifdef TARGET_PC` or exact-token macros (`SWV_SWAP32
   r3 classifier (what a `void`/falling-off function left in r3: arg0, a call's result, a tail call), the mechanical
   fixers built on it, and gdb command files.
 
-## Check tools (end of session)
+## Check tools (end of session 3)
 * `tools/abi_check.py build-g`: 0; `--O0`: 0.
 * `tools/gfx_test/sdk_abi_check.py build-g build-g`: 0 mismatched calls (129 bridge functions, 1111 sites);
   `build build-gfx32`: 0 (1257 sites).
