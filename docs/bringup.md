@@ -69,9 +69,13 @@ stderr warning printer in `platform/rvl/src/runtime.c`.
 | 14 | first ADV scene: intro still, background, Shinjiro/Sakura busts, portrait, message text in the game font, scene BGM (`BGM046`), lip/eye animation | `n4_adv_intro.png`, `n5_first_adv_text.png` |
 | 15 | dialogue advances with A (Sakura's lines, portrait switches) | `n6_adv_dialogue_montage.png`, `n6_adv_sakura_line.png` |
 | 16 | voice: Sakura's first line plays voice 15000 (`GnkMsPlayVoiceById` → AFS partition 0 file 509 through `swv_cri`); `SWV_TRACE=audio` output rises from about -8 dBFS (BGM) to -1..-2 dBFS while it plays | gdb `dprintf` log (scratchpad `g45.out`) |
-| - | not reached: first SLG battle (stretch) | |
+| 17 | episode 1 played through with scripted A (opening movie, New York ADV scenes, LIPS choices answered by default) to the end-of-episode save; the save list and overwrite work | `q1_ep1_scene.png`, `q2_ep1_save_list.png` |
+| 18 | loading that save from the main menu (Load Game → slot 1 → intermission menu → Resume) starts episode 2; ADV message windows (frame, portrait, LIPS choice box) render there | `q3_load_list.png`, `q4_intermission.png`, `p1_ep2_window.png`, `p1_ep2_window_lips.png` |
+| 19 | episode 2 continues past the voiced lines (ADXT fix) into the AMV free-movement map: 3D New York street renders, map loads, Gemini/Sunnyside scenes follow | `r1_ep2_amv_map.png`, `r2_ep2_montage.png` |
+| 20 | episode 2 played to its end (stage play, night AMV map) and its end-of-episode save; no battle in episodes 1-2 | `r3_ep2_to_end_montage.png`, `r4_ep2_amv_night_map.png` |
+| - | not reached: first SLG battle (not in episodes 1-2; scripted A taps loop on the end-of-episode save prompt, so each further episode needs a save/load hop) | |
 
-Automated sequence used (fresh `--save` dir, realtime): `--input 2500:a:8 --input 3000:a:8` (create the save file),
+Automated sequences (realtime; `--input-every F:N:BUTTONS[:LEN]` repeats a press). New game, fresh `--save` dir: `--input 2500:a:8 --input 3000:a:8` (create the save file),
 then A every 400 frames from 9200 (second title pass → main menu → New Game → ADV text pages); the ADV scene
 starts around frame 13000.
 
@@ -102,7 +106,15 @@ colours render correctly (caution window, `n1_caution.png`).
 * Pre-swapped constants (`f8 = 0x10000000`, `fC = 1` relocation flags) were fixed where found; a generic scan is
   still missing.
 
-* The message window frame behind the ADV text looks mostly transparent in screenshots (only a dark disc behind the\n  portrait); not compared against the Wii yet.\n* `(KSAT)/Vib Chunk not set` from `GnuMovie_AddMovie` before the ADV scene (harmless so far).\n
+* ADV message window in episode 1 (new game): only the portrait ring is visible, the window body is not. In
+  episode 2 (after loading a save) the windows render. Findings so far: `HySprData_DrawQuads` emits the window
+  quads every frame (white vertex colour, texture 0 = a 256x256 CI8 with the game's two-IA8-TLUT RGBA mode; the
+  dumped texture decodes correctly: beige body with alpha ~0.84, gold ring), and the sort-key, fade and texture paths check
+  out. A `SWV_DUMP_PRIMS` dump of one episode-1 frame showed only background and bust tiles (that frame may have
+  preceded the window: frame timing varies between runs). Not resolved.
+* `SWV_DUMP_PRIMS=N` (platform/gfx) logs every primitive of presented frame N (type, vertex count/size, first
+  vertices) for draw debugging.
+
 ## Bugs fixed (by category)
 
 All decomp edits are under `#ifdef TARGET_PC` or exact-token macros (`SWV_SWAP32/16`, `SWV_FOURCC`,
@@ -175,6 +187,35 @@ All decomp edits are under `#ifdef TARGET_PC` or exact-token macros (`SWV_SWAP32
   the PPC that hit a dead frame slot, on i386 the stack protector aborted the first ADV `Print` instruction
   ("stack smashing detected"). The PC iterator has the fifth word. The other stack iterators are 0x14+ bytes.
 
+* `(KSAT)/Vib Chunk not set`: `GnuMovie_SetHsl` and `text_801D2668` test the `GHSL` tag with mwcc's compare idiom
+  `(u32)(*p + 0xB8B80000) != 0x534C` (a pre-swapped constant the FourCC scans did not see), so the movie
+  vibration HSL was never registered. On the PC they compare `SWV_FOURCC(0x4748534C)`. Once the path ran, its
+  one-word `sp8` HSL node (two words written) smashed the stack; the PC local has two words. A grep for
+  `+/-/^ 0xXXXX0000) !=/== 0xYYYY` finds no other sites.
+
+* `HyEnv_AddEntry` writes the draw-list sort key as two u32 words (`f0` = type/layer/pass, `f4` = 0) that
+  `HyEnv_RenderEntries` completes and `HyEnv_QuickSort` compares as one u64 (`key & 0xFFFFFF0000000000 | depth`).
+  On the PC the layer word landed in the low half and was overwritten by the depth, so entries sorted by depth
+  only. The PC writes the high word (`f4`).
+* Battle pad views: `SlgPadSys` copies the client masks into u64 `f78/f80/f88/f90`; five sites read the low
+  word through a u32 `f7C`/`f84` view (`text_801978CC`, `text_80189FE0`, `text_8014C320`, `text_80157C6C`,
+  `text_8015B674`) → `SWV_U64_LO`. A scan of every `gSlgPadSys->fXX` access against the field's declared type
+  finds no other 32-bit views.
+* `MrsPad`/title pad u64 views found by a wider scan (`text_800D1A60`, `text_801ED068`, `text_80187CF0`);
+  the `AdvStickLips` `f54` flags in `text_801DB44C` are the minigame's own state, not pad masks.
+
+* `MrsEnvFade_Phase3Pre` builds the fade quad colour through a function-local bitfield union
+  (`struct { u32 a : 8; u32 b : 8; u32 lo : 16; }`) that the bitfield pass had missed (one line, inside a
+  function): the fade level went into the low (blue) byte and the alpha byte stayed 0, so screen fades did not
+  show. Reversed on the PC; a grep for bitfields in files without a `TARGET_PC` block finds no others.
+  (Long all-black stretches seen in some long runs were screenshots of an occluded window while a second game
+  instance was running: `import -window` captures black for covered areas. Run one instance at a time.)
+
+* Stack locals smaller than what is written into them (the PPC frame had a free slot after them, i386's stack
+  protector aborts): `AmvConductor_IsPuppetNear` / `fn_801F7588` / `fn_801F73D8` / `fn_801F5408` (3-word positions filled
+  by the 4-word `AmvPuppet_GetPos` / `AmvConductor_GetHostPos`), `text_803767F0` (a 16-byte copy into `f32[3]`), `GnuMovie_SetHsl` (one-word HSL node).
+  Symptom: "stack smashing detected" when episode 2 entered the AMV free-movement map.
+
 ### Strings addressed as "table + ROM offset" (decomp)
 * Some functions reach the file's strings as `(char *)SomeCommandTable + 0x228`, relying on the ROM `.data` layout;
   the PC linker places those objects elsewhere. `MrsScript_load/run` looked the script node up by the element name
@@ -192,6 +233,10 @@ All decomp edits are under `#ifdef TARGET_PC` or exact-token macros (`SWV_SWAP32
   (0x72A0 bytes) and the next boot loads the save.
 
 ### Platform
+* `swv_cri` ADXT reported DECEND as soon as a short voice clip was fully decoded (on the first service pass, before
+  the game ever saw PLAYING). `AdvMessage_CmdPrint` waits for `GnkMsIsVoicePlaying` (stat == PLAYING) before it
+  shows a voiced line, so episode 2 stalled on an empty message window after the first LIPS choice. DECEND is now
+  reported only when less than ~0.1 s of audio is left, as with the real streaming decoder.
 * `fn_802930B4` (nw4r::db::Warning) implemented (`platform/rvl/src/runtime.c`).
 * `swv_gfx`: present hook, scripted input, `SWV_TRACE=input` / `gx`; `swv_snd`: `SWV_TRACE=audio`.
 

@@ -14,6 +14,9 @@
 #include "bridge.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <vector>
 
 namespace swv::gfx {
@@ -209,6 +212,36 @@ void replay_bytes(const u8* p, u32 n) {
   }
 }
 
+// SWV_DUMP_PRIMS=N: log every immediate-mode primitive of presented frame N (type, vertex count and size, and
+// the first vertex's leading position floats and following bytes), for draw-order / geometry debugging.
+bool dump_prims_now() {
+  static const long frame = [] {
+    const char* v = std::getenv("SWV_DUMP_PRIMS");
+    return v ? std::atol(v) : -1L;
+  }();
+  return frame >= 0 && g_stats.frames == static_cast<unsigned>(frame);
+}
+
+void dump_prim(u8 prim, u8 fmt, u16 nverts, u32 vsize, const u8* b) {
+  auto f32be = [](const u8* p) {
+    const u32 u = u32(p[0]) << 24 | u32(p[1]) << 16 | u32(p[2]) << 8 | p[3];
+    f32 f;
+    std::memcpy(&f, &u, 4);
+    return f;
+  };
+  std::fprintf(stderr, "[prim]%s type %#x fmt %u n %u vsize %u", s_inDL ? " (DL)" : "", prim, fmt, nverts, vsize);
+  for (u32 v = 0; v < nverts && v < 4; ++v) {
+    const u8* q = b + v * vsize;
+    if (vsize >= 12) {
+      std::fprintf(stderr, " | %.1f %.1f %.3f", f32be(q), f32be(q + 4), f32be(q + 8));
+    }
+    for (u32 i = 12; i < vsize && i < 24; ++i) {
+      std::fprintf(stderr, "%s%02x", i == 12 ? " :" : "", q[i]);
+    }
+  }
+  std::fprintf(stderr, "\n");
+}
+
 void finish_prim() {
   g_inPrim = false;
   u16 maxIdx[kNumArrays];
@@ -221,6 +254,9 @@ void finish_prim() {
     }
   } else {
     emit_arrays_for(maxIdx);
+  }
+  if (dump_prims_now()) [[unlikely]] {
+    dump_prim(s_prim.prim, s_prim.fmt, s_prim.nverts, s_prim.vsize, s_prim.buf.data());
   }
   GXBegin(static_cast<GXPrimitive>(s_prim.prim), static_cast<GXVtxFmt>(s_prim.fmt), s_prim.nverts);
   replay_bytes(s_prim.buf.data(), s_prim.total);

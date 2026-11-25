@@ -20,6 +20,7 @@
 //   --screenshot-every N:DIR  save DIR/frame_NNNNN.png every N frames
 //   --input F:BUTTONS[:LEN]  hold Wii Remote buttons (hex KPAD mask or names a,b,1,2,plus,minus,home,up,down,
 //                         left,right) from frame F for LEN frames (default 6); repeatable
+//   --input-every F:N:BUTTONS[:LEN]  from frame F, hold BUTTONS for LEN frames every N frames; repeatable
 //   --null                Dawn Null backend (no window output)
 //   --fast                no frame limiter (VIWaitForRetrace returns at once)
 // Environment: SWV_DATA (data root), SWV_TRACE (comma list of trace channels, see swv_trace.h).
@@ -60,6 +61,10 @@ struct Press {
   unsigned mask;
   unsigned len;
 };
+struct Repeat {
+  unsigned from, every, mask, len;
+};
+std::vector<Repeat> g_repeats;
 std::vector<Shot> g_shots;
 std::vector<Press> g_presses;
 unsigned g_shotEvery = 0;
@@ -201,6 +206,11 @@ void on_present(unsigned frame) {
       hold |= p.mask;
     }
   }
+  for (const auto& r : g_repeats) {
+    if (frame >= r.from && (frame - r.from) % r.every < r.len) {
+      hold |= r.mask;
+    }
+  }
   swv_input_inject(hold);
   if (frame % 600 == 0) {
     SwvGfxStats st;
@@ -221,7 +231,7 @@ void on_present(unsigned frame) {
 void usage() {
   std::fprintf(stderr,
                "usage: sakurawars5 [--data DIR] [--frames N] [--screenshot F:PATH]... [--screenshot-every N:DIR]\n"
-               "                   [--input F:BUTTONS[:LEN]]... [--null] [--fast] [--lang N] [--save DIR]\n"
+               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--null] [--fast] [--lang N] [--save DIR]\n"
                "  DIR is the disc's files/ directory (the one that contains DISK1/).\n");
 }
 } // namespace
@@ -279,6 +289,25 @@ int main(int argc, char** argv) {
               parse_buttons(v.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1)),
               c2 == std::string::npos ? 6u : static_cast<unsigned>(std::atoi(v.substr(c2 + 1).c_str()))};
       g_presses.push_back(p);
+    } else if (a == "--input-every") {
+      // --input-every F:N:BUTTONS[:LEN]: from frame F, press BUTTONS every N frames for LEN frames (default 6)
+      const std::string v = next();
+      const auto c1 = v.find(':');
+      const auto c2 = c1 == std::string::npos ? std::string::npos : v.find(':', c1 + 1);
+      if (c2 == std::string::npos) {
+        usage();
+        return 2;
+      }
+      const auto c3 = v.find(':', c2 + 1);
+      Repeat r{static_cast<unsigned>(std::atoi(v.substr(0, c1).c_str())),
+               static_cast<unsigned>(std::atoi(v.substr(c1 + 1, c2 - c1 - 1).c_str())),
+               parse_buttons(v.substr(c2 + 1, c3 == std::string::npos ? std::string::npos : c3 - c2 - 1)),
+               c3 == std::string::npos ? 6u : static_cast<unsigned>(std::atoi(v.substr(c3 + 1).c_str()))};
+      if (r.every == 0) {
+        usage();
+        return 2;
+      }
+      g_repeats.push_back(r);
     } else if (a == "--null") {
       g_null = true;
     } else if (a == "--fast") {

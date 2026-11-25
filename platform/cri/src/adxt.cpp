@@ -126,7 +126,13 @@ void swv_adxt_obj::serve() {
         voice->set_active(true);
         st = ADXT_STAT_PLAYING;
     }
-    if (st == ADXT_STAT_PLAYING && dec_done) st = ADXT_STAT_DECEND;
+    // The real ADXT streams through a small buffer, so "decode end" comes shortly before the end of playback and a
+    // clip is in PLAYING for most of its length. Our decoder runs ahead (a short voice clip is fully decoded on the
+    // first serve), so report DECEND only once less than ~0.1 s is left: the game waits for PLAYING (3) before it
+    // starts a voiced message (AdvMessage_CmdPrint) and otherwise waits forever.
+    if (st == ADXT_STAT_PLAYING && dec_done && voice->queued_frames() <= dec.info().sample_rate / 10) {
+        st = ADXT_STAT_DECEND;
+    }
     if (st == ADXT_STAT_DECEND && voice->drained()) {
         voice->set_active(false);
         st = ADXT_STAT_PLAYEND;
