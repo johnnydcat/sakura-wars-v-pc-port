@@ -21,11 +21,16 @@
 //   --input F:BUTTONS[:LEN]  hold Wii Remote buttons (hex KPAD mask or names a,b,1,2,plus,minus,home,up,down,
 //                         left,right) from frame F for LEN frames (default 6); repeatable
 //   --input-every F:N:BUTTONS[:LEN]  from frame F, hold BUTTONS for LEN frames every N frames; repeatable
+//   --key F:NAME[:LEN]    press keyboard key NAME (SDL scancode name, e.g. W, A, S, D = Nunchuk stick) from frame F
+//                         for LEN frames (default 6), sent as SDL key events through aurora's bindings; repeatable
+//   --sequence N          DEV: New Game starts game sequence N (e.g. 2001 = first SLG battle) instead of 1010
 //   --null                Dawn Null backend (no window output)
 //   --fast                no frame limiter (VIWaitForRetrace returns at once)
 // Environment: SWV_DATA (data root), SWV_TRACE (comma list of trace channels, see swv_trace.h).
 #include <aurora/aurora.h>
 #include <SDL3/SDL_properties.h>
+#include <SDL3/SDL_events.h>
+#include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_video.h>
 
 #include "swv/cri.h"
@@ -77,8 +82,18 @@ struct Repeat {
   unsigned from, every, mask, len;
 };
 std::vector<Repeat> g_repeats;
+// DEV OPTION --sequence N: after New Game has started the first ADV sequence (1010, "Adv # 1 - 0"), switch to game
+// sequence N (GnkSequenceTable in the decomp's text_8000B448.c: 2001.. = SLG battles "Slg 00"..), as an ADV script
+// does before a battle. New Game's initialisation (flags, trust, play time) has run by then.
+int g_devSequence = 0;
 std::vector<Shot> g_shots;
 std::vector<Press> g_presses;
+struct KeyPress {
+  unsigned frame;
+  SDL_Scancode code;
+  unsigned len;
+};
+std::vector<KeyPress> g_keys;  // --key: keyboard events (the stick has no KPAD button mask)
 unsigned g_shotEvery = 0;
 std::string g_shotDir;
 unsigned g_maxFrames = 0;
@@ -211,7 +226,19 @@ void screenshot(unsigned frame, const std::string& path) {
   std::fprintf(stderr, "[boot] screenshot frame %u -> %s (%s)\n", frame, path.c_str(), rc == 0 ? "ok" : "FAILED");
 }
 
+extern "C" int gGnkSequenceId;
+extern "C" void GnkSetNextSequence(int);
+extern "C" void GnkChangeSequence(void);
 void on_present(unsigned frame) {
+  // DEV --sequence: let New Game's first ADV sequence (1010) start, then switch from it the way an ADV script
+  // hands over to a battle (soft change, the ADV memory layout stays: the SLG sequences carry none of their own).
+  static unsigned s_advFrames = 0;
+  if (g_devSequence && gGnkSequenceId == 1010 && ++s_advFrames == 120) {
+    std::fprintf(stderr, "[boot] dev --sequence: switching from ADV 1010 to sequence %d\n", g_devSequence);
+    GnkSetNextSequence(g_devSequence);
+    GnkChangeSequence();
+    g_devSequence = 0;
+  }
   for (const auto& s : g_shots) {
     if (s.frame == frame) {
       screenshot(frame, s.path);
@@ -234,6 +261,17 @@ void on_present(unsigned frame) {
     }
   }
   swv_input_inject(hold);
+  for (const auto& k : g_keys) {
+    if (frame == k.frame || frame == k.frame + k.len) {
+      SDL_Event e{};
+      e.type = frame == k.frame ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+      e.key.scancode = k.code;
+      e.key.key = SDL_GetKeyFromScancode(k.code, SDL_KMOD_NONE, false);
+      e.key.down = frame == k.frame;
+      e.key.windowID = SDL_GetWindowID(aurora_get_window());
+      SDL_PushEvent(&e);
+    }
+  }
   if (frame % 600 == 0) {
     SwvGfxStats st;
     swv_gfx_get_stats(&st);
@@ -253,7 +291,7 @@ void on_present(unsigned frame) {
 void usage() {
   std::fprintf(stderr,
                "usage: sakurawars5 [--data DIR] [--frames N] [--screenshot F:PATH]... [--screenshot-every N:DIR]\n"
-               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--null] [--fast] [--lang N] [--save DIR]\n"
+               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--sequence N] [--null] [--fast] [--lang N] [--save DIR]\n"
                "  DIR is the disc's files/ directory (the one that contains DISK1/).\n");
 }
 } // namespace
@@ -311,6 +349,19 @@ int main(int argc, char** argv) {
               parse_buttons(v.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1)),
               c2 == std::string::npos ? 6u : static_cast<unsigned>(std::atoi(v.substr(c2 + 1).c_str()))};
       g_presses.push_back(p);
+    } else if (a == "--key") {
+      const std::string v = next();
+      const auto c1 = v.find(':');
+      const auto c2 = c1 == std::string::npos ? std::string::npos : v.find(':', c1 + 1);
+      const SDL_Scancode code =
+          c1 == std::string::npos ? SDL_SCANCODE_UNKNOWN
+                                  : SDL_GetScancodeFromName(v.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1).c_str());
+      if (code == SDL_SCANCODE_UNKNOWN) {
+        usage();
+        return 2;
+      }
+      g_keys.push_back({static_cast<unsigned>(std::atoi(v.substr(0, c1).c_str())), code,
+                        c2 == std::string::npos ? 6u : static_cast<unsigned>(std::atoi(v.substr(c2 + 1).c_str()))});
     } else if (a == "--input-every") {
       // --input-every F:N:BUTTONS[:LEN]: from frame F, press BUTTONS every N frames for LEN frames (default 6)
       const std::string v = next();
@@ -330,6 +381,8 @@ int main(int argc, char** argv) {
         return 2;
       }
       g_repeats.push_back(r);
+    } else if (a == "--sequence") {
+      g_devSequence = std::atoi(next().c_str());
     } else if (a == "--null") {
       g_null = true;
     } else if (a == "--fast") {

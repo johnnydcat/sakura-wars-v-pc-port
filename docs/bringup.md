@@ -302,3 +302,40 @@ backing pixmap, `XCompositeRedirectWindow`), so screenshots work while other win
 
 Checks: `tools/abi_check.py build-w1` 0, `--O0` 0; `tools/gfx_test/sdk_abi_check.py build-w1 build-w1` 0
 mismatched calls (129 bridge functions, 1111 sites).
+
+## First SLG battle (dev route, `--sequence`)
+
+No usable built-in jump: `DISK1/TEST` holds only `test.msb`, and the debug sequence-select menu in
+`GnkAssistPermanence` (`text_800160D8.cpp`) was not used (it needs the debug permanence). `--sequence N` (DEV, `main.cpp`) lets
+New Game start ADV sequence 1010 as usual, then after 120 frames does `GnkSetNextSequence(N)` +
+`GnkChangeSequence()`, the soft change an ADV script uses to hand over to a battle. 2001 = first battle
+(Liberty Island, `slg_ev0101`). The ADV start is needed. The SLG entries 2001-2004 in `GnkSequenceTable`
+carry memmap 0 and inherit the ADV memory layout. Started straight from the title, they run under the title
+layout: the HyObjManager heap is too small (2 MB event sub-heap from `SlgEvent_AllocAbrHeaps`),
+`HyObjManager_CloneChunk` fails, and `Cannot attach resource: Abr = slg_ev0101_01_000.abr` loops.
+
+Run (fresh save dir): `--input 2500:a:8 --input 3000:a:8`, A every 400 frames from 9200 to 11600, A every 60
+frames from 12000 to 21600 (opening event dialogue), `--sequence 2001`. The player turn
+(`MYTURN_STAY`) starts around frame 22000. `--key F:NAME[:LEN]` (new) pushes SDL key events. aurora binds
+WASD to the Nunchuk stick (the default device without a gamepad), which `--input` cannot express.
+
+Fixes on the way (decomp, all PC-only):
+* `SlgSeq_Create` (`text_801A21C8.c`) was `void`; the sequence table reads r3 (the PPC tail call returned
+  `SlgRoot_Create`'s object). Same class as "Return values that lived in r3".
+* `AbkLightServer_PushLight`/`PopLight` (`text_80022370.cpp`): `HyLight_GetColor`/`GetColor2` copy 16 bytes
+  (RGBA) into a `f32 vec[3]` → `__stack_chk_fail`. `vec[4]` on PC.
+* Hy desc table (`text_803A9750.c`, `lbl_803DB9D8`..`lbl_803DBC38`): word 2 is two u16s (`HyDescTable_Select`
+  reads `u16 f8` = layer count) → `SWV_U16PAIR`. Without it the count read 0/garbage and `IzMaterial_Apply`
+  dereferenced a NULL texture layer in the opening event.
+* FourCC node tags passed through `__lwbrx(&tag, 0)` (54 sites in the SLG files `text_8014B318.c` ..
+  `text_8015EFD8.cpp`, `text_8007CB78.c`, `text_801E0474.cpp`: `SLTB`, `SLTC`, `SLKA`, `AGSK`, `ADCA`, ...):
+  the constant is written as a PPC-order word, so the byte-reversed load gave the wrong key on x86 →
+  `SWV_FOURCC(...)`. Symptom: `HySprData_FindNode` returned -1, `SlgArmsSprite_CoordinateSprite` crashed on a
+  NULL bone when the battle UI appeared.
+
+State reached: opening event plays through with models, BGM and dialogue. Player turn (`MYTURN_STAY`) has
+the ARMS gauge and the command wheel. `--key 22500:W:500` enters `MOVE`, and with D the unit turns. Open:
+in `MOVE` the unit does not translate and the move gauge does not drain. Start looking at
+`SlgPadSys_CalcStick` (`text_80187CF0.cpp`: the `f4C`/`f48` 64-bit flag views, `IzPadClient_GetAxisF`) and
+the MOVE state's velocity path. With A pressed while not moving, the turn passes to the next unit (Shinjiro
+Taiga).
