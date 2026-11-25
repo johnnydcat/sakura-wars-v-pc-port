@@ -1,5 +1,10 @@
 # Each platform layer adds itself here.
 foreach(_sub cri rvl compat snd gfx)
+  # swv_rvl compiles the decomp's RVL_SDK mem sources: skipped without a decomp checkout (CI)
+  if (_sub STREQUAL "rvl" AND NOT EXISTS "${SWV_DECOMP_DIR}/src/RVL_SDK/mem")
+    message(STATUS "swv_rvl: skipped (no decomp checkout at SWV_DECOMP_DIR=${SWV_DECOMP_DIR})")
+    continue()
+  endif()
   if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_sub}/CMakeLists.txt")
     add_subdirectory(${_sub})
   endif()

@@ -1,0 +1,118 @@
+# Workstream H: CI builds of the 32-bit PC targets. Neither job needs game data.
+#
+# The game library (swv_game) and the executable cannot be built here: the game TUs come from the decomp
+# checkout and #include assets that its build extracts from the disc. Both jobs therefore build with
+# SWV_WITH_GAME=OFF: aurora + Dawn (from source, 32-bit), the renamed aurora archives and the GX bridge (swv_gfx),
+# the CRI replacement (swv_cri) and the sound layer (swv_snd), plus the aurora smoke test.
+# swv_rvl is skipped too (it compiles the decomp's RVL_SDK mem sources).
+# See docs/windows_build.md and docs/aurora_build.md.
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x86:
+    name: Windows x86 (clang-cl, i686-pc-windows-msvc)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # x86 developer environment: INCLUDE/LIB for the x86 CRT and Windows SDK, x86 link.exe.
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+
+      - name: Tools
+        shell: pwsh
+        run: |
+          # clang-cl, llvm-objcopy and llvm-nm come from the runner's LLVM install (C:\Program Files\LLVM\bin);
+          # clang-cl defaults to x86_64, so the target is passed explicitly below.
+          clang-cl --version
+          llvm-objcopy --version | Select-Object -First 1
+          ninja --version
+          cmake --version | Select-Object -First 1
+
+      - name: Configure
+        shell: pwsh
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
+          -DCMAKE_C_COMPILER_TARGET=i686-pc-windows-msvc -DCMAKE_CXX_COMPILER_TARGET=i686-pc-windows-msvc
+          -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          -DSWV_WITH_GAME=OFF
+
+      - name: Build platform layers and aurora
+        shell: pwsh
+        run: cmake --build build --target swv_gfx swv_snd swv_cri webgpu_dawn
+
+      - name: Aurora smoke test (build)
+        shell: pwsh
+        run: |
+          cmake -S tools/aurora_smoke -B build-smoke -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl `
+            -DCMAKE_C_COMPILER_TARGET=i686-pc-windows-msvc -DCMAKE_CXX_COMPILER_TARGET=i686-pc-windows-msvc `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build build-smoke --target aurora_smoke
+
+      - name: Aurora smoke test (run, Null backend)
+        shell: pwsh
+        continue-on-error: true   # needs a desktop session for the SDL window
+        run: |
+          $dumpbin = (Get-Command dumpbin -ErrorAction SilentlyContinue)
+          if ($dumpbin) { dumpbin /headers build-smoke/aurora_smoke.exe | Select-String "machine|Application can handle large" }
+          build-smoke/aurora_smoke.exe --null --frames 60
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86-smoke
+          path: |
+            build-smoke/*.exe
+            build-smoke/*.dll
+          if-no-files-found: warn
+
+  linux-i686:
+    name: Linux i686 (clang -m32, Arch multilib)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # cmake/toolchain-i686-linux.cmake is written for Arch's lib32-* layout (/usr/lib32), the development host.
+    container: archlinux:latest
+    steps:
+      - name: Packages (multilib)
+        run: |
+          printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
+          pacman -Syu --noconfirm --needed git base-devel clang lld llvm cmake ninja python \
+            lib32-glibc lib32-gcc-libs lib32-sdl3 sdl3 lib32-vulkan-icd-loader vulkan-headers \
+            lib32-zlib lib32-libpng lib32-freetype2 lib32-zstd zlib libpng freetype2 zstd \
+            libx11 libxrandr libxinerama libxcursor libxi libxext wayland libxkbcommon \
+            lib32-libx11 lib32-wayland lib32-libxkbcommon
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/extern/aurora"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-i686-linux.cmake -DSWV_WITH_GAME=OFF
+
+      - name: Build platform layers and aurora
+        run: cmake --build build --target swv_gfx swv_snd swv_cri
+
+      - name: Aurora smoke test (build)
+        run: |
+          cmake -S tools/aurora_smoke -B build-smoke -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-i686-linux.cmake
+          cmake --build build-smoke --target aurora_smoke
+          file build-smoke/aurora_smoke || true

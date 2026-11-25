@@ -1,8 +1,19 @@
 // Host file access for the sound archive: game paths are resolved below swv_data_root() with a
 // case-insensitive match per path component (the disc's names are mixed case, the game's are not).
+#ifdef _WIN32
+#include <filesystem>
+#include <string.h>
+#include <sys/stat.h>
+#define strcasecmp _stricmp
+#define fseeko _fseeki64
+#ifndef S_ISDIR
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#endif
+#else
 #include <dirent.h>
 #include <strings.h>
 #include <sys/stat.h>
+#endif
 
 #include <cstring>
 #include <string>
@@ -46,6 +57,18 @@ std::string ResolveDataPath(const char* gamePath) {
             cur = direct;
         } else {
             bool found = false;
+#ifdef _WIN32
+            std::error_code ec;
+            for (std::filesystem::directory_iterator it(cur, ec), end; !ec && it != end; it.increment(ec)) {
+                std::string name = it->path().filename().string();
+                if (strcasecmp(name.c_str(), comp.c_str()) == 0) {
+                    cur += "/";
+                    cur += name;
+                    found = true;
+                    break;
+                }
+            }
+#else
             if (DIR* d = opendir(cur.c_str())) {
                 while (dirent* de = readdir(d)) {
                     if (strcasecmp(de->d_name, comp.c_str()) == 0) {
@@ -57,6 +80,7 @@ std::string ResolveDataPath(const char* gamePath) {
                 }
                 closedir(d);
             }
+#endif
             if (!found) return std::string();
         }
         if (j >= rest.size()) break;
@@ -68,7 +92,11 @@ std::string ResolveDataPath(const char* gamePath) {
 bool ArchiveState::ReadAt(uint64_t off, void* dst, size_t n) {
     std::lock_guard<std::mutex> lk(fileMutex);
     if (!fp) return false;
+    #ifdef _WIN32
+    if (fseeko(fp, (__int64)off, SEEK_SET) != 0) return false;
+#else
     if (fseeko(fp, off_t(off), SEEK_SET) != 0) return false;
+#endif
     return fread(dst, 1, n, fp) == n;
 }
 

@@ -3,6 +3,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#ifdef _WIN32
+#include <chrono>
+#include <thread>
+#endif
 
 #include "snd_engine.h"
 #include "swv/platform.h"
@@ -620,8 +624,12 @@ void WaitForResetReady__Q34nw4r3snd11SoundSystemFv(void) {
             if (m.mCounter >= m.mFrame) break;
             if (NowNs() - E().lastPullNs.load() > 250000000LL) break;
         }
+#ifdef _WIN32
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+#else
         struct timespec ts = {0, 1000000};
         nanosleep(&ts, nullptr);
+#endif
     }
 }
 

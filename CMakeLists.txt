@@ -19,7 +19,12 @@ if (SWV_WITH_AURORA)
   include(cmake/aurora.cmake)              # workstream B: options, patches, Dawn from source
 endif()
 
-include(cmake/game.cmake OPTIONAL)          # workstream A
+# OFF: platform layers and aurora only (CI: the game TUs need the decomp checkout and the assets its build
+# extracts from the disc, so they cannot be built without game data).
+option(SWV_WITH_GAME "Build the game library (swv_game) and the executable" ON)
+if (SWV_WITH_GAME)
+  include(cmake/game.cmake OPTIONAL)        # workstream A
+endif()
 add_subdirectory(platform)                  # B/C/E platform layers
 
 # Workstream G: the game executable. Links the game library (whole archive: every TU is part of the Wii
@@ -38,5 +43,22 @@ if (SWV_WITH_AURORA AND TARGET swv_game AND TARGET swv_gfx)
   # The Wii address map (0x80000000 / 0x90000000) must stay free: no PIE, so the executable image sits at
   # its fixed low address and the loader never places it over MEM1/MEM2.
   set_target_properties(sakurawars5 PROPERTIES POSITION_INDEPENDENT_CODE OFF)
-  target_link_options(sakurawars5 PRIVATE -no-pie -Wl,--no-undefined)
+  if (WIN32)
+    # Windows (docs/windows_build.md): /LARGEADDRESSAWARE gives the 32-bit process the 2-4 GB range, where MEM1 /
+    # MEM2 are reserved with VirtualAlloc; the image keeps its fixed base (0x400000, no ASLR relocation).
+    # The runtime DLLs (SDL3.dll from aurora's prebuilt package, webgpu_dawn.dll) are copied next to the exe.
+    target_link_options(sakurawars5 PRIVATE /LARGEADDRESSAWARE /DYNAMICBASE:NO /FIXED:NO)
+    # The game declares printf-family functions itself (no <stdio.h>); in the UCRT they are header inlines, so
+    # the out-of-line definitions come from legacy_stdio_definitions.lib.
+    target_link_libraries(sakurawars5 PRIVATE legacy_stdio_definitions)
+    include("${SWV_AURORA_DIR}/cmake/AuroraCopyRuntimeDLLs.cmake")
+    aurora_copy_runtime_dlls(sakurawars5)
+  else()
+    target_link_options(sakurawars5 PRIVATE -no-pie -Wl,--no-undefined)
+  endif()
+endif()
+
+# Workstream H: clang-cl spellings of the game / platform options (docs/windows_build.md)
+if (WIN32)
+  include(cmake/windows.cmake)
 endif()

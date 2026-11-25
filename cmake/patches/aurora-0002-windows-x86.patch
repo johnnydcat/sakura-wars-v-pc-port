@@ -1,0 +1,29 @@
+--- a/lib/system_info.cpp
++++ b/lib/system_info.cpp
+@@ -5,7 +5,7 @@
+ #define WIN32_LEAN_AND_MEAN 1
+ #include <windows.h>
+ #include <combaseapi.h>
+-#include <Wbemidl.h>
++#include <wbemidl.h> /* real name WbemIdl.h; lowercase also resolves in a case-sensitive xwin splat */
+ #include <comutil.h>
+ #include <dxgi.h>
+ #include <wrl/client.h>
+--- a/include/dolphin/ppc_math.h
++++ b/include/dolphin/ppc_math.h
+@@ -70,8 +70,15 @@
+ #include <intrin.h>
+ static inline uint32_t ppc_clz64(uint64_t x) {
+     unsigned long idx;
++#if defined(_M_X64) || defined(_M_ARM64)
+     _BitScanReverse64(&idx, x);
+     return 63u - (uint32_t)idx;
++#else /* 32-bit x86: no _BitScanReverse64 */
++    if (_BitScanReverse(&idx, (unsigned long)(x >> 32)))
++        return 31u - (uint32_t)idx;
++    _BitScanReverse(&idx, (unsigned long)x);
++    return 63u - (uint32_t)idx;
++#endif
+ }
+ #else
+ static inline uint32_t ppc_clz64(uint64_t x) {

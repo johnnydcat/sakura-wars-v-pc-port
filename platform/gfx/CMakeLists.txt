@@ -19,6 +19,9 @@ find_program(SWV_LLVM_OBJCOPY NAMES llvm-objcopy objcopy REQUIRED)
 find_program(SWV_LLVM_NM NAMES llvm-nm nm REQUIRED)
 
 set(_gen "${CMAKE_CURRENT_BINARY_DIR}/aurora_renamed")
+# libaurora_core.a (Linux) / aurora_core.lib (Windows): the renamed copies keep the input file names.
+set(_ar_pre "${CMAKE_STATIC_LIBRARY_PREFIX}")
+set(_ar_suf "${CMAKE_STATIC_LIBRARY_SUFFIX}")
 set(_names_h "${_gen}/swv_aurora_names.h")
 
 set(_aurora_libs core gx vi pad wpad kpad os mtx card si ms gd main)
@@ -30,7 +33,7 @@ if (TARGET aurora_core)
   foreach(_l IN LISTS _aurora_libs)
     if (TARGET aurora_${_l})
       list(APPEND _archives "$<TARGET_FILE:aurora_${_l}>")
-      list(APPEND _outputs "${_gen}/libaurora_${_l}.a")
+      list(APPEND _outputs "${_gen}/${_ar_pre}aurora_${_l}${_ar_suf}")
       list(APPEND _deps aurora_${_l})
     endif ()
   endforeach ()
@@ -47,10 +50,15 @@ else ()
   return()
 endif ()
 
+# 32-bit Windows (COFF) prefixes C symbols with `_`: GXBegin is `_GXBegin` in the archives.
+set(_sym_prefix_args "")
+if (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+  set(_sym_prefix_args --symbol-prefix _)
+endif ()
 add_custom_command(
   OUTPUT ${_outputs}
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tools/aurora_rename.py"
-          --objcopy "${SWV_LLVM_OBJCOPY}" --nm "${SWV_LLVM_NM}" --outdir "${_gen}" ${_archives}
+          --objcopy "${SWV_LLVM_OBJCOPY}" --nm "${SWV_LLVM_NM}" --outdir "${_gen}" ${_sym_prefix_args} ${_archives}
   DEPENDS ${_deps} "${CMAKE_CURRENT_SOURCE_DIR}/tools/aurora_rename.py"
   COMMENT "Renaming aurora SDK symbols to aurora_*"
   VERBATIM)
@@ -81,7 +89,7 @@ if (SWV_GFX_MODE STREQUAL "targets")
     if (TARGET aurora_${_l})
       add_library(swv_aurora_${_l} STATIC IMPORTED GLOBAL)
       add_library(swv_aurora::${_l} ALIAS swv_aurora_${_l})
-      set_target_properties(swv_aurora_${_l} PROPERTIES IMPORTED_LOCATION "${_gen}/libaurora_${_l}.a")
+      set_target_properties(swv_aurora_${_l} PROPERTIES IMPORTED_LOCATION "${_gen}/${_ar_pre}aurora_${_l}${_ar_suf}")
       get_target_property(_ill aurora_${_l} INTERFACE_LINK_LIBRARIES)
       if (_ill)
         string(REPLACE "aurora::" "swv_aurora::" _ill "${_ill}")
@@ -91,8 +99,14 @@ if (SWV_GFX_MODE STREQUAL "targets")
     endif ()
   endforeach ()
   # aurora_core and aurora_gx reference each other: link the renamed archives as a rescanned group
-  target_link_libraries(swv_gfx PUBLIC
-    "$<LINK_GROUP:RESCAN,swv_aurora::core,swv_aurora::gx,swv_aurora::vi,swv_aurora::pad,swv_aurora::wpad,swv_aurora::kpad,swv_aurora::mtx>")
+  if (MSVC)
+    # link.exe / lld-link resolve symbols across all archives regardless of order (no RESCAN feature)
+    target_link_libraries(swv_gfx PUBLIC swv_aurora::core swv_aurora::gx swv_aurora::vi swv_aurora::pad
+                                         swv_aurora::wpad swv_aurora::kpad swv_aurora::mtx)
+  else ()
+    target_link_libraries(swv_gfx PUBLIC
+      "$<LINK_GROUP:RESCAN,swv_aurora::core,swv_aurora::gx,swv_aurora::vi,swv_aurora::pad,swv_aurora::wpad,swv_aurora::kpad,swv_aurora::mtx>")
+  endif ()
 else ()
   target_include_directories(swv_gfx PRIVATE ${SWV_GFX_AURORA_INCLUDE_DIRS})
   target_compile_definitions(swv_gfx PRIVATE AURORA TARGET_PC=1 REVOLUTION=1)

@@ -40,8 +40,20 @@
 #include <cstring>
 #include <string>
 #include <sys/stat.h>
-#include <unistd.h>
 #include <vector>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <process.h>  // _exit
+#ifndef S_ISDIR
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#endif
+#else
+#include <unistd.h>
+#endif
 
 extern "C" int swv_game_main(int argc, char** argv);
 extern "C" void swv_input_inject(unsigned hold_mask);  // platform/gfx/src/input.cpp
@@ -75,6 +87,15 @@ bool is_dir(const std::string& p) {
 
 std::string exe_dir() {
   char buf[4096];
+#ifdef _WIN32
+  const DWORD n = GetModuleFileNameA(nullptr, buf, sizeof buf);
+  if (n == 0 || n >= sizeof buf) {
+    return ".";
+  }
+  buf[n] = 0;
+  std::string s = buf;
+  const auto slash = s.find_last_of("/\\");
+#else
   const ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
   if (n <= 0) {
     return ".";
@@ -82,6 +103,7 @@ std::string exe_dir() {
   buf[n] = 0;
   std::string s = buf;
   const auto slash = s.rfind('/');
+#endif
   return slash == std::string::npos ? "." : s.substr(0, slash);
 }
 
@@ -326,6 +348,15 @@ int main(int argc, char** argv) {
   AuroraConfig cfg{};
   cfg.appName = "Sakura Wars V";
   cfg.desiredBackend = g_null ? BACKEND_NULL : BACKEND_AUTO;
+  // SWV_BACKEND=d3d11|d3d12|vulkan|null forces one Dawn backend (auto: D3D12, then Vulkan, ... on Windows)
+  if (const char* b = std::getenv("SWV_BACKEND"); b && !g_null) {
+    const std::string s = b;
+    cfg.desiredBackend = s == "d3d11"    ? BACKEND_D3D11
+                         : s == "d3d12"  ? BACKEND_D3D12
+                         : s == "vulkan" ? BACKEND_VULKAN
+                         : s == "null"   ? BACKEND_NULL
+                                         : BACKEND_AUTO;
+  }
   cfg.vsync = false;      // VIWaitForRetrace paces at 59.94 Hz
   cfg.emulateXfb = true;  // the game clears the EFB with a GXCopyTex right after GXCopyDisp
   cfg.windowWidth = 640;
