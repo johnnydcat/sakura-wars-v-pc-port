@@ -2,7 +2,9 @@
 """Whole-game ABI check of call sites against definitions, on the clang IR of the PC build.
 
 Usage: abi_check.py BUILD_DIR [--O0] [--platform] [--defs SDK_SIGS.json]
-       (BUILD_DIR: a configured tree with compile_commands.json, e.g. cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON)
+       (BUILD_DIR: a configured tree with compile_commands.json, e.g. cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON;
+       the i686 Linux build or the clang-cl i686-pc-windows-msvc build: there small structs come back in
+       eax:edx instead of through sret, and C++ names are MSVC-mangled; both are handled)
 
   --O0        compile at -O0 instead of the build's level. At -O2/-O3 a call to a function defined in the same TU is
               often inlined and vanishes from the IR (then reading an undefined argument), so the -O0 run sees calls
@@ -36,8 +38,9 @@ import collections, concurrent.futures, json, os, re, shlex, subprocess, sys, te
 ATTR = re.compile(r'\b(noundef|signext|zeroext|nonnull|align \d+|dereferenceable(_or_null)?\(\d+\)|byval\([^)]*\)|'
                   r'inreg|readonly|writeonly|nocapture|noalias|dead_on_unwind|writable|returned|immarg|nofree|'
                   r'captures\([^)]*\)|initializes\([^)]*\))')
-DEF = re.compile(r'^define\s+(.*?)@([\w.$]+)\((.*)\)')
-CALL = re.compile(r'(?:(%[\w.]+)\s*=\s*)?(?:tail\s+|musttail\s+|notail\s+)?call\s+(?:[\w]+\s+)*?(void|i\d+|ptr|float|double|x86_fp80|%[\w.]+|\{[^}]*\})\s+(?:\([^)]*\)\s*)?@([\w.$]+)\((.*)\)')
+# symbol names: plain, or quoted (MSVC-mangled C++ names such as @"?f@@YAXH@Z" in the Windows build)
+DEF = re.compile(r'^define\s+(.*?)@([\w.$]+|"[^"]+")\((.*)\)')
+CALL = re.compile(r'(?:(%[\w.]+)\s*=\s*)?(?:tail\s+|musttail\s+|notail\s+)?call\s+(?:[\w]+\s+)*?(void|i\d+|ptr|float|double|x86_fp80|%[\w.]+|\{[^}]*\})\s+(?:\([^)]*\)\s*)?@([\w.$]+|"[^"]+")\((.*)\)')
 
 
 def rcls(t):
@@ -74,21 +77,28 @@ def cls(t):
 
 def emit_ir(entry, outdir, o0=False):
     args = shlex.split(entry['command']) if 'command' in entry else list(entry['arguments'])
+    # clang-cl command lines (the Windows build, i686-pc-windows-msvc) use /Fo, /Fd, -clang:-MD, `--`
+    cl = os.path.basename(args[0]).startswith('clang-cl')
     out, skip = [], False
     for a in args:
         if skip:
             skip = False
         elif a in ('-o', '-MF', '-MT'):
             skip = True
-        elif o0 and re.match(r'^-O[0-9sz]?$', a):
+        elif o0 and re.match(r'^[-/]O([0-9sz]|b[0-9])?$', a):
             continue
-        elif a not in ('-MD', '-c') and a != entry['file']:
+        elif cl and a.startswith(('/Fo', '/Fd', '-Fo', '-Fd', '-clang:-M', '/clang:-M')):
+            continue
+        elif a not in ('-MD', '-c', '/c', '--') and a != entry['file']:
             out.append(a)
     if o0:
-        out.append('-O0')
+        out.append('/Od' if cl else '-O0')
     ll = os.path.join(outdir, '%x.ll' % (abs(hash(entry['file'])) & 0xFFFFFFFFFFFF))
-    subprocess.run(out + ['-w', '-S', '-emit-llvm', '-o', ll, entry['file']], cwd=entry['directory'],
-                   capture_output=True)
+    if cl:
+        out += ['-w', '/clang:-S', '/clang:-emit-llvm', '/Fo' + ll, '--', entry['file']]
+    else:
+        out += ['-w', '-S', '-emit-llvm', '-o', ll, entry['file']]
+    subprocess.run(out, cwd=entry['directory'], capture_output=True)
     return entry['file'], ll
 
 

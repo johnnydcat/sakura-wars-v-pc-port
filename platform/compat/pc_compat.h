@@ -104,6 +104,12 @@ SWV_COMPAT_INLINE unsigned int swv_ppc_mask(unsigned int mb, unsigned int me) {
  * the default sections. The few `.ctors` entries (static-initialiser pointers) are rewritten by
  * tools/pc_xform.py into .init_array entries before compilation (a macro cannot look at the string). */
 #define __declspec(x)
+/* The section tools/pc_xform.py puts those entries in: the C runtime calls every pointer in it before main. */
+#ifdef _WIN32
+#define SWV_CTORS_SECTION ".CRT$XCU"
+#else
+#define SWV_CTORS_SECTION ".init_array"
+#endif
 
 /* CW `asm` function qualifier / blocks: not supported; the few files that use them carry TARGET_PC
  * C equivalents in the decomp (see compat_notes.md). */

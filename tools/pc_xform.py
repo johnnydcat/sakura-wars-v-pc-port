@@ -18,8 +18,8 @@ at the original file.
    (unmangled) names. In those C regions a file-scope `const` object definition gets `extern`, because
    C++ would otherwise give it internal linkage.
 2. `__declspec(section ".ctors")` marks a static-initialiser pointer; it becomes an `.init_array` entry
-   (`used`, so it survives optimisation). Every other `__declspec(section ...)` is dropped by
-   pc_compat.h.
+   (`used`, so it survives optimisation; the section name is pc_compat.h's `SWV_CTORS_SECTION`, `.CRT$XCU`
+   on Windows). Every other `__declspec(section ...)` is dropped by pc_compat.h.
 """
 import os
 import re
@@ -225,7 +225,7 @@ def main():
                 extra = toggle(old_cpp)
                 out.append(comment(line) + extra if extra else line)
                 continue
-        line = CTORS_RE.sub('__attribute__((used, section(".init_array")))', line)
+        line = CTORS_RE.sub('__attribute__((used, section(SWV_CTORS_SECTION)))', line)
         if wrap and in_extern_c and needs_extern(line):
             line = 'extern ' + line
         pp = re.match(r'\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b', line)
