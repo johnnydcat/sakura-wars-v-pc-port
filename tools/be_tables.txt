@@ -1,0 +1,53 @@
+# file (under DECOMP/src)   array   field widths (see tools/be_tables.py)
+# GnkSequenceTable parameter blocks: T_lbl_8043B210 (include/cls/HySysParam.h): u32, u16 w, u16 h, then 22 words
+auto/text_8000B448.c lbl_803B3560 4 2 2 4*
+auto/text_8000B448.c lbl_803B35C0 4 2 2 4*
+auto/text_8000B448.c lbl_803B3620 4 2 2 4*
+auto/text_8000B448.c lbl_803B3680 4 2 2 4*
+auto/text_8000B448.c lbl_803B36E0 4 2 2 4*
+auto/text_8000B448.c lbl_803B3740 4 2 2 4*
+auto/text_8000B448.c lbl_803B37A0 4 2 2 4*
+auto/text_8000B448.c lbl_803B3800 4 2 2 4*
+# GnkSystemParam[7]: s32 flags (0/1/-1)
+auto/text_8000B448.c lbl_803B3908 4*
+# gGnkLogChannels: 8-byte entries, s32 enable + s32
+auto/text_8000EBB0.c lbl_803B3A98 4*
+# pad button maps: u64 pairs {buttons, mapped buttons} (IzPadClient_MapButtons)
+auto/text_800147A0.c lbl_803B70A0 8*
+# f32 vectors / matrices
+auto/text_8016FDC8.c lbl_804035A0 4*
+auto/text_8016FDC8.c lbl_804035B0 4*
+auto/text_8016FDC8.c lbl_804035C0 4*
+auto/text_8016FDC8.c lbl_804035D0 4*
+auto/text_8016FDC8.c lbl_804035E0 4*
+auto/text_8016FDC8.c lbl_804035F0 4*
+auto/text_801F11C8.cpp lbl_803C7010 4*
+auto/text_803866D0.c lbl_803DAFB8 4*
+auto/text_80396AC8.c lbl_803DB5C8 4*
+# pad button maps: u64 pairs (IzPadClient_MapButtons)
+auto/text_800D7E74.cpp lbl_803BA4C0 8*
+auto/text_8037EDD0.cpp lbl_803DA5E8 8*
+# pad axis calibration: 8 x {s16 min, s16 max, f32 lo, f32 hi} (IzPadAxis_CalcFloat)
+auto/text_8037EDD0.cpp lbl_803DA678 2 2 4 4 2 2 4 4 2 2 4 4 2 2 4 4 2 2 4 4 2 2 4 4 2 2 4 4 2 2 4 4
+# unit id list for MrsUnitManager_PauseUnits (u16)
+auto/text_800E15CC.cpp lbl_805721B0 2 2
+# word / float tables
+auto/text_8009C45C.cpp lbl_80571B80 4*
+auto/text_8009C45C.cpp lbl_80571B88 4*
+auto/text_800EC200.cpp LdPotPasswordLayout0 4*
+auto/text_800EC200.cpp LdPotPasswordLayout1 4*
+auto/text_800EC200.cpp LdPotPasswordKey 4*
+auto/text_8011B450.cpp lbl_803BD090 4*
+auto/text_8011B450.cpp lbl_803BD0B0 4*
+auto/text_8011B450.cpp lbl_803BD160 4*
+auto/text_8011D700.cpp lbl_803BD4A0 4*
+auto/text_8013A974.cpp lbl_803BF548 4*
+auto/text_801AB1EC.cpp lbl_803C3208 4*
+auto/text_801BD224.cpp lbl_803C4438 4*
+auto/text_801D9CC8.cpp lbl_803C52D4 4*
+auto/text_801DF408.cpp lbl_803C5870 4*
+auto/text_801DF408.cpp lbl_803C58A0 4*
+auto/text_801DF408.cpp lbl_803C58D0 4*
+auto/text_801DF408.cpp lbl_803C5908 4*
+auto/text_801E4380.cpp lbl_803C5CB0 4*
+auto/text_801E4380.cpp lbl_803C5D10 4*

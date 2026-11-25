@@ -1,0 +1,21 @@
+Dawn: fix 32-bit build of the Vulkan backend.
+
+On 32-bit targets Vulkan non-dispatchable handles are uint64_t, so Dawn
+wraps them in detail::VkHandle and redefines VK_NULL_HANDLE as nullptr
+(src/dawn/common/vulkan_platform.h). Raw Vk* structs keep the plain
+uint64_t field type, so `info.buffer = VK_NULL_HANDLE` does not compile.
+Assigning a null Dawn VkBuffer{} converts correctly on both 32 and 64 bit.
+
+diff --git a/src/dawn/native/vulkan/ResourceMemoryAllocatorVk.cpp b/src/dawn/native/vulkan/ResourceMemoryAllocatorVk.cpp
+index 87bda05..29ca677 100644
+--- a/src/dawn/native/vulkan/ResourceMemoryAllocatorVk.cpp
++++ b/src/dawn/native/vulkan/ResourceMemoryAllocatorVk.cpp
+@@ -123,7 +123,7 @@ class ResourceMemoryAllocator::SingleTypeAllocator : public ResourceHeapAllocato
+             dedicatedInfo.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+             dedicatedInfo.pNext = nullptr;
+             dedicatedInfo.image = dedicatedImage;
+-            dedicatedInfo.buffer = VK_NULL_HANDLE;
++            dedicatedInfo.buffer = VkBuffer{};
+             allocateInfo.pNext = &dedicatedInfo;
+         }
+ 

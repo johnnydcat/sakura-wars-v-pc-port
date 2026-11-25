@@ -1,0 +1,2 @@
+/* shim: C++ <cstddef> included by C headers */
+#include <stddef.h>

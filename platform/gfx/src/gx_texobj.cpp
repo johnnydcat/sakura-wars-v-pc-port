@@ -1,0 +1,358 @@
+// GXTexObj / GXTlutObj bridge.
+//
+// The game embeds the Wii's 32-byte GXTexObj and 12-byte GXTlutObj in its own structs and stack frames;
+// aurora's are 64 and 40 bytes under TARGET_PC. The game-side object keeps the Wii layout (so code that
+// copies or peeks into it keeps working), and the aurora object lives in a side table keyed by the game
+// object's address:
+//
+//   game GXTexObj (Wii __GXTexObjInt)          side entry
+//   0x00 mode0   (wrap, filter, LOD bias, ...)  GXTexObj aurora object (64 bytes)
+//   0x04 mode1   (min/max LOD)                  snapshot of the 32 game bytes it was built from
+//   0x08 image0  (w-1 | h-1 << 10 | fmt << 20)  texture epoch it was last loaded in
+//   0x0C image3  PC: the full data pointer (Wii: physical address >> 5)
+//   0x10 userData
+//   0x14 fmt, 0x18 tlut name, 0x1C loadCnt (u16), 0x1E loadFmt, 0x1F flags (1 = mipmap, 2 = not CI)
+//
+// If the game bytes no longer match the snapshot (the object was copied by value, reinitialised by hand,
+// or the address was reused), the aurora object is rebuilt from the Wii fields. aurora caches GPU
+// textures by object id + data version; the bridge bumps the version (GXInitTexObjData) whenever the
+// texture memory may have changed: on GXInvalidateTexAll (the game calls it every frame in IzFrame_Begin)
+// and on DC cache flushes that overlap the texture (swv_gfx_invalidate_range, called by the OS layer).
+// aurora then re-hashes the texel data and re-uploads only if it really changed (movie frames).
+#include "bridge.hpp"
+#include "swv/gfx.h"
+
+#include <algorithm>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+namespace swv::gfx {
+namespace {
+
+struct GameTexObj {
+  u32 mode0, mode1, image0, image3;
+  void* userData;
+  u32 fmt, tlutName;
+  u16 loadCnt;
+  u8 loadFmt, flags;
+};
+static_assert(sizeof(GameTexObj) == 0x20);
+
+struct GameTlutObj {
+  u32 tlut;       // fmt << 10 (Wii: | TMEM address)
+  u32 loadTlut0;  // PC: the full data pointer (Wii: physical address >> 5 | 0x64 << 24)
+  u16 numEntries;
+  u16 pad;
+};
+static_assert(sizeof(GameTlutObj) == 0x0C);
+
+struct TexEntry {
+  GXTexObj obj;
+  GameTexObj snap;
+  u32 epoch;
+  uintptr_t lo, hi;  // data range, for range invalidation
+  bool live;
+};
+
+struct TlutEntry {
+  GXTlutObj obj;
+  GameTlutObj snap;
+  u32 epoch;
+  uintptr_t lo, hi;
+  bool live;
+};
+
+std::mutex s_mutex;
+std::unordered_map<const void*, TexEntry> s_tex;
+std::unordered_map<const void*, TlutEntry> s_tlut;
+u32 s_epoch = 1;  // bumped by GXInvalidateTexAll
+// aurora objects replaced by a rebuild. GXDestroyTexObj writes a FIFO command, so it must run on the GX
+// thread inside a frame and outside display-list recording: retired objects are destroyed at present time.
+std::vector<GXTexObj> s_retiredTex;
+std::vector<GXTlutObj> s_retiredTlut;
+
+constexpr GXTexFilter kHwToFilter[8] = {GX_NEAR,   GX_NEAR_MIP_NEAR, GX_NEAR_MIP_LIN, GX_NEAR,
+                                        GX_LINEAR, GX_LIN_MIP_NEAR,  GX_LIN_MIP_LIN,  GX_NEAR};
+constexpr u8 kFilterToHw[6] = {0, 4, 1, 5, 2, 6};
+
+inline u32 bits(u32 v, u32 shift, u32 n) { return (v >> shift) & ((1u << n) - 1); }
+inline void set_bits(u32& v, u32 shift, u32 n, u32 x) {
+  const u32 m = ((1u << n) - 1) << shift;
+  v = (v & ~m) | ((x << shift) & m);
+}
+
+bool is_ci(u32 fmt) { return fmt == GX_TF_C4 || fmt == GX_TF_C8 || fmt == GX_TF_C14X2; }
+
+u32 tlut_bytes(u16 n) { return u32(n) * 2; }
+
+// Wii register fields for an object as GXInitTexObj leaves it (same formulas as the SDK and aurora).
+void wii_init_fields(GameTexObj& g, const void* data, u16 w, u16 h, u32 fmt, u32 ws, u32 wt, bool mip) {
+  std::memset(&g, 0, sizeof(g));
+  set_bits(g.mode0, 0, 2, ws);
+  set_bits(g.mode0, 2, 2, wt);
+  set_bits(g.mode0, 4, 1, 1);  // mag linear
+  if (mip) {
+    set_bits(g.mode0, 5, 3, 6);  // LIN_MIP_LIN
+    u32 maxDim = std::max<u32>(w, h), lg = 0;
+    while (maxDim > 1) {
+      maxDim >>= 1;
+      ++lg;
+    }
+    set_bits(g.mode1, 8, 8, 16 * lg);
+  } else {
+    set_bits(g.mode0, 5, 3, 4);  // LINEAR
+  }
+  set_bits(g.image0, 0, 10, w - 1u);
+  set_bits(g.image0, 10, 10, h - 1u);
+  set_bits(g.image0, 20, 4, fmt & 0xF);
+  g.image3 = static_cast<u32>(reinterpret_cast<uintptr_t>(data));
+  g.fmt = fmt;
+  g.flags = (mip ? 1 : 0) | (is_ci(fmt) ? 0 : 2);
+}
+
+void set_range(TexEntry& e, const GameTexObj& g) {
+  const u16 w = bits(g.image0, 0, 10) + 1, h = bits(g.image0, 10, 10) + 1;
+  const bool mip = g.flags & 1;
+  const u8 maxLod = mip ? static_cast<u8>(bits(g.mode1, 8, 8) / 16 + 1) : 0;
+  e.lo = g.image3;
+  e.hi = e.lo + GXGetTexBufferSize(w, h, g.fmt, mip, maxLod);
+}
+
+// Build the aurora object from the game's Wii fields.
+void rebuild(TexEntry& e, const GameTexObj& g) {
+  if (e.live) {
+    s_retiredTex.push_back(e.obj);
+  }
+  const void* data = reinterpret_cast<const void*>(static_cast<uintptr_t>(g.image3));
+  const u16 w = bits(g.image0, 0, 10) + 1, h = bits(g.image0, 10, 10) + 1;
+  const auto ws = static_cast<GXTexWrapMode>(bits(g.mode0, 0, 2));
+  const auto wt = static_cast<GXTexWrapMode>(bits(g.mode0, 2, 2));
+  const bool mip = g.flags & 1;
+  if (!(g.flags & 2)) {
+    GXInitTexObjCI(&e.obj, data, w, h, static_cast<GXCITexFmt>(g.fmt), ws, wt, mip, g.tlutName);
+  } else {
+    GXInitTexObj(&e.obj, data, w, h, static_cast<GXTexFmt>(g.fmt), ws, wt, mip);
+  }
+  const auto minF = kHwToFilter[bits(g.mode0, 5, 3)];
+  const auto magF = bits(g.mode0, 4, 1) ? GX_LINEAR : GX_NEAR;
+  const f32 bias = static_cast<f32>(static_cast<int8_t>(bits(g.mode0, 9, 8))) / 32.0f;
+  const bool edge = bits(g.mode0, 8, 1) == 0;
+  const auto aniso = static_cast<GXAnisotropy>(bits(g.mode0, 19, 2));
+  const bool clamp = bits(g.mode0, 21, 1);
+  GXInitTexObjLOD(&e.obj, minF, magF, bits(g.mode1, 0, 8) / 16.0f, bits(g.mode1, 8, 8) / 16.0f, bias, clamp, edge,
+                  aniso);
+  if (g.userData) {
+    GXInitTexObjUserData(&e.obj, g.userData);
+  }
+  e.snap = g;
+  e.epoch = s_epoch;
+  e.live = true;
+  set_range(e, g);
+}
+
+// Entry for a game object, rebuilt if the game bytes changed behind our back.
+TexEntry& entry(const void* gobj) {
+  const auto& g = *static_cast<const GameTexObj*>(gobj);
+  TexEntry& e = s_tex[gobj];
+  if (!e.live || std::memcmp(&e.snap, &g, sizeof(g)) != 0) {
+    if (e.live) {
+      ++g_stats.texobjRebuilds;
+    }
+    rebuild(e, g);
+  }
+  return e;
+}
+
+void commit(TexEntry& e, void* gobj) {
+  std::memcpy(gobj, &e.snap, sizeof(e.snap));
+}
+
+TlutEntry& tlut_entry(const void* gobj) {
+  const auto& g = *static_cast<const GameTlutObj*>(gobj);
+  TlutEntry& e = s_tlut[gobj];
+  if (!e.live || std::memcmp(&e.snap, &g, sizeof(g)) != 0) {
+    if (e.live) {
+      s_retiredTlut.push_back(e.obj);
+    }
+    const void* data = reinterpret_cast<const void*>(static_cast<uintptr_t>(g.loadTlut0));
+    GXInitTlutObj(&e.obj, data, static_cast<GXTlutFmt>(bits(g.tlut, 10, 2)), g.numEntries);
+    e.snap = g;
+    e.epoch = s_epoch;
+    e.live = true;
+    e.lo = g.loadTlut0;
+    e.hi = e.lo + tlut_bytes(g.numEntries);
+  }
+  return e;
+}
+
+} // namespace
+
+void tex_flush_retired() {
+  std::lock_guard lk(s_mutex);
+  for (auto& o : s_retiredTex) {
+    GXDestroyTexObj(&o);
+  }
+  for (auto& o : s_retiredTlut) {
+    GXDestroyTlutObj(&o);
+  }
+  s_retiredTex.clear();
+  s_retiredTlut.clear();
+}
+
+void tex_invalidate_all() {
+  std::lock_guard lk(s_mutex);
+  ++s_epoch;
+  ++g_stats.texInvalidations;
+}
+
+void tex_invalidate_range(uintptr_t lo, uintptr_t hi) {
+  std::lock_guard lk(s_mutex);
+  for (auto& [k, e] : s_tex) {
+    if (e.live && e.lo < hi && lo < e.hi) {
+      e.epoch = 0;  // stale: never equal to s_epoch
+    }
+  }
+  for (auto& [k, e] : s_tlut) {
+    if (e.live && e.lo < hi && lo < e.hi) {
+      e.epoch = 0;
+    }
+  }
+}
+
+} // namespace swv::gfx
+
+using namespace swv::gfx;
+
+extern "C" void swv_gfx_invalidate_range(const void* addr, unsigned int len) {
+  const auto lo = reinterpret_cast<uintptr_t>(addr);
+  tex_invalidate_range(lo, lo + len);
+}
+
+// ---- texture objects (no FIFO traffic: may be called from any thread)
+SWV_GAME(void, GXInitTexObj, (void* obj, const void* data, u16 w, u16 h, GXTexFmt fmt, GXTexWrapMode ws,
+                              GXTexWrapMode wt, GXBool mip)) {
+  GameTexObj g;
+  wii_init_fields(g, data, w, h, fmt, ws, wt, mip);
+  std::memcpy(obj, &g, sizeof(g));
+  std::lock_guard lk(s_mutex);
+  commit(entry(obj), obj);
+}
+
+SWV_GAME(void, GXInitTexObjCI, (void* obj, const void* data, u16 w, u16 h, GXCITexFmt fmt, GXTexWrapMode ws,
+                                GXTexWrapMode wt, GXBool mip, u32 tlut)) {
+  GameTexObj g;
+  wii_init_fields(g, data, w, h, fmt, ws, wt, mip);
+  g.flags &= ~2;
+  g.tlutName = tlut;
+  std::memcpy(obj, &g, sizeof(g));
+  std::lock_guard lk(s_mutex);
+  commit(entry(obj), obj);
+}
+
+SWV_GAME(void, GXInitTexObjLOD, (void* obj, GXTexFilter minF, GXTexFilter magF, f32 minLod, f32 maxLod, f32 bias,
+                                 GXBool clamp, GXBool edge, GXAnisotropy aniso)) {
+  auto& g = *static_cast<GameTexObj*>(obj);
+  const f32 b = std::clamp(bias, -4.0f, 3.99f);
+  set_bits(g.mode0, 9, 8, static_cast<u8>(static_cast<int>(32.0f * b)));
+  set_bits(g.mode0, 4, 1, magF == GX_LINEAR);
+  set_bits(g.mode0, 5, 3, kFilterToHw[minF < 6 ? minF : 0]);
+  set_bits(g.mode0, 8, 1, edge ? 0 : 1);
+  set_bits(g.mode0, 17, 2, 0);
+  set_bits(g.mode0, 19, 2, aniso);
+  set_bits(g.mode0, 21, 1, clamp ? 1 : 0);
+  set_bits(g.mode1, 0, 8, static_cast<u8>(16.0f * std::clamp(minLod, 0.0f, 10.0f)));
+  set_bits(g.mode1, 8, 8, static_cast<u8>(16.0f * std::clamp(maxLod, 0.0f, 10.0f)));
+  std::lock_guard lk(s_mutex);
+  entry(obj);  // rebuilds from the updated fields (filters/LOD are part of the snapshot)
+}
+
+SWV_GAME(void, GXInitTexObjFilter, (void* obj, GXTexFilter minF, GXTexFilter magF)) {
+  auto& g = *static_cast<GameTexObj*>(obj);
+  set_bits(g.mode0, 5, 3, kFilterToHw[minF < 6 ? minF : 0]);
+  set_bits(g.mode0, 4, 1, magF == GX_LINEAR);
+  std::lock_guard lk(s_mutex);
+  entry(obj);
+}
+
+SWV_GAME(void, GXInitTexObjWrapMode, (void* obj, GXTexWrapMode ws, GXTexWrapMode wt)) {
+  auto& g = *static_cast<GameTexObj*>(obj);
+  set_bits(g.mode0, 0, 2, ws);
+  set_bits(g.mode0, 2, 2, wt);
+  std::lock_guard lk(s_mutex);
+  entry(obj);
+}
+
+SWV_GAME(void, GXInitTexObjTlut, (void* obj, u32 tlut)) {
+  static_cast<GameTexObj*>(obj)->tlutName = tlut;
+  std::lock_guard lk(s_mutex);
+  entry(obj);
+}
+
+SWV_GAME(void, GXInitTexObjData, (void* obj, const void* data)) {
+  static_cast<GameTexObj*>(obj)->image3 = static_cast<u32>(reinterpret_cast<uintptr_t>(data));
+  std::lock_guard lk(s_mutex);
+  entry(obj);
+}
+
+SWV_GAME(void, GXInitTexObjUserData, (void* obj, void* ud)) { static_cast<GameTexObj*>(obj)->userData = ud; }
+SWV_GAME(void*, GXGetTexObjUserData, (const void* obj)) { return static_cast<const GameTexObj*>(obj)->userData; }
+SWV_GAME(void*, GXGetTexObjData, (const void* obj)) {
+  return reinterpret_cast<void*>(static_cast<uintptr_t>(static_cast<const GameTexObj*>(obj)->image3));
+}
+SWV_GAME(u16, GXGetTexObjWidth, (const void* obj)) { return bits(static_cast<const GameTexObj*>(obj)->image0, 0, 10) + 1; }
+SWV_GAME(u16, GXGetTexObjHeight, (const void* obj)) { return bits(static_cast<const GameTexObj*>(obj)->image0, 10, 10) + 1; }
+SWV_GAME(GXTexFmt, GXGetTexObjFmt, (const void* obj)) { return static_cast<GXTexFmt>(static_cast<const GameTexObj*>(obj)->fmt); }
+SWV_GAME(GXTexWrapMode, GXGetTexObjWrapS, (const void* obj)) {
+  return static_cast<GXTexWrapMode>(bits(static_cast<const GameTexObj*>(obj)->mode0, 0, 2));
+}
+SWV_GAME(GXTexWrapMode, GXGetTexObjWrapT, (const void* obj)) {
+  return static_cast<GXTexWrapMode>(bits(static_cast<const GameTexObj*>(obj)->mode0, 2, 2));
+}
+SWV_GAME(GXBool, GXGetTexObjMipMap, (const void* obj)) { return static_cast<const GameTexObj*>(obj)->flags & 1; }
+SWV_GAME(u32, GXGetTexObjTlut, (const void* obj)) { return static_cast<const GameTexObj*>(obj)->tlutName; }
+
+SWV_GAME(void, GXLoadTexObj, (void* obj, GXTexMapID id)) {
+  gx_pre("GXLoadTexObj");
+  std::unique_lock lk(s_mutex);
+  TexEntry& e = entry(obj);
+  if (e.epoch != s_epoch) {
+    // memory may have changed: new data version -> aurora re-hashes on next use
+    GXInitTexObjData(&e.obj, reinterpret_cast<const void*>(static_cast<uintptr_t>(e.snap.image3)));
+    e.epoch = s_epoch;
+  }
+  GXTexObj copy = e.obj;
+  ++g_trace.texLoads[GXGetTexObjFmt(&copy) & 15];
+  lk.unlock();
+  GXLoadTexObj(&copy, id);
+}
+
+SWV_GAME(void, GXInvalidateTexAll, (void)) {
+  gx_pre("GXInvalidateTexAll");
+  tex_invalidate_all();
+  GXInvalidateTexAll();
+}
+
+// ---- TLUTs
+SWV_GAME(void, GXInitTlutObj, (void* obj, const void* data, GXTlutFmt fmt, u16 n)) {
+  GameTlutObj g{};
+  g.tlut = (static_cast<u32>(fmt) & 3) << 10;
+  g.loadTlut0 = static_cast<u32>(reinterpret_cast<uintptr_t>(data));
+  g.numEntries = n;
+  std::memcpy(obj, &g, sizeof(g));
+  std::lock_guard lk(s_mutex);
+  tlut_entry(obj);
+}
+
+SWV_GAME(void, GXLoadTlut, (const void* obj, u32 idx)) {
+  gx_pre("GXLoadTlut");
+  std::unique_lock lk(s_mutex);
+  TlutEntry& e = tlut_entry(obj);
+  if (e.epoch != s_epoch) {
+    GXInitTlutObjData(&e.obj, reinterpret_cast<const void*>(static_cast<uintptr_t>(e.snap.loadTlut0)));
+    e.epoch = s_epoch;
+  }
+  GXTlutObj copy = e.obj;
+  lk.unlock();
+  GXLoadTlut(&copy, idx);
+}

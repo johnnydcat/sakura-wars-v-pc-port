@@ -1,0 +1,56 @@
+aurora: fixes for 32-bit (ILP32) targets.
+
+* lib/gfx/texture_replacement.cpp: ByteBuffer takes size_t; on 32-bit the
+  uint64_t texture size narrows inside a braced initializer, which is an
+  error (-Wc++11-narrowing). Cast explicitly (sizes are bounds-checked
+  against existing buffers / are texture-sized, far below 4 GiB).
+* lib/system_info.cpp: sysinfo().totalram is in units of mem_unit; on a
+  32-bit process with >4 GiB RAM the kernel uses mem_unit > 1, so the log
+  showed "Memory: 15 MiB". Multiply by mem_unit. Also report x86.
+
+diff --git a/lib/gfx/texture_replacement.cpp b/lib/gfx/texture_replacement.cpp
+index 03dda46..5af0f94 100644
+--- a/lib/gfx/texture_replacement.cpp
++++ b/lib/gfx/texture_replacement.cpp
+@@ -462,7 +462,7 @@ bool remove_mipmaps(gfx::ConvertedTexture& texture) noexcept {
+     return false;
+   }
+ 
+-  ByteBuffer data{size};
++  ByteBuffer data{static_cast<size_t>(size)};
+   std::memcpy(data.data(), texture.data.data(), size);
+   texture.mips = 1;
+   texture.data = std::move(data);
+@@ -685,7 +685,7 @@ std::optional<gfx::ConvertedTexture> load_encoded_replacement(Source&& src) noex
+     return std::nullopt;
+   }
+ 
+-  ByteBuffer blob{n};
++  ByteBuffer blob{static_cast<size_t>(n)};
+   uint8_t* const dst = blob.data();
+   uint64_t o = 0;
+   const auto append = [&](const ByteBuffer& d) noexcept -> bool {
+diff --git a/lib/system_info.cpp b/lib/system_info.cpp
+index d004fbf..69be8a9 100644
+--- a/lib/system_info.cpp
++++ b/lib/system_info.cpp
+@@ -45,6 +45,8 @@ void log_system_information() {
+   Log.info("Architecture: x86_64");
+ #elif defined(__aarch64__) || defined(_M_ARM64)
+   Log.info("Architecture: aarch64");
++#elif defined(__i386__) || defined(_M_IX86)
++  Log.info("Architecture: x86");
+ #else
+   Log.info("Architecture: Unknown");
+ #endif
+@@ -319,7 +321,9 @@ uint64_t GetMemoryAmount() {
+   struct sysinfo info{};
+   sysinfo(&info);
+ 
+-  return info.totalram;
++  // totalram is in units of mem_unit; on 32-bit hosts with >4 GiB the kernel
++  // reports mem_unit > 1 so that totalram fits in an unsigned long.
++  return static_cast<uint64_t>(info.totalram) * (info.mem_unit ? info.mem_unit : 1);
+ }
+ 
+ std::string GetOSVersion() {

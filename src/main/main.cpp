@@ -1,0 +1,366 @@
+// sakurawars5: the PC entry point (workstream G). See docs/bringup.md and platform_spec.md section 9.
+//
+// Boot order (swv/platform.h):
+//   swv_mem_init (constructor(101) in platform/rvl; called again here, idempotent)
+//   swv_os_init                      adopt this thread as the Wii main thread
+//   data root                        --data DIR, $SWV_DATA, sakurawars5.ini (data=...), build default
+//   aurora_initialize                emulateXfb = true, vsync = false, GX worker thread, no aurora MEM1/MEM2
+//   swv_gfx_init                     first frame, GX thread, VI clock
+//   swv_set_dcflush_hook(swv_gfx_invalidate_range)
+//   swv_audio_init                   SDL3 stream mixing nw4r::snd + CRI (swv_cri_audio_pull)
+//   swv_game_main(1, {"main.dol"})   the game's own main (Wii-like argc: SysGetRootDir reads argv[2] if argc > 2)
+//
+// Shutdown: window close -> swv_gfx exit callback -> the game's power callback (swv_os_press_power) ->
+// GnkCheckShutdown -> OSShutdownSystem -> our exit handler -> swv_cri_server_stop, swv_audio_shutdown,
+// aurora_shutdown, exit.
+//
+// Options for automated runs:
+//   --frames N            exit after N presented frames
+//   --screenshot F:PATH   save the window after presented frame F (repeatable; ImageMagick `import`)
+//   --screenshot-every N:DIR  save DIR/frame_NNNNN.png every N frames
+//   --input F:BUTTONS[:LEN]  hold Wii Remote buttons (hex KPAD mask or names a,b,1,2,plus,minus,home,up,down,
+//                         left,right) from frame F for LEN frames (default 6); repeatable
+//   --null                Dawn Null backend (no window output)
+//   --fast                no frame limiter (VIWaitForRetrace returns at once)
+// Environment: SWV_DATA (data root), SWV_TRACE (comma list of trace channels, see swv_trace.h).
+#include <aurora/aurora.h>
+#include <SDL3/SDL_properties.h>
+#include <SDL3/SDL_video.h>
+
+#include "swv/cri.h"
+#include "swv/gfx.h"
+#include "swv/platform.h"
+#include "swv/rvl.h"
+#include "swv/snd.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+extern "C" int swv_game_main(int argc, char** argv);
+extern "C" void swv_input_inject(unsigned hold_mask);  // platform/gfx/src/input.cpp
+
+#ifndef SWV_DEFAULT_DATA_ROOT
+#define SWV_DEFAULT_DATA_ROOT ""
+#endif
+
+namespace {
+struct Shot {
+  unsigned frame;
+  std::string path;
+};
+struct Press {
+  unsigned frame;
+  unsigned mask;
+  unsigned len;
+};
+std::vector<Shot> g_shots;
+std::vector<Press> g_presses;
+unsigned g_shotEvery = 0;
+std::string g_shotDir;
+unsigned g_maxFrames = 0;
+bool g_null = false;
+std::atomic<bool> g_shuttingDown{false};
+
+bool is_dir(const std::string& p) {
+  struct stat st;
+  return !p.empty() && stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+std::string exe_dir() {
+  char buf[4096];
+  const ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+  if (n <= 0) {
+    return ".";
+  }
+  buf[n] = 0;
+  std::string s = buf;
+  const auto slash = s.rfind('/');
+  return slash == std::string::npos ? "." : s.substr(0, slash);
+}
+
+// sakurawars5.ini next to the executable or in the working directory: `data=/path/to/files`
+std::string config_data_root() {
+  for (const std::string& path : {std::string("sakurawars5.ini"), exe_dir() + "/sakurawars5.ini"}) {
+    FILE* f = std::fopen(path.c_str(), "r");
+    if (!f) {
+      continue;
+    }
+    char line[4096];
+    std::string out;
+    while (std::fgets(line, sizeof line, f)) {
+      std::string l = line;
+      while (!l.empty() && (l.back() == '\n' || l.back() == '\r' || l.back() == ' ')) {
+        l.pop_back();
+      }
+      if (l.rfind("data=", 0) == 0) {
+        out = l.substr(5);
+      }
+    }
+    std::fclose(f);
+    if (!out.empty()) {
+      return out;
+    }
+  }
+  return {};
+}
+
+unsigned parse_buttons(const std::string& s) {
+  // KPAD (Wii Remote core) button bits
+  struct {
+    const char* n;
+    unsigned m;
+  } names[] = {{"left", 0x0001}, {"right", 0x0002}, {"down", 0x0004}, {"up", 0x0008}, {"plus", 0x0010},
+               {"2", 0x0100},    {"1", 0x0200},     {"b", 0x0400},    {"a", 0x0800},  {"minus", 0x1000},
+               {"z", 0x2000},    {"c", 0x4000},     {"home", 0x8000}};
+  if (s.rfind("0x", 0) == 0) {
+    return static_cast<unsigned>(std::strtoul(s.c_str(), nullptr, 16));
+  }
+  unsigned m = 0;
+  size_t p = 0;
+  while (p <= s.size()) {
+    size_t q = s.find('+', p);
+    if (q == std::string::npos) {
+      q = s.size();
+    }
+    const std::string tok = s.substr(p, q - p);
+    for (const auto& n : names) {
+      if (tok == n.n) {
+        m |= n.m;
+      }
+    }
+    p = q + 1;
+  }
+  return m;
+}
+
+void shutdown_platform() {
+  if (g_shuttingDown.exchange(true)) {
+    return;
+  }
+  std::fflush(stdout);
+  swv_cri_server_stop();
+  swv_audio_shutdown();
+}
+
+[[noreturn]] void exit_now(int code) {
+  shutdown_platform();
+  std::fflush(stdout);
+  std::fflush(stderr);
+  // No aurora_shutdown / static destructors: other Wii threads may still be parked in the scheduler and the
+  // game never returns from main on the Wii. _exit avoids running destructors under their feet.
+  _exit(code);
+}
+
+void on_exit_handler(int kind, unsigned arg) {
+  std::fprintf(stderr, "[boot] game exit request kind=%d arg=%u\n", kind, arg);
+  exit_now(0);
+}
+
+void on_window_close() {
+  std::fprintf(stderr, "[boot] window closed: pressing the power button\n");
+  swv_os_press_power();
+}
+
+void screenshot(unsigned frame, const std::string& path) {
+  if (g_null) {
+    return;
+  }
+  SDL_Window* w = aurora_get_window();
+  const Sint64 xid = SDL_GetNumberProperty(SDL_GetWindowProperties(w), SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+  if (!xid) {
+    std::fprintf(stderr, "[boot] screenshot: no X11 window\n");
+    return;
+  }
+  char cmd[4096];
+  std::snprintf(cmd, sizeof cmd, "import -window 0x%llx '%s' 2>/dev/null", (unsigned long long)xid, path.c_str());
+  const int rc = std::system(cmd);
+  std::fprintf(stderr, "[boot] screenshot frame %u -> %s (%s)\n", frame, path.c_str(), rc == 0 ? "ok" : "FAILED");
+}
+
+void on_present(unsigned frame) {
+  for (const auto& s : g_shots) {
+    if (s.frame == frame) {
+      screenshot(frame, s.path);
+    }
+  }
+  if (g_shotEvery && frame % g_shotEvery == 0) {
+    char p[64];
+    std::snprintf(p, sizeof p, "/frame_%05u.png", frame);
+    screenshot(frame, g_shotDir + p);
+  }
+  unsigned hold = 0;
+  for (const auto& p : g_presses) {
+    if (frame >= p.frame && frame < p.frame + p.len) {
+      hold |= p.mask;
+    }
+  }
+  swv_input_inject(hold);
+  if (frame % 600 == 0) {
+    SwvGfxStats st;
+    swv_gfx_get_stats(&st);
+    static auto t0 = std::chrono::steady_clock::now();
+    static double last = 0;
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::fprintf(stderr, "[boot] frame %u (%.1f s, %.1f fps): prims %u (forced %u), fifo dropped %u\n", frame, now,
+                 last > 0 ? 600.0 / (now - last) : 0.0, st.prims, st.prims_forced, st.fifo_dropped);
+    last = now;
+  }
+  if (g_maxFrames && frame >= g_maxFrames) {
+    std::fprintf(stderr, "[boot] --frames %u reached: exiting\n", g_maxFrames);
+    exit_now(0);
+  }
+}
+
+void usage() {
+  std::fprintf(stderr,
+               "usage: sakurawars5 [--data DIR] [--frames N] [--screenshot F:PATH]... [--screenshot-every N:DIR]\n"
+               "                   [--input F:BUTTONS[:LEN]]... [--null] [--fast] [--lang N] [--save DIR]\n"
+               "  DIR is the disc's files/ directory (the one that contains DISK1/).\n");
+}
+} // namespace
+
+int main(int argc, char** argv) {
+  // 1. memory map (normally already done by the constructor in platform/rvl/src/mem_map.cpp)
+  if (swv_mem_init() != 0) {
+    std::fprintf(stderr, "[boot] cannot map MEM1/MEM2 at 0x80000000/0x90000000\n");
+    return 1;
+  }
+  // 2. OS: this thread becomes the Wii main thread
+  swv_os_init();
+
+  std::string data;
+  bool fast = false;
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    auto next = [&]() -> std::string {
+      if (i + 1 >= argc) {
+        usage();
+        std::exit(2);
+      }
+      return argv[++i];
+    };
+    if (a == "--data") {
+      data = next();
+    } else if (a == "--frames") {
+      g_maxFrames = static_cast<unsigned>(std::atoi(next().c_str()));
+    } else if (a == "--screenshot") {
+      const std::string v = next();
+      const auto c = v.find(':');
+      if (c == std::string::npos) {
+        usage();
+        return 2;
+      }
+      g_shots.push_back({static_cast<unsigned>(std::atoi(v.substr(0, c).c_str())), v.substr(c + 1)});
+    } else if (a == "--screenshot-every") {
+      const std::string v = next();
+      const auto c = v.find(':');
+      if (c == std::string::npos) {
+        usage();
+        return 2;
+      }
+      g_shotEvery = static_cast<unsigned>(std::atoi(v.substr(0, c).c_str()));
+      g_shotDir = v.substr(c + 1);
+    } else if (a == "--input") {
+      const std::string v = next();
+      const auto c1 = v.find(':');
+      if (c1 == std::string::npos) {
+        usage();
+        return 2;
+      }
+      const auto c2 = v.find(':', c1 + 1);
+      Press p{static_cast<unsigned>(std::atoi(v.substr(0, c1).c_str())),
+              parse_buttons(v.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1)),
+              c2 == std::string::npos ? 6u : static_cast<unsigned>(std::atoi(v.substr(c2 + 1).c_str()))};
+      g_presses.push_back(p);
+    } else if (a == "--null") {
+      g_null = true;
+    } else if (a == "--fast") {
+      fast = true;
+    } else if (a == "--lang") {
+      swv_sc_set_language(std::atoi(next().c_str()));
+    } else if (a == "--save") {
+      swv_nand_set_root(next().c_str());
+    } else if (a == "-h" || a == "--help") {
+      usage();
+      return 0;
+    } else {
+      std::fprintf(stderr, "[boot] unknown option %s\n", a.c_str());
+      usage();
+      return 2;
+    }
+  }
+
+  // 3. data root
+  if (data.empty()) {
+    if (const char* e = std::getenv("SWV_DATA")) {
+      data = e;
+    }
+  }
+  if (data.empty()) {
+    data = config_data_root();
+  }
+  if (data.empty()) {
+    data = SWV_DEFAULT_DATA_ROOT;
+  }
+  if (!is_dir(data + "/DISK1") && !is_dir(data + "/disk1")) {
+    std::fprintf(stderr,
+                 "[boot] data root '%s' does not contain DISK1/. Pass --data DIR, set SWV_DATA, or put "
+                 "data=DIR in sakurawars5.ini\n",
+                 data.c_str());
+    return 1;
+  }
+  swv_set_data_root(data.c_str());
+  swv_cri_set_root(data.c_str());
+  std::fprintf(stderr, "[boot] data root: %s\n", data.c_str());
+
+  swv_os_set_exit_handler(on_exit_handler);
+
+  // 4. aurora
+  AuroraConfig cfg{};
+  cfg.appName = "Sakura Wars V";
+  cfg.desiredBackend = g_null ? BACKEND_NULL : BACKEND_AUTO;
+  cfg.vsync = false;      // VIWaitForRetrace paces at 59.94 Hz
+  cfg.emulateXfb = true;  // the game clears the EFB with a GXCopyTex right after GXCopyDisp
+  cfg.windowWidth = 640;
+  cfg.windowHeight = 480;
+  cfg.logLevel = LOG_INFO;
+  cfg.gxProcessingMode = GX_PROCESSING_THREAD;
+  cfg.mem1Size = 0;  // MEM1/MEM2 are ours, at the Wii addresses
+  cfg.mem2Size = 0;
+  char* aargv[] = {argv[0], nullptr};
+  const AuroraInfo info = aurora_initialize(1, aargv, &cfg);
+  std::fprintf(stderr, "[boot] aurora backend %d, window %ux%u\n", (int)info.backend, info.windowSize.width,
+               info.windowSize.height);
+  if (info.window) {
+    SDL_SetWindowTitle(info.window, "Sakura Wars V: So Long, My Love");
+  }
+
+  // 5. graphics bridge
+  swv_gfx_init();
+  swv_set_dcflush_hook(swv_gfx_invalidate_range);
+  swv_gfx_set_exit_callback(on_window_close);
+  swv_gfx_set_present_hook(on_present);
+  if (fast) {
+    swv_gfx_set_retrace_rate(0);
+  }
+
+  // 6. audio (nw4r::snd replacement + CRI mixed in); the CRI server starts on the game's first CRI call
+  if (swv_audio_init() != 0) {
+    std::fprintf(stderr, "[boot] no audio device: running silent\n");
+  }
+
+  // 7. the game, on the Wii main thread, with a Wii-like argv
+  static char arg0[] = "main.dol";
+  char* gargv[] = {arg0, nullptr};
+  std::fprintf(stderr, "[boot] entering the game's main\n");
+  const int rc = swv_game_main(1, gargv);
+  std::fprintf(stderr, "[boot] the game's main returned %d\n", rc);
+  exit_now(rc);
+}

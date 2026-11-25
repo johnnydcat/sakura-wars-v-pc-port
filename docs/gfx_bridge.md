@@ -1,0 +1,335 @@
+# swv_gfx: the game-ABI GX / VI / TPL / MTX / input bridge to aurora (workstream F)
+
+Status (2026-11-25): `platform/gfx` builds as `libswv_gfx.a` (i686) and defines **every** GX, VI,
+WPAD/KPAD, TPL and MTX symbol in `docs/unresolved_symbols.txt` (81 + 9 + 21 + 3 + 17, plus extras for
+nw4r/HBM-style callers). `tools/gfx_test` draws real disc textures through it on Vulkan/RADV at 59.97 fps,
+including textures converted by the game's own HTX converter, FIFO-style vertex writes with no `GXEnd`,
+indexed arrays, a runtime-built display list, an EFB copy used as a texture and a texture rewritten in place
+every frame. A whole-game IR check finds 13 remaining call sites whose arguments do not match the SDK ABI;
+they need decomp fixes (see "Open problems").
+
+![gfx_test, synthetic textures, fixed converter](img/gfx_test_synthetic.png)
+
+`tools/gfx_test --synthetic` (generated textures only, so no game art in the repo). Top row: a generated
+big-endian TPL (C8 + RGB565 TLUT) bound by `TPLBind` and drawn with s16/u8 pipe writes; a PS2-style PVRT
+chunk (C8 + 256-entry 32-bit CLUT) converted by the game's `IzTexInfo_InitFromPvrt`/`IzTexConv_*` and drawn
+with the game's two-stage TEV setup (two IA8 TLUTs, swap tables, konst colours); the same image through the
+converter's RGBA8 path. Middle: the converter's 16-bit path (garbled, see "Byte order"), a small TPL. Bottom:
+indexed-array mesh (left) and display-list mesh (right), the EFB copy of the top-left quad, the in-place
+animated texture, a wide TPL. `img/gfx_test_synthetic_unpatched_converter.png` is the same frame with the
+decomp's converter unchanged: the RGBA8 panel has R/B swapped and alpha taken from the wrong byte. Screenshots
+with disc textures (wrist-strap TPL, a bromide HTX) are not kept in the repo.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `platform/gfx/CMakeLists.txt` | `swv_gfx` static lib, the aurora rename step, `swv_aurora::*` imported targets |
+| `platform/gfx/include/swv/gfx.h` | PC-side API for G and E (`swv_gfx_init`, `swv_gfx_invalidate_range`, exit callback, stats) |
+| `platform/gfx/src/bridge.hpp` | internal header: renamed aurora headers + the `SWV_GAME` export macro |
+| `platform/gfx/src/gx_vertex.cpp` | auto-`GXEnd`, the write-gather pipe (`swv_wgp_*`), VCD/VAT shadow, deferred `GXSetArray`, display lists |
+| `platform/gfx/src/gx_texobj.cpp` | 32-byte `GXTexObj` / 12-byte `GXTlutObj` + side table, texture invalidation |
+| `platform/gfx/src/gx_bridge.cpp` | the other GX entry points, `GXSetFog`, `GXGetDither`, render-mode data |
+| `platform/gfx/src/vi.cpp` | VI, `swv_frame_present`, 59.94 Hz pacing, retrace callbacks, window events |
+| `platform/gfx/src/tpl.cpp` | `TPLBind` / `TPLGet` / `TPLGetGXTexObjFromPalette` |
+| `platform/gfx/src/mtx.cpp` | `PSMTX*`/`PSVEC*`/`PSQUAT*`/`C_MTX*` wrappers, `C_MTX44Inverse`, `PSMTX44Scale` |
+| `platform/gfx/src/input.cpp` | KPAD/WPAD (0xB0 `KPADStatus`), WENC/WUD/PAD stubs |
+| `platform/gfx/tools/aurora_rename.py` | renames aurora's SDK symbols to `aurora_<name>` in copies of its archives |
+| `tools/gfx_test/` | test program, `sdk_abi_check.py`, `wgpipe_rewrite.py`, `patch_converter.py` |
+| decomp `include/revolution/gx_wgpipe.h` | `SWV_WGP_*` macros used by the rewritten FIFO stores (TARGET_PC only) |
+
+## Design
+
+### Symbol ownership: aurora's SDK names are renamed
+
+aurora exports `GXInitTexObj`, `KPADRead`, `GXSetArray`, ... with its own ABI; the game calls the same names
+with the Wii ABI. The bridge owns the plain names and calls aurora under `aurora_<name>`:
+
+1. `platform/gfx/tools/aurora_rename.py` (run at build time, `llvm-objcopy --redefine-syms`) lists every
+   global symbol defined in the aurora archives that has an SDK prefix (`GX`, `GD`, `VI`, `PAD`, `SI`, `MS`,
+   `WPAD`, `KPAD`, `MTX`, `C_MTX`, `C_VEC`, `C_QUAT`, `PS{MTX,VEC,QUAT}`, with `__` variants; 541 symbols
+   today) and writes renamed *copies* of all aurora archives. Definitions and references are renamed
+   together, so aurora's internal calls stay inside aurora. `aurora_initialize`, `aurora_update` & co., `OS*`,
+   `DC*`, `AR*`, `CARD*` are not renamed.
+2. The same script writes `swv_aurora_names.h` (`#define GXBegin aurora_GXBegin`, ...). Bridge TUs include it
+   before aurora's headers, so inside the bridge `GXBegin(...)` is aurora's function with aurora's types.
+3. Game-facing functions are defined with `SWV_GAME(ret, name, params)`: a C++ function `swvg_<name>` with
+   the assembler label `name` (`__asm__(__USER_LABEL_PREFIX__ "name")`). The stringisation is applied to the
+   macro parameter directly, so the rename macro does not reach it. One TU thus sees aurora's types and defines
+   the game's symbols; game TUs never see aurora's headers.
+
+Why rename aurora rather than the game: the game is 643 TUs built by `cmake/game.cmake` (workstream A), aurora
+is 13 archives; renaming them is one post-build step and needs no change to aurora's sources or patches.
+
+**Linking (workstream G).** In the top-level build (`include(cmake/aurora.cmake)` before `platform/`),
+`platform/gfx/CMakeLists.txt` creates IMPORTED targets `swv_aurora::{core,gx,vi,pad,wpad,kpad,os,mtx,card,
+si,ms,gd,main}` on the renamed copies, with aurora's link interfaces (third-party libraries unchanged).
+`swv_gfx` links `core gx vi pad wpad kpad mtx` as a `$<LINK_GROUP:RESCAN,...>` (aurora_core and aurora_gx
+reference each other). **The executable must link `swv_gfx` and must not link any `aurora::*` target**; if it
+needs aurora_main/os/card, use `swv_aurora::main` etc. Checked with a configure+generate of a scratch project
+(`include(cmake/aurora.cmake)` + `add_subdirectory(platform/gfx)`): the link line contains only the renamed
+archives. The full top-level build was not run (it would rebuild Dawn). `tools/gfx_test` uses the second
+mode: it feeds `platform/gfx` the prebuilt archives of `build-aurora32` and the third-party link line parsed
+from its `build.ninja`, so nothing of aurora or Dawn is rebuilt.
+
+### Object layouts: side tables keyed by the game object
+
+| Object | Game (Wii) | aurora | Bridge |
+|---|---|---|---|
+| `GXTexObj` | 0x20 | 0x40 | game object keeps the Wii `__GXTexObjInt` layout (`mode0`, `mode1`, `image0`, `image3` = full data pointer, user data, format, TLUT name, flags). A side table (address → aurora object + snapshot of the 32 game bytes + texture epoch) holds the aurora object. If the 32 bytes differ from the snapshot (object copied by value, re-initialised, stack slot reused), the aurora object is rebuilt from the Wii fields (`GXInitTexObj[CI]` + `GXInitTexObjLOD` from the decoded `mode0`/`mode1`). Replaced aurora objects are destroyed (`GXDestroyTexObj`) at the next present, on the GX thread. `GXGetTexObj*` read the game object |
+| `GXTlutObj` | 0x0C | 0x28 | same scheme; `loadTlut0` holds the full data pointer |
+| `KPADStatus` | 0xB0 | 0x84 | `KPADRead`/`KPADReadEx` read into a 16-entry aurora array, copy 0x84 bytes per sample, zero the rest (offsets are identical up to 0x84) |
+| `GXRenderModeObj`, `GXLightObj`, `GXColor`, `Mtx` | — | same | passed through |
+
+`GXInitTexObj*` touch only the side table (mutex), never the FIFO, so other threads may call them.
+
+### Vertex stream: automatic GXEnd and the write-gather pipe
+
+The Wii has no end command: `GXBegin` announces `n` vertices and the CPU pushes exactly `n × vertexSize`
+bytes through `0xCC008000`. The bridge
+
+* shadows the VCD/VAT (`GXClearVtxDesc`, `GXSetVtxDesc[v]`, `GXSetVtxAttrFmt[v]`, defaults as `GXInit`) and
+  computes the vertex size at `GXBegin` (matrix indices 1 byte; direct: components × size, colours 2/3/4
+  bytes by format, NBT 9 components; INDEX8 1, INDEX16 2, NBT3 three indices);
+* collects the vertex bytes in GX (big-endian) order from the pipe functions `swv_wgp_u8/u16/u32/f32` and from
+  the SDK vertex functions (`GXPosition3f32`, ... are real functions here too);
+* when the last byte arrives: scans the indices of every indexed attribute, emits the deferred `GXSetArray`s
+  with a size covering the highest index, then replays `GXBegin` + bytes + `GXEnd` to aurora.
+
+Any other FIFO-writing GX call while a primitive is incomplete closes it (zero-padded) and logs; pipe writes
+outside a primitive are dropped and logged. `swv_gfx_get_stats` counts both (0 in every test run).
+
+**Arrays.** The game uses the Wii form `GXSetArray(attr, ptr, stride)` (all 5 calls in `IzMesh_Submit`);
+aurora needs `(attr, ptr, size, stride, le)` because it copies the array into a GPU buffer. Sizing from the
+indices actually drawn needs no decomp edit and is tight. Arrays are passed with `le = true` (see "Byte
+order"). Emission is cached per array (pointer, stride, size) and redone after each frame begin.
+
+**Display lists.** `IzDList_BuildIndexed` builds lists at run time (none come from disc), memcpys them and
+calls them later with arrays set just before. `GXBeginDisplayList` reserves 32 bytes; `GXEndDisplayList`
+appends a trailer (`'SWVD'`, aurora's list size, max index per array attribute) and returns size + 32, which
+the game copies along. `GXCallDisplayList` recognises the trailer, sizes the arrays and passes aurora's part
+on. A list without trailer gets conservative array sizes (64K entries, clipped to the end of MEM1/MEM2).
+aurora's `GXCallDisplayList` copies the list into the FIFO, so the game may free it afterwards.
+
+**The game's direct FIFO stores** (214 lines in 10 files) are rewritten in the decomp under `#ifdef TARGET_PC`
+(`tools/gfx_test/wgpipe_rewrite.py`, see "Decomp edits"): `*(volatile T *)0xCC008000 = v;` becomes
+`SWV_WGP_T(v);` with the same conversion to `T` as the original store.
+
+### GX functions whose game prototypes differ from the SDK
+
+`tools/gfx_test/sdk_abi_check.py build build-gfx32` compiles every game TU (676 units, incl. nw4r's m2c TUs)
+and the bridge to clang IR and compares each game call with the bridge definition by argument class
+(w = int/pointer, f = float, b = struct by value). Result: 132 bridge functions called from 1273 sites.
+
+* Where **all** call sites agree on an order that differs from the SDK, the bridge takes the game's order
+  (on the Wii the int and float arguments travelled in different registers, so the order did not matter):
+  `GXSetFog(type, GXColor, startz, endz, nearz, farz)` (3 calls) and
+  `GXInitLightDistAttn(light, fn, refDist, refBright)` (4 calls).
+* `GXGetDither(u32 *)`: not a Wii SDK export, the game's helper; returns the last `GXSetDither` value.
+* Everything else has the SDK signature (`GXColor` by value). The 13 call sites that still disagree are listed
+  under "Open problems"; the bridge cannot tell a pointer from a colour, so they need decomp fixes.
+
+### Textures: invalidation and EFB copies
+
+aurora caches GPU textures by aurora object id + data version and otherwise trusts that memory did not change.
+The game rewrites textures in place (movie frames: CRI writes GX RGBA8 tiles into the same buffer every frame
+and flushes with `DCFlushRangeNoSync`; the converter writes in place). The bridge bumps the aurora data version
+(`GXInitTexObjData`) of an object at its next `GXLoadTexObj` when
+
+* `GXInvalidateTexAll` was called since its last load (the game calls it every frame in `IzFrame_Begin`), or
+* a DC flush overlapped its data (`swv_gfx_invalidate_range(addr, len)`, to be called by E's
+  `DCFlushRange`/`DCFlushRangeNoSync`/`DCStoreRange`).
+
+aurora then re-hashes the texels (xxh3) and re-uploads only if they changed. Same for TLUTs. Verified:
+gfx_test's in-place texture animates (stripe phase differs between frames 120 and 150).
+
+EFB copies work in aurora on the GPU, keyed by the destination pointer: a `GXLoadTexObj` whose data pointer
+equals a `GXCopyTex` destination samples the copy. Verified with an RGBA8 copy of a 320×240 region drawn as a
+texture. `GX_CTF_A8` is supported by aurora (`lib/gfx/tex_copy_conv.cpp`), not exercised by the test. No game
+code reads copy destinations on the CPU (workstream D's inference).
+
+**`emulateXfb` must be true.** With `emulateXfb = false` aurora presents the EFB at `aurora_end_frame` and
+ignores `GXCopyDisp`. `IzFrame_End` does `GXCopyDisp(xfb, 0)` and then `IzGxCopyEfbToTexture`, a full-EFB
+`GXCopyTex` *with clear*, so the presented EFB would be the cleared one (black). gfx_test reproduces this
+sequence; with `emulateXfb = true` the XFB copy is presented.
+
+### VI and frame pacing
+
+* Retrace counter = `floor((now - t0) / (1001/60000 s))` from a steady clock started by `swv_gfx_init`.
+  `VIGetRetraceCount` returns it; `swv_gfx_set_retrace_rate(hz)` changes the rate (0 = unlimited).
+* `VIWaitForRetrace`: `swv_sched_leave()` → if a frame is pending (`VISetNextFrameBuffer`/`VIFlush` since the
+  last present) and this is the GX thread: `swv_frame_present()` → sleep until the counter passes its value
+  at entry → `swv_sched_enter()` → on AURORA_EXIT call the exit callback (or `exit(0)`) → run the pre/post
+  retrace callbacks once per elapsed tick (at most 4), each under `swv_irq_disable`. This is exactly the
+  hardware contract, so `IzVIWaitRetraceCount(last + interval)` and the game's 30/60 fps logic work unchanged;
+  the 100-wait warm-up in `IzVideo_Init` presents once and then only waits.
+* `swv_frame_present()` (platform.h contract): close a pending primitive, black-out if `VISetBlack(TRUE)`
+  (aurora `GXClear` + `GXCopyDisp` into the XFB), destroy retired texture objects, `aurora_end_frame`,
+  `aurora_update` (events), hold while paused (focus loss with `pauseOnFocusLost`), `aurora_begin_frame`
+  (retried while minimised). Only the GX thread presents.
+* `VIGetTvFormat` = 0 (NTSC), `VIGetScanMode` = 2, `VIConfigure` → aurora (sets the EFB size),
+  `VIGetNextField`, `VIGetDTVStatus`, `VIGet{Next,Current}FrameBuffer`, `VISetPre/PostRetraceCallback`.
+* Measured: 59.97 fps over 600 frames (605 retraces including the first frames' pipeline compiles); vsync off.
+
+Why present inside `swv_sched_leave`: `aurora_end_frame` waits for the GX worker and the GPU; other Wii
+threads (loader, batch) can run meanwhile. This is safe only because no other thread writes GX FIFO commands
+(Wii games keep GX on one thread; `GXInitTexObj*` from the loader touch only the side table). If one ever does,
+move the present before `swv_sched_leave`.
+
+### Input
+
+* `KPADRead`/`KPADReadEx` as above; `KPADReadEx`'s error: 0 with data, −2 (`NO_CONTROLLER`) if `WPADProbe`
+  says so, else −1 (`NO_DATA`). `KPADSetControlDpdCallback` stores the callback; `KPADEnable/DisableDPD` call
+  it with `KPAD_STATE_CTRL_DPD_FINISHED` (the game's is empty). `KPADEnable/DisableStickCrossClamp`: flags.
+  `WPADRegisterBLCWorkarea`: no-op. `WENCGetEncodeData`: silence. `WUD*`: stubs. Everything else → aurora.
+* What the game uses (`IzPadServer_MapButtons`, `text_8037F9D0.c`): all three layouts. Wii Remote alone and
+  with Nunchuk (Z 0x2000, C 0x4000), and the **Classic Controller** fully (16 buttons + both sticks). The IR
+  pointer is off except in contexts that enable it (`IzKPadSetDPD`); accelerometer data is copied but not
+  used for gestures (D's inference). Rumble: `WPADControlMotor` → aurora (SDL rumble).
+* Device policy (channel 0): with an SDL gamepad connected the remote reports a **Classic Controller** (aurora's
+  default gamepad bindings cover the whole classic layout: face buttons by position, ZL/ZR on the shoulders,
+  L/R on the triggers, both sticks, Start/Back/Guide = +/−/HOME). Keyboard only: **Wii Remote + Nunchuk**
+  (aurora: arrows = D-pad, Space = A, WASD = stick, LShift = Z, E = C, Enter = +, Tab = −, Backspace = HOME,
+  1/2; the bridge adds X = B, which aurora binds only to the right mouse button). `SWV_WPAD_DEVICE=core|
+  nunchuk|classic` forces a device. Verified: `KPADReadEx` returns samples with `dev_type` 1 (keyboard, no
+  gamepad attached here); no gamepad was available to test the classic mapping.
+
+### MTX
+
+`PSMTX*`, `PSVEC*`, `PSQUAT*` and the game's `C_MTX*` names are one-line wrappers over aurora's C versions;
+`C_MTX44Inverse` (Gauss-Jordan with partial pivoting) and `PSMTX44Scale` / `PSMTX44Identity` / `Concat` /
+`Copy` are implemented (aurora declares but does not define them).
+
+### TPL
+
+`TPLBind` byte-swaps the palette header, descriptor table, image headers (u16 height/width, u32 format,
+offset, wrap, filters, f32 LOD bias) and CLUT headers in place, turns offsets into pointers (SDK `unpacked`
+flags honoured) and leaves texel and palette data big-endian. It is idempotent (a bound palette has its
+version in host order; the SDK's would add the base twice). `TPLGet(pal, id)` returns
+`&descriptors[id % n]`. `TPLGetGXTexObjFromPalette` initialises a game `GXTexObj` (CI formats with
+`GX_TLUT0`). Verified on `strapA_ENG.tpl` (C8 + RGB565), `Loading_00.tpl` (C8 + RGB5A3),
+`WC_DVD_RETRY_ENG.tpl` (C4 + RGB565).
+
+## Byte order
+
+aurora's GX on x86 reads GX command and texture memory as the hardware would (big-endian), except vertex
+arrays, whose endianness is a parameter.
+
+| Data | Where it comes from | What aurora expects | State |
+|---|---|---|---|
+| Pipe writes (`0xCC008000`) | game values, numeric | host values; aurora's FIFO stores them big-endian | **ok**: the bridge keeps them as GX bytes and replays them |
+| u8 pipe stores of shifted colours (`color`, `color>>8`, ... in `text_803926FC.c`) | numeric `u32` in the game's vertex structs | bytes | ok as long as `color` has the Wii's numeric value (A's swap rules keep values numeric) |
+| u32 pipe store of a colour **loaded from memory** (`col[idx]`, `fn_8038BBFC`) | colour array bytes | the bytes in memory order (the Wii's BE load + BE store kept them) | rewritten as `SWV_WGP_U32_MEM` (byte-reverses the LE load) |
+| Vertex arrays (positions, normals, texcoords: f32, stride 16/8) | built/copied by the CPU with native stores | per array: `le` flag | passed with `le = true` |
+| Colour arrays (`GX_VA_CLR0`, RGBA8, stride 4) | vertex colour data of the same kind as the u32 pipe store above reads | aurora's `fetch_rgba8` reads **bytes** whatever `le` says | consistent with the pipe path; **verify** on the first model render that the bytes are R,G,B,A (they come from model data through `IzStdMemcpy`, unchanged since the PS2) |
+| Index data | pipe writes (`IzMesh_Emit*Index16`) | big-endian in the FIFO | ok |
+| Display lists | built at run time by aurora's `GXBeginDisplayList` (no list on disc) | aurora's own encoding | ok (opaque to the game; trailer added by the bridge) |
+| TPL texels and TLUTs | disc, big-endian | big-endian | ok, left as is by `TPLBind` |
+| TPL headers | disc, big-endian | — (read by the game) | swapped in place by `TPLBind` |
+| HTX C8 / C4 texels, 32-bit CLUT (split into two IA8 TLUTs) | game converter, byte stores | bytes | **ok**: every HTX on the disc is C8 with a 32-bit CLUT (PVRT 0x6c09 ×112 files, 0x6409/0x6408 ×11) |
+| HTX RGBA8 texels | converter: `IzTexConv_PutRGBA8` loads the PS2 word natively and stores natively | GX RGBA8 tile bytes A,R…G,B | **wrong on PC** (R/B swapped, alpha from R): needs the patch below. Verified both ways in gfx_test |
+| HTX RGB5A3 texels, 16-bit CLUT entries | `IzTexConv_PutRGB5A3`, `IzTexConv_ConvertClut` native u16 stores | big-endian u16 | **wrong on PC**: needs the patch below |
+| Movie frames (CRI) | `platform/cri` writes GX RGBA8 tile bytes | bytes | ok (and invalidation, see above) |
+| EFB copies | GPU-side in aurora | — | ok |
+
+**Proposed converter fix** (`text_80398158.c`, not one of F's files; for workstream A2):
+`tools/gfx_test/patch_converter.py` applies it to a copy, `gfx_test_fixed` is built from that copy.
+
+```c
+/* IzTexConv_PutRGB5A3 */
+#ifdef TARGET_PC
+    arg0[arg1] = __builtin_bswap16(out); /* PC: GX texels are big-endian */
+#else
+    arg0[arg1] = out;
+#endif
+/* IzTexConv_PutRGBA8 */
+#ifdef TARGET_PC
+    c = __builtin_bswap32(arg2[arg3]);   /* the Wii read the PS2 bytes R,G,B,A as a big-endian word */
+#else
+    c = arg2[arg3];
+#endif
+    ...
+#ifdef TARGET_PC
+    arg0[arg1] = __builtin_bswap32(v);
+#else
+    arg0[arg1] = v;
+#endif
+/* IzTexConv_ConvertClut, 16-bit branch */
+#ifdef TARGET_PC
+        *dest = __builtin_bswap16(out);  /* PC: TLUT entries are big-endian */
+#else
+        *dest = out;
+#endif
+```
+
+Two observations about the 16-bit path (present in the original game, the decomp matches): the tiling loop
+(`text_80398158.c:825`) indexes `u16` texels with a 32-entry tile stride (`<< 5`), so it writes twice the
+image size and leaves gaps; and `IzTexInfo_InitFromPs2`/`IzTexInfo_SetGxFormat` label 16-bit output GX format
+4 (RGB565) although the texels are RGB5A3. No HTX on the disc takes this path (PVRT `0x60EE`/low byte 8 RGB),
+so it is probably dead; if model textures use it, it renders garbage on the Wii too.
+
+## Decomp edits (branch `pc-port`, uncommitted)
+
+* New `include/revolution/gx_wgpipe.h` (TARGET_PC only): `swv_wgp_u8/u16/u32/f32` declarations (C linkage)
+  and the `SWV_WGP_U8/S8/U16/S16/U32/F32/U32_MEM` macros.
+* The 10 files with pipe stores (`homebutton.cpp`, `text_80019544.c`, `text_800E0908.cpp`, `text_800E1BD0.c`,
+  `text_803866D0.c`, `text_80388D7C.c`, `text_803926FC.c`, `text_80399D0C.c`, `text_8039F0B8.c`,
+  `text_803AA360.c`): every run of store lines (runs merged across ≤ 3 other lines) became
+  `#ifdef TARGET_PC <rewritten lines> #else <original lines> #endif` (15 blocks, 214 stores), plus
+  `#ifdef TARGET_PC #include "revolution/gx_wgpipe.h" #endif` after `#include "common.h"` (one guarded include
+  per file: the macros need a declaration, and `pc_compat.h`/`common.h` belong to A). Done by
+  `tools/gfx_test/wgpipe_rewrite.py --apply` (idempotent).
+* Matching build after the edits: `ninja` → `build/SAKENS/main.dol` SHA-1
+  `bcac2ab28662d7cb7460a520d5e90cf8e5d4aa60` (OK). PC compile of the 10 TUs with the `build/` flags (and
+  `pc_xform.py --cxx` for `text_803AA360.c`): 0 errors.
+
+## Contract additions (platform.h is unchanged)
+
+| Who | What |
+|---|---|
+| G (boot) | `aurora_initialize` with `emulateXfb = true`, `vsync = false`, `gxProcessingMode = GX_PROCESSING_THREAD`, `mem1Size = mem2Size = 0`; then `swv_gfx_init()` on the main thread before the game's first GX call (opens the first frame, records the GX thread, starts the VI clock); optionally `swv_gfx_set_exit_callback()` → the game's power callback. Link `swv_gfx`, never `aurora::*` |
+| E (OS) | call `swv_gfx_invalidate_range(addr, len)` from `DCFlushRange`, `DCFlushRangeNoSync`, `DCStoreRange` (cheap). Provide `swv_sched_leave/enter`, `swv_irq_disable/restore` (used by `VIWaitForRetrace` and the retrace callback setters). VI, KPAD/WPAD and TPL are in `swv_gfx`, not `platform/rvl` (platform_spec §10 listed some of them under E) |
+| everyone | platform code that calls aurora's SDK functions directly must `#include "swv_aurora_names.h"` first (generated in `<build>/platform/gfx/aurora_renamed/`) |
+
+## Tests
+
+```sh
+cmake -S tools/gfx_test -B build-gfx32 -G Ninja -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/toolchain-i686-linux.cmake \
+      -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+ninja -C build-gfx32                      # ~20 s; reuses build-aurora32 (Dawn is not rebuilt)
+build-gfx32/gfx_test --disc ../SakuraWarsVWii/DATA/files/DISK1 --frames 600 --shot 120:/tmp/a.png
+build-gfx32/gfx_test --synthetic --shot 120:docs/img/gfx_test_synthetic.png    # no game art
+build-gfx32/gfx_test_fixed ...            # same with the proposed converter fix
+build-gfx32/gfx_test --null               # Dawn Null backend
+python3 tools/gfx_test/sdk_abi_check.py build build-gfx32   # game call sites vs bridge ABI (~5 s)
+```
+
+gfx_test is compiled like game code on its "game side" (`game_side.c` sees only `game_sdk.h`, Wii-ABI
+prototypes, and `revolution/gx_wgpipe.h`) and links the decomp's `text_80398158.c` + `text_80399ADC.c` with
+the game's flags; `stubs.c` provides the scheduler/IRQ contract and the few game helpers the converter uses.
+It also runs clean under AddressSanitizer (i686).
+
+## Open problems
+
+1. **Call sites that need decomp fixes** (`sdk_abi_check.py`; the bridge has the SDK signature, the game
+   passes something else; not F's lines, so left for A2):
+   * colour passed by pointer instead of by value: `GXSetCopyClear(&packed, …)` in `WdcError_Check`
+     (`text_80019544.c`); `GXSetTevColor(…, &c)` in `GnkHbm_DrawIcon` (`homebutton.cpp`), `fn_803941C8` and
+     `HyTev_SetupMaterial` (`text_803926FC.c`); `GXSetTevKColor(k, &c)` ×3 in `IzFrame_Begin`
+     (`text_8039AA1C.c`); `GXInitLightColor(light, &copy)` ×4 in `HyLoadLights` (`text_80388D7C.c`).
+   * `GXInitTexObjLOD(obj, minF, magF, 0, (f32)minLOD, (f32)maxLOD, bias, edge, 0)` with prototype
+     `(void*, s32, s32, s32, f32, f32, f32, u8, s32)` in `WdcError_InitTexObj` (`text_80019544.c`) and
+     `SysStrap_InitTexObj` (`text_800E0908.cpp`): on the Wii this meant minLod = minLOD, maxLod = maxLOD,
+     bias = bias, biasClamp = 0, edgeLod = edge, aniso = 0; on i386 it must be called that way.
+2. **HTX converter byte order** for RGBA8/RGB5A3/16-bit CLUTs (patch above; A2).
+3. Vertex-format state set *inside* a display list is not reflected in the bridge's VCD/VAT shadow after
+   `GXCallDisplayList`. Harmless for the game (it sets the format before every immediate draw); would
+   mis-size a following `GXBegin` that relies on the list's format.
+4. Not verified yet, need the real game: colour-array byte order of models, `GX_CTF_A8` copies, fog,
+   lighting, `VISetBlack`, retrace callbacks, pause/minimise, the exit path, gamepad/classic mapping, rumble.
+5. The production link (top-level build with aurora targets) was configured and generated but not built
+   (Dawn would be rebuilt; disk is short). The Windows asm-label prefix (`_` on i686 MinGW) is handled by
+   `__USER_LABEL_PREFIX__` but untested; MSVC proper has no asm labels (clang-cl/MinGW only).
+6. Each re-initialised stack `GXTexObj` (e.g. `WdcError_Draw` every frame) gets a new aurora object id, so
+   aurora re-hashes its texels on first use each frame. Cheap for the sizes involved; cache by content if a
+   profile ever shows it.

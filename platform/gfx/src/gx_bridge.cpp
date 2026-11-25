@@ -1,0 +1,236 @@
+// Game-ABI GX entry points that map one-to-one onto aurora (plus GXInit, GXSetFog, GXGetDither and the
+// render-mode data symbols). The vertex path is in gx_vertex.cpp, texture objects in gx_texobj.cpp.
+//
+// Every function that emits FIFO commands first calls gx_pre(), which closes a primitive whose vertex data
+// is incomplete (the Wii has no GXEnd; an incomplete primitive here means the game wrote fewer bytes than
+// GXBegin announced). Functions that do not touch the FIFO (GXInitLight*, GXGet*) skip it: they may be
+// called from other threads.
+#include "bridge.hpp"
+#include "swv/gfx.h"
+
+#include <cstdio>
+
+namespace swv::gfx {
+void log(const char* fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  std::fputs("[swv_gfx] ", stderr);
+  std::vfprintf(stderr, fmt, ap);
+  std::fputc('\n', stderr);
+  va_end(ap);
+}
+} // namespace swv::gfx
+
+using namespace swv::gfx;
+
+extern "C" void swv_gfx_get_stats(SwvGfxStats* out) {
+  out->frames = g_stats.frames;
+  out->prims = g_stats.prims;
+  out->prims_forced = g_stats.primsForced;
+  out->fifo_dropped = g_stats.fifoDropped;
+  out->texobj_rebuilds = g_stats.texobjRebuilds;
+  out->tex_invalidations = g_stats.texInvalidations;
+}
+
+// FIFO-writing pass-through. (These macros must not forward `name` to SWV_GAME: a forwarded parameter is
+// macro-expanded, i.e. renamed to aurora_<name>; see bridge.hpp.)
+#define PASS(ret, name, params, args)                                                                          \
+  extern "C" ret swvg_##name params __asm__(SWV_LABEL_PREFIX #name);                                           \
+  extern "C" ret swvg_##name params {                                                                          \
+    gx_pre(#name);                                                                                             \
+    return name args;                                                                                          \
+  }
+// no FIFO traffic (pure computation / object setup / queries)
+#define NOPRE(ret, name, params, args)                                                                         \
+  extern "C" ret swvg_##name params __asm__(SWV_LABEL_PREFIX #name);                                           \
+  extern "C" ret swvg_##name params { return name args; }
+
+// ---- init / sync
+SWV_GAME(GXFifoObj*, GXInit, (void* base, u32 size)) {
+  set_gx_thread();
+  vtx_init();
+  return GXInit(base, size);
+}
+PASS(void, GXDrawDone, (void), ())
+PASS(void, GXSetDrawDone, (void), ())
+PASS(void, GXFlush, (void), ())
+PASS(void, GXPixModeSync, (void), ())
+PASS(void, GXTexModeSync, (void), ())
+PASS(void, GXSetDrawSync, (u16 token), (token))
+NOPRE(u16, GXReadDrawSync, (void), ())
+NOPRE(GXDrawDoneCallback, GXSetDrawDoneCallback, (GXDrawDoneCallback cb), (cb))
+PASS(void, GXSetMisc, (GXMiscToken token, u32 val), (token, val))
+NOPRE(GXFifoObj*, GXGetCPUFifo, (void), ())
+NOPRE(GXFifoObj*, GXGetGPFifo, (void), ())
+
+// ---- frame buffer / copies
+PASS(void, GXSetCopyClear, (GXColor color, u32 z), (color, z))
+NOPRE(void, GXAdjustForOverscan, (GXRenderModeObj * rmin, GXRenderModeObj* rmout, u16 hor, u16 ver),
+      (rmin, rmout, hor, ver))
+PASS(void, GXCopyDisp, (void* dest, GXBool clear), (dest, clear))
+PASS(void, GXSetDispCopyGamma, (GXGamma gamma), (gamma))
+PASS(void, GXSetDispCopySrc, (u16 l, u16 t, u16 w, u16 h), (l, t, w, h))
+PASS(void, GXSetDispCopyDst, (u16 w, u16 h), (w, h))
+PASS(u32, GXSetDispCopyYScale, (f32 scale), (scale))
+PASS(void, GXSetDispCopyFrame2Field, (GXCopyMode mode), (mode))
+PASS(void, GXSetCopyClamp, (GXFBClamp clamp), (clamp))
+PASS(void, GXSetCopyFilter, (GXBool aa, const u8 pattern[12][2], GXBool vf, const u8 vfilter[7]),
+     (aa, pattern, vf, vfilter))
+PASS(void, GXSetPixelFmt, (GXPixelFmt pix, GXZFmt16 z), (pix, z))
+PASS(void, GXSetTexCopySrc, (u16 l, u16 t, u16 w, u16 h), (l, t, w, h))
+PASS(void, GXSetTexCopyDst, (u16 w, u16 h, GXTexFmt fmt, GXBool mip), (w, h, fmt, mip))
+PASS(void, GXCopyTex, (void* dest, GXBool clear), (dest, clear))
+NOPRE(u16, GXGetNumXfbLines, (u16 efbHeight, f32 yScale), (efbHeight, yScale))
+NOPRE(f32, GXGetYScaleFactor, (u16 efbHeight, u16 xfbHeight), (efbHeight, xfbHeight))
+
+// ---- pixel engine
+PASS(void, GXSetBlendMode, (GXBlendMode t, GXBlendFactor s, GXBlendFactor d, GXLogicOp op), (t, s, d, op))
+PASS(void, GXSetColorUpdate, (GXBool on), (on))
+PASS(void, GXSetAlphaUpdate, (GXBool on), (on))
+PASS(void, GXSetZMode, (GXBool cmp, GXCompare fn, GXBool upd), (cmp, fn, upd))
+PASS(void, GXSetZCompLoc, (GXBool before), (before))
+PASS(void, GXSetDstAlpha, (GXBool on, u8 a), (on, a))
+PASS(void, GXSetFieldMask, (GXBool odd, GXBool even), (odd, even))
+PASS(void, GXSetFieldMode, (GXBool field, GXBool half), (field, half))
+PASS(void, GXSetFogColor, (GXColor c), (c))
+
+static GXBool s_dither = GX_TRUE;
+SWV_GAME(void, GXSetDither, (GXBool on)) {
+  gx_pre("GXSetDither");
+  s_dither = on;
+  GXSetDither(on);
+}
+// Not a Wii SDK export: the game's own helper reads the dither flag the SDK keeps in __GXData
+// (`GXGetDither(&flag)`, text_803866D0.c). aurora has no getter, so track the last GXSetDither.
+SWV_GAME(void, GXGetDither, (u32 * out)) { *out = s_dither; }
+
+// GXSetFog: the game declares it `(s32 type, Color4b color, f32 startz, f32 endz, f32 nearz, f32 farz)`
+// (text_8039CDAC.c, text_80388D7C.c). On the Wii the colour went in a GPR and the floats in FPRs, so the
+// declaration order did not matter; on i386 the arguments arrive in that order, colour second.
+SWV_GAME(void, GXSetFog, (GXFogType type, GXColor color, f32 startz, f32 endz, f32 nearz, f32 farz)) {
+  gx_pre("GXSetFog");
+  GXSetFog(type, startz, endz, nearz, farz, color);
+}
+
+// ---- transform
+PASS(void, GXSetProjection, (const void* mtx, GXProjectionType type), (mtx, type))
+PASS(void, GXSetProjectionv, (const f32* p), (p))
+PASS(void, GXLoadPosMtxImm, (const void* mtx, u32 id), (mtx, id))
+PASS(void, GXLoadNrmMtxImm, (const void* mtx, u32 id), (mtx, id))
+PASS(void, GXLoadTexMtxImm, (const void* mtx, u32 id, GXTexMtxType type), (mtx, id, type))
+PASS(void, GXLoadPosMtxIndx, (u16 idx, u32 id), (idx, id))
+PASS(void, GXLoadNrmMtxIndx3x3, (u16 idx, u32 id), (idx, id))
+PASS(void, GXSetViewport, (f32 l, f32 t, f32 w, f32 h, f32 n, f32 f), (l, t, w, h, n, f))
+PASS(void, GXSetViewportJitter, (f32 l, f32 t, f32 w, f32 h, f32 n, f32 f, u32 field), (l, t, w, h, n, f, field))
+PASS(void, GXSetCurrentMtx, (u32 id), (id))
+PASS(void, GXSetZScaleOffset, (f32 s, f32 o), (s, o))
+PASS(void, GXSetScissorBoxOffset, (s32 x, s32 y), (x, y))
+PASS(void, GXSetClipMode, (GXClipMode m), (m))
+NOPRE(void, GXGetViewportv, (f32 * vp), (vp))
+NOPRE(void, GXGetProjectionv, (f32 * p), (p))
+NOPRE(void, GXGetScissor, (u32 * l, u32* t, u32* w, u32* h), (l, t, w, h))
+NOPRE(void, GXGetCullMode, (GXCullMode * m), (m))
+NOPRE(void, GXProject,
+      (f32 x, f32 y, f32 z, const f32 mtx[3][4], const f32* pm, const f32* vp, f32* sx, f32* sy, f32* sz),
+      (x, y, z, mtx, pm, vp, sx, sy, sz))
+
+// ---- cull
+PASS(void, GXSetScissor, (u32 l, u32 t, u32 w, u32 h), (l, t, w, h))
+PASS(void, GXSetCullMode, (GXCullMode m), (m))
+PASS(void, GXSetCoPlanar, (GXBool on), (on))
+
+// ---- lighting
+PASS(void, GXSetNumChans, (u8 n), (n))
+PASS(void, GXSetChanCtrl,
+     (GXChannelID c, GXBool en, GXColorSrc amb, GXColorSrc mat, u32 mask, GXDiffuseFn d, GXAttnFn a),
+     (c, en, amb, mat, mask, d, a))
+PASS(void, GXSetChanAmbColor, (GXChannelID c, GXColor col), (c, col))
+PASS(void, GXSetChanMatColor, (GXChannelID c, GXColor col), (c, col))
+PASS(void, GXLoadLightObjImm, (GXLightObj * lt, GXLightID id), (lt, id))
+NOPRE(void, GXInitLightSpot, (GXLightObj * lt, f32 cutoff, GXSpotFn fn), (lt, cutoff, fn))
+// Game ABI: the game declares `GXInitLightDistAttn(void *, s32 fn, f32 dist, f32 bright)` (HyLoadLights,
+// text_80388D7C.c, all 4 calls); on the Wii the int and the floats used separate registers.
+SWV_GAME(void, GXInitLightDistAttn, (GXLightObj * lt, GXDistAttnFn fn, f32 refDist, f32 refBright)) {
+  GXInitLightDistAttn(lt, refDist, refBright, fn);
+}
+NOPRE(void, GXInitLightPos, (GXLightObj * lt, f32 x, f32 y, f32 z), (lt, x, y, z))
+NOPRE(void, GXInitLightDir, (GXLightObj * lt, f32 x, f32 y, f32 z), (lt, x, y, z))
+NOPRE(void, GXInitSpecularDir, (GXLightObj * lt, f32 x, f32 y, f32 z), (lt, x, y, z))
+NOPRE(void, GXInitSpecularDirHA, (GXLightObj * lt, f32 nx, f32 ny, f32 nz, f32 hx, f32 hy, f32 hz),
+      (lt, nx, ny, nz, hx, hy, hz))
+NOPRE(void, GXInitLightColor, (GXLightObj * lt, GXColor c), (lt, c))
+NOPRE(void, GXInitLightAttn, (GXLightObj * lt, f32 a0, f32 a1, f32 a2, f32 k0, f32 k1, f32 k2),
+      (lt, a0, a1, a2, k0, k1, k2))
+NOPRE(void, GXInitLightAttnA, (GXLightObj * lt, f32 a0, f32 a1, f32 a2), (lt, a0, a1, a2))
+NOPRE(void, GXInitLightAttnK, (GXLightObj * lt, f32 k0, f32 k1, f32 k2), (lt, k0, k1, k2))
+
+// ---- TEV
+PASS(void, GXSetTevOp, (GXTevStageID s, GXTevMode m), (s, m))
+PASS(void, GXSetTevColorIn, (GXTevStageID s, GXTevColorArg a, GXTevColorArg b, GXTevColorArg c, GXTevColorArg d),
+     (s, a, b, c, d))
+PASS(void, GXSetTevAlphaIn, (GXTevStageID s, GXTevAlphaArg a, GXTevAlphaArg b, GXTevAlphaArg c, GXTevAlphaArg d),
+     (s, a, b, c, d))
+PASS(void, GXSetTevColorOp, (GXTevStageID s, GXTevOp op, GXTevBias b, GXTevScale sc, GXBool cl, GXTevRegID r),
+     (s, op, b, sc, cl, r))
+PASS(void, GXSetTevAlphaOp, (GXTevStageID s, GXTevOp op, GXTevBias b, GXTevScale sc, GXBool cl, GXTevRegID r),
+     (s, op, b, sc, cl, r))
+PASS(void, GXSetTevColor, (GXTevRegID id, GXColor c), (id, c))
+PASS(void, GXSetTevColorS10, (GXTevRegID id, GXColorS10 c), (id, c))
+PASS(void, GXSetTevKColor, (GXTevKColorID id, GXColor c), (id, c))
+PASS(void, GXSetTevKColorSel, (GXTevStageID s, GXTevKColorSel k), (s, k))
+PASS(void, GXSetTevKAlphaSel, (GXTevStageID s, GXTevKAlphaSel k), (s, k))
+PASS(void, GXSetTevSwapMode, (GXTevStageID s, GXTevSwapSel ras, GXTevSwapSel tex), (s, ras, tex))
+PASS(void, GXSetTevSwapModeTable,
+     (GXTevSwapSel t, GXTevColorChan r, GXTevColorChan g, GXTevColorChan b, GXTevColorChan a), (t, r, g, b, a))
+PASS(void, GXSetAlphaCompare, (GXCompare c0, u8 r0, GXAlphaOp op, GXCompare c1, u8 r1), (c0, r0, op, c1, r1))
+PASS(void, GXSetZTexture, (GXZTexOp op, GXTexFmt fmt, u32 bias), (op, fmt, bias))
+PASS(void, GXSetTevOrder, (GXTevStageID s, GXTexCoordID c, GXTexMapID m, GXChannelID ch), (s, c, m, ch))
+PASS(void, GXSetNumTevStages, (u8 n), (n))
+
+// ---- indirect (HBM / nw4r only)
+PASS(void, GXSetTevDirect, (GXTevStageID s), (s))
+PASS(void, GXSetNumIndStages, (u8 n), (n))
+PASS(void, GXSetIndTexMtx, (GXIndTexMtxID id, const void* m, s8 e), (id, m, e))
+PASS(void, GXSetIndTexOrder, (GXIndTexStageID s, GXTexCoordID c, GXTexMapID m), (s, c, m))
+PASS(void, GXSetIndTexCoordScale, (GXIndTexStageID s, GXIndTexScale ss, GXIndTexScale ts), (s, ss, ts))
+PASS(void, GXSetTevIndirect,
+     (GXTevStageID ts, GXIndTexStageID is, GXIndTexFormat f, GXIndTexBiasSel b, GXIndTexMtxID m,
+      GXIndTexWrap ws, GXIndTexWrap wt, GXBool addPrev, GXBool utcLod, GXIndTexAlphaSel a),
+     (ts, is, f, b, m, ws, wt, addPrev, utcLod, a))
+PASS(void, GXSetTevIndWarp, (GXTevStageID ts, GXIndTexStageID is, GXBool sgn, GXBool rep, GXIndTexMtxID m),
+     (ts, is, sgn, rep, m))
+
+// ---- texture coordinates / misc geometry
+PASS(void, GXSetNumTexGens, (u8 n), (n))
+PASS(void, GXSetTexCoordGen2, (GXTexCoordID dst, GXTexGenType f, GXTexGenSrc src, u32 mtx, GXBool nrm, u32 pt),
+     (dst, f, src, mtx, nrm, pt))
+PASS(void, GXSetLineWidth, (u8 w, GXTexOffset o), (w, o))
+PASS(void, GXSetPointSize, (u8 s, GXTexOffset o), (s, o))
+PASS(void, GXEnableTexOffsets, (GXTexCoordID c, GXBool l, GXBool p), (c, l, p))
+PASS(void, GXSetTexCoordScaleManually, (GXTexCoordID c, GXBool en, u16 ss, u16 ts), (c, en, ss, ts))
+NOPRE(u32, GXGetTexBufferSize, (u16 w, u16 h, u32 fmt, GXBool mip, u8 maxLod), (w, h, fmt, mip, maxLod))
+NOPRE(void, GXInitTexCacheRegion,
+      (GXTexRegion * r, GXBool is32b, u32 te, GXTexCacheSize se, u32 to, GXTexCacheSize so), (r, is32b, te, se, to, so))
+
+// ---- render modes (data). Same values as the RVL SDK (aurora defines the first two identically, but its
+// symbols are renamed; GXEurgb60Hz480IntDf is missing there).
+#define RM_AA_OFF {{6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6}, {6, 6}}
+#define RM_DEFLICKER {8, 8, 10, 12, 10, 8, 8}
+#define RM_NOFILTER {0, 0, 21, 22, 21, 0, 0}
+#define SWV_RENDER_MODE(name, ...)                                                                             \
+  extern "C" GXRenderModeObj swvg_##name __asm__(SWV_LABEL_PREFIX #name);                                     \
+  GXRenderModeObj swvg_##name = __VA_ARGS__;
+SWV_RENDER_MODE(GXNtsc480IntDf, {VI_TVMODE_NTSC_INT, 640, 480, 480, 40, 0, 640, 480, VI_XFBMODE_DF, GX_FALSE,
+                                 GX_FALSE, RM_AA_OFF, RM_DEFLICKER})
+SWV_RENDER_MODE(GXNtsc480Int, {VI_TVMODE_NTSC_INT, 640, 480, 480, 40, 0, 640, 480, VI_XFBMODE_DF, GX_FALSE,
+                               GX_FALSE, RM_AA_OFF, RM_NOFILTER})
+SWV_RENDER_MODE(GXMpal480IntDf, {VI_TVMODE_MPAL_INT, 640, 480, 480, 40, 0, 640, 480, VI_XFBMODE_DF, GX_FALSE,
+                                 GX_FALSE, RM_AA_OFF, RM_DEFLICKER})
+SWV_RENDER_MODE(GXPal528IntDf, {VI_TVMODE_PAL_INT, 640, 528, 574, 40, 0, 640, 574, VI_XFBMODE_DF, GX_FALSE,
+                                GX_FALSE, RM_AA_OFF, RM_DEFLICKER})
+SWV_RENDER_MODE(GXEurgb60Hz480IntDf, {VI_TVMODE_EURGB60_INT, 640, 480, 480, 40, 0, 640, 480, VI_XFBMODE_DF,
+                                      GX_FALSE, GX_FALSE, RM_AA_OFF, RM_DEFLICKER})
+SWV_RENDER_MODE(GXNtsc480Prog, {VI_TVMODE_NTSC_PROG, 640, 480, 480, 40, 0, 640, 480, VI_XFBMODE_SF, GX_FALSE,
+                                GX_FALSE, RM_AA_OFF, RM_NOFILTER})
+SWV_RENDER_MODE(GXEurgb60Hz480Prog, {static_cast<VITVMode>(VI_TVMODE(VI_EURGB60, VI_PROGRESSIVE)), 640, 480, 480,
+                                     40, 0, 640, 480, VI_XFBMODE_SF, GX_FALSE, GX_FALSE, RM_AA_OFF, RM_NOFILTER})

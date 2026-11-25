@@ -1,0 +1,10 @@
+/build*/
+/out/
+/.cache/
+compile_commands.json
+# never commit game data
+*.iso
+*.wbfs
+*.rvz
+*.dol
+/gamedata/

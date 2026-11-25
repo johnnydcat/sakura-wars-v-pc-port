@@ -1,0 +1,5 @@
+add_executable(snd_test snd_test.cpp platform_stubs.cpp)
+target_link_libraries(snd_test PRIVATE swv_snd)
+target_include_directories(snd_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../platform/snd/src)
+target_compile_features(snd_test PRIVATE cxx_std_17)
+target_compile_definitions(snd_test PRIVATE _FILE_OFFSET_BITS=64)

@@ -1,0 +1,298 @@
+// VI: retrace emulation, frame presentation and pacing.
+//
+// aurora has no retrace. The retrace counter is derived from a monotonic clock started by swv_gfx_init:
+// count = floor((now - t0) / period), period = 1001/60000 s (59.94 Hz). VIWaitForRetrace blocks until the
+// counter passes its value at entry, exactly like the hardware (so the game's IzVIWaitRetraceCount loop and
+// its 30/60 fps "interval" logic keep working). The first wait after VISetNextFrameBuffer/VIFlush presents
+// the frame the game drew:
+//
+//   VIWaitForRetrace:
+//     swv_sched_leave()            other Wii threads may run while we block
+//     swv_frame_present()          aurora_end_frame, aurora_update (events), aurora_begin_frame
+//     sleep until the next tick
+//     swv_sched_enter()
+//     pre/post retrace callbacks   under swv_irq_disable, once per elapsed tick (at most 4)
+//
+// Only the GX thread (the one that called GXInit / swv_gfx_init) presents and pumps events; a wait on any
+// other thread only paces.
+#include "bridge.hpp"
+#include "swv/gfx.h"
+#include "swv/platform.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
+#include <thread>
+
+namespace swv::gfx {
+namespace {
+using Clock = std::chrono::steady_clock;
+
+Clock::time_point s_t0 = Clock::now();
+double s_period = 1001.0 / 60000.0;  // seconds per retrace; 0 = no limiter
+u32 s_presentedCount = 0;            // retrace counter when the limiter is off
+std::thread::id s_gxThread;
+bool s_gxThreadSet = false;
+bool s_frameOpen = false;
+bool s_pendingPresent = false;
+bool s_black = false;
+bool s_paused = false;
+void* s_nextFb = nullptr;
+void* s_curFb = nullptr;
+VIRetraceCallback s_preCb = nullptr;
+VIRetraceCallback s_postCb = nullptr;
+u32 s_lastCbCount = 0;
+void (*s_exitCb)() = nullptr;
+void (*s_presentHook)(unsigned) = nullptr;
+std::atomic<bool> s_exitRequested{false};
+
+u32 retrace_count() {
+  if (s_period <= 0) {
+    return s_presentedCount;
+  }
+  const double t = std::chrono::duration<double>(Clock::now() - s_t0).count();
+  return static_cast<u32>(t / s_period);
+}
+
+void sleep_until_tick(u32 tick) {
+  if (s_period <= 0) {
+    return;
+  }
+  const auto deadline = s_t0 + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(tick * s_period));
+  // coarse sleep, then a short spin for accuracy
+  for (;;) {
+    const auto now = Clock::now();
+    if (now >= deadline) {
+      return;
+    }
+    const auto left = deadline - now;
+    if (left > std::chrono::microseconds(1500)) {
+      std::this_thread::sleep_for(left - std::chrono::microseconds(1000));
+    } else {
+      std::this_thread::yield();
+    }
+  }
+}
+
+void handle_events() {
+  for (const AuroraEvent* ev = aurora_update(); ev && ev->type != AURORA_NONE; ++ev) {
+    switch (ev->type) {
+    case AURORA_EXIT:
+      s_exitRequested = true;
+      break;
+    case AURORA_PAUSED:
+      s_paused = true;
+      break;
+    case AURORA_UNPAUSED:
+      s_paused = false;
+      break;
+    default:
+      break;
+    }
+  }
+}
+
+void begin_frame_blocking() {
+  while (!aurora_begin_frame()) {  // minimized / surface lost: keep pumping
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    handle_events();
+    if (s_exitRequested) {
+      break;
+    }
+  }
+  s_frameOpen = true;
+  vtx_frame_begun();
+}
+
+void present_black() {
+  // VISetBlack(TRUE): overwrite the EFB and the XFB copy with black before presenting.
+  GXColor black{0, 0, 0, 255};
+  GXClear(GX_TRUE, GX_TRUE, GX_FALSE, black, 0xFFFFFF);
+  GXCopyDisp(s_nextFb, GX_FALSE);
+}
+
+void dispatch_exit() {
+  if (!s_exitRequested) {
+    return;
+  }
+  static bool dispatched = false;
+  if (dispatched) {
+    return;
+  }
+  dispatched = true;
+  if (s_exitCb) {
+    s_exitCb();
+  } else {
+    log("window closed: exiting");
+    std::exit(0);
+  }
+}
+} // namespace
+
+bool trace_gx() {
+  static const bool on = [] {
+    const char* t = std::getenv("SWV_TRACE");
+    return t && (std::strstr(t, "gx") || std::strstr(t, "all"));
+  }();
+  return on;
+}
+
+bool on_gx_thread() { return !s_gxThreadSet || std::this_thread::get_id() == s_gxThread; }
+void set_gx_thread() {
+  s_gxThread = std::this_thread::get_id();
+  s_gxThreadSet = true;
+}
+bool frame_open() { return s_frameOpen; }
+
+} // namespace swv::gfx
+
+using namespace swv::gfx;
+
+extern "C" int swv_gfx_init(void) {
+  set_gx_thread();
+  s_t0 = Clock::now();
+  vtx_init();
+  begin_frame_blocking();
+  return 0;
+}
+
+extern "C" void swv_gfx_set_exit_callback(void (*cb)(void)) { s_exitCb = cb; }
+extern "C" void swv_gfx_set_present_hook(void (*fn)(unsigned frame)) { s_presentHook = fn; }
+extern "C" int swv_gfx_exit_requested(void) { return s_exitRequested ? 1 : 0; }
+extern "C" void swv_gfx_set_retrace_rate(double hz) {
+  const u32 now = retrace_count();
+  s_period = hz > 0 ? 1.0 / hz : 0.0;
+  s_presentedCount = now;
+  if (s_period > 0) {  // keep the counter continuous
+    s_t0 = Clock::now() - std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(now * s_period));
+  }
+}
+
+// Contract (platform.h): present the frame the game drew and open the next one. GX thread only.
+extern "C" void swv_frame_present(void) {
+  if (!on_gx_thread()) {
+    return;
+  }
+  if (s_frameOpen) {
+    gx_pre("swv_frame_present");
+    if (s_black) {
+      present_black();
+    }
+    tex_flush_retired();
+    aurora_end_frame();
+    s_frameOpen = false;
+    ++g_stats.frames;
+    if (s_presentHook) {
+      s_presentHook(g_stats.frames);
+    }
+    if (trace_gx()) {
+      static Trace acc{};
+      for (int i = 0; i < 8; ++i) {
+        acc.primsByFmt[i] += g_trace.primsByFmt[i];
+        acc.primsByType[i] += g_trace.primsByType[i];
+      }
+      for (int i = 0; i < 16; ++i) {
+        acc.texLoads[i] += g_trace.texLoads[i];
+      }
+      acc.dlCalls += g_trace.dlCalls;
+      g_trace = Trace{};
+      if (g_stats.frames % 120 == 0) {
+        std::fprintf(stderr,
+                     "[gx] frame %u, per 120 frames: prims by fmt %u/%u/%u/%u/%u/%u/%u/%u, by type quads %u tris %u "
+                     "strip %u fan %u lines %u strip %u pts %u, DL calls %u, tex loads I4 %u I8 %u IA4 %u IA8 %u 565 %u "
+                     "5A3 %u RGBA8 %u CI4 %u CI8 %u CI14 %u CMPR %u\n",
+                     g_stats.frames, acc.primsByFmt[0], acc.primsByFmt[1], acc.primsByFmt[2], acc.primsByFmt[3],
+                     acc.primsByFmt[4], acc.primsByFmt[5], acc.primsByFmt[6], acc.primsByFmt[7], acc.primsByType[0],
+                     acc.primsByType[2], acc.primsByType[3], acc.primsByType[4], acc.primsByType[5],
+                     acc.primsByType[6], acc.primsByType[7], acc.dlCalls, acc.texLoads[0], acc.texLoads[1],
+                     acc.texLoads[2], acc.texLoads[3], acc.texLoads[4], acc.texLoads[5], acc.texLoads[6],
+                     acc.texLoads[8], acc.texLoads[9], acc.texLoads[10], acc.texLoads[14]);
+        acc = Trace{};
+      }
+    }
+  }
+  handle_events();
+  while (s_paused && !s_exitRequested) {  // focus lost with pauseOnFocusLost: hold the game here
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    handle_events();
+  }
+  begin_frame_blocking();
+}
+
+// ---- VI API (game ABI = SDK ABI)
+SWV_GAME(void, VIInit, (void)) {
+  VIInit();
+  if (!s_gxThreadSet) {
+    set_gx_thread();
+  }
+}
+SWV_GAME(void, VIConfigure, (const GXRenderModeObj* rm)) { VIConfigure(rm); }
+SWV_GAME(void, VIConfigurePan, (u16 x, u16 y, u16 w, u16 h)) { VIConfigurePan(x, y, w, h); }
+SWV_GAME(void, VIFlush, (void)) {
+  s_pendingPresent = true;
+  VIFlush();
+}
+SWV_GAME(void, VISetNextFrameBuffer, (void* fb)) {
+  s_nextFb = fb;
+  s_pendingPresent = true;
+}
+SWV_GAME(void*, VIGetNextFrameBuffer, (void)) { return s_nextFb; }
+SWV_GAME(void*, VIGetCurrentFrameBuffer, (void)) { return s_curFb; }
+SWV_GAME(void, VISetBlack, (BOOL black)) { s_black = black != 0; }
+SWV_GAME(u32, VIGetRetraceCount, (void)) { return retrace_count(); }
+SWV_GAME(u32, VIGetTvFormat, (void)) { return 0; }  // NTSC (the game scales by 1.2 for PAL)
+SWV_GAME(u32, VIGetScanMode, (void)) { return 2; }  // progressive (both branches pick the same render mode)
+SWV_GAME(u32, VIGetNextField, (void)) { return 1; }
+SWV_GAME(u32, VIGetDTVStatus, (void)) { return 1; }
+SWV_GAME(VIRetraceCallback, VISetPreRetraceCallback, (VIRetraceCallback cb)) {
+  const int lv = swv_irq_disable();
+  VIRetraceCallback old = s_preCb;
+  s_preCb = cb;
+  swv_irq_restore(lv);
+  return old;
+}
+SWV_GAME(VIRetraceCallback, VISetPostRetraceCallback, (VIRetraceCallback cb)) {
+  const int lv = swv_irq_disable();
+  VIRetraceCallback old = s_postCb;
+  s_postCb = cb;
+  swv_irq_restore(lv);
+  return old;
+}
+
+SWV_GAME(void, VIWaitForRetrace, (void)) {
+  const u32 start = retrace_count();
+  const bool present = s_pendingPresent && on_gx_thread();
+  swv_sched_leave();
+  if (present) {
+    s_pendingPresent = false;
+    swv_frame_present();
+    s_curFb = s_nextFb;
+    ++s_presentedCount;
+  }
+  sleep_until_tick(start + 1);
+  swv_sched_enter();
+  if (on_gx_thread()) {
+    dispatch_exit();
+  }
+  // retrace "interrupts" that elapsed while we waited
+  const u32 now = retrace_count();
+  if ((s_preCb || s_postCb) && now != s_lastCbCount) {
+    u32 n = now - s_lastCbCount;
+    if (n > 4) {
+      n = 4;
+    }
+    for (u32 c = now - n + 1; c <= now; ++c) {
+      const int lv = swv_irq_disable();
+      if (s_preCb) {
+        s_preCb(c - 1);
+      }
+      if (s_postCb) {
+        s_postCb(c);
+      }
+      swv_irq_restore(lv);
+    }
+  }
+  s_lastCbCount = now;
+}
