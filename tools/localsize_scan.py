@@ -185,6 +185,25 @@ for name, (n, params, lines, f) in funcs.items():
     fparams[name] = (params, lines)
 
 summ = collections.defaultdict(dict)  # name -> {argidx: extent}
+# SDK math functions are not in the game IR (they live in the platform layer): seed their extents. Mtx = 3x4 f32
+# (0x30), Mtx44 = 0x40, Vec = 0xC, Quaternion = 0x10. Without these a matrix local declared too small and only
+# ever handed to IzMtx_* wrappers was invisible (session 8: SlgUnitKusakageRightArmStateLockon_Phase2Pre, u8[0x2C]).
+M, M44, V, Q = 0x30, 0x40, 0xC, 0x10
+SDK_EXTENTS = {
+    'PSMTXIdentity': {0: M}, 'PSMTXCopy': {0: M, 1: M}, 'PSMTXConcat': {0: M, 1: M, 2: M},
+    'PSMTXInverse': {0: M, 1: M}, 'PSMTXTranspose': {0: M, 1: M}, 'PSMTXScale': {0: M}, 'PSMTXRotRad': {0: M},
+    'PSMTXTrans': {0: M}, 'PSMTXMultVec': {0: M, 1: V, 2: V}, 'PSMTXMultVecSR': {0: M, 1: V, 2: V},
+    'PSMTX44Scale': {0: M44}, 'PSMTX44Copy': {0: M44, 1: M44}, 'PSMTX44Identity': {0: M44},
+    'C_MTX44Inverse': {0: M44, 1: M44}, 'C_MTXOrtho': {0: M44}, 'C_MTXPerspective': {0: M44},
+    'C_MTXLightPerspective': {0: M}, 'C_MTXLightOrtho': {0: M},
+    'MTX44Identity__Q24nw4r4mathFPQ34nw4r4math5MTX44': {0: M44},
+    'MTX34RotXYZFIdx__Q24nw4r4mathFPQ34nw4r4math5MTX34fff': {0: M},
+    'PSVECNormalize': {0: V, 1: V}, 'PSVECCrossProduct': {0: V, 1: V, 2: V}, 'PSVECMag': {0: V},
+    'PSVECDotProduct': {0: V, 1: V}, 'PSQUATNormalize': {0: Q, 1: Q},
+}
+for _n, _e in SDK_EXTENTS.items():
+    if _n not in funcs:
+        summ[_n].update(_e)
 uses_cache = {}
 for name, (params, lines) in fparams.items():
     if name in internal:

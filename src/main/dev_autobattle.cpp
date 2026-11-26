@@ -17,6 +17,8 @@
 //                               the same test AdvScrInst_Print uses to wait for its message
 //   SlgUnit
 //     +0x070..0x07E s16[8]      stat block (logged; HP candidates)
+//     +0x0048  s32               side: 0 player, 1 enemy, 2/3 neither (fn_801C1CD4: whom a unit may attack)
+//     +0x0454  s32               field (map area) the unit is in
 //     +0x0090  s32               unit index (the "Unit:%d" of the [SLG][State] log)
 //     +0x0094  s32               character id (< 100: player side, >= 100: enemies)
 //     +0x00BC  f32[4]            position (x, y, z, 1)
@@ -27,6 +29,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -50,6 +53,14 @@ int AmvMap_GetCollisionNo(void* map, void* pos);  // vertical ray: floor attribu
 void AmvPuppet_GetCameraDir(void* puppet, float* right, float* forward);
 int AmvPuppet_GetMode(void* puppet);
 int AmvCTron_GetTime(void* ctron);
+// SLG area exits (decomp text_801A60F4.cpp SlgUnit_GetAreaEntry: the same queries)
+extern void* gSlgMain;
+int SlgMapSys_GetFieldModel(void* mapSys, int field);
+int SlgMapSys_GetFieldGrid(void* mapSys, int field);
+void* SlgUnit_GetFieldData(void* unit);
+void HyColl_SetBackfaceCull(int);
+void HyColl_SetFirstHitOnly(int);
+void* HyColl_QuerySegment(int model, void* fieldPos, int segment, int hits);
 extern void* SysEyecatch_vtbl[];             // decomp text_800CD074.cpp
 void SysEyecatch_State2(void* self);         // the menu's "waiting for input" state
 void SysCaution_StateCmdPrint(void* self);   // decomp text_800C7EB0.cpp: a message window with choices
@@ -88,6 +99,7 @@ T rd(const void* base, unsigned off) {
 struct Unit {
   const void* p;
   int index, chara, state;
+  int side, field;  // +0x48: 0 player, 1 enemy, 2/3 not a target (fn_801C1CD4); +0x454: map field (area)
   float x, z;
   short stats[8];
 };
@@ -111,6 +123,8 @@ int read_units(Unit* out, int max) {
     d.p = u;
     d.index = rd<int32_t>(u, 0x90);
     d.chara = rd<int32_t>(u, 0x94);
+    d.side = rd<int32_t>(u, 0x48);
+    d.field = rd<int32_t>(u, 0x454);
     d.x = rd<float>(u, 0xBC);
     d.z = rd<float>(u, 0xC4);
     const void* st = rd<const void*>(u, 0x400);
@@ -157,6 +171,14 @@ struct State {
   unsigned blocked = 0;     // successive blocked detections without any movement
   unsigned retreat = 0;     // frames left of backing away from the nearest unit
   unsigned noMove = 0;      // frames in MYTURN with the stick pushed and no movement (move gauge empty)
+  float turnX = 0.f, turnZ = 0.f;  // where the unit stood when this turn began
+  bool retreatHome = false;        // the current retreat goes back there
+  const void* skip[6] = {};  // this turn: enemies next to the unit that A would not lock on to
+  int nSkip = 0;
+  unsigned navStale = 0;  // frames on the grid path without getting closer; too many: straight line this turn
+  float navBest = 1e30f;
+  bool navOff = false;
+  bool toExit = false;    // this frame: walking to / standing on an area exit (AreaMove instead of End Turn)
   int menuState = 0;      // SlgArmsCommandMenu state (+0x4C) and how long it has held
   unsigned menuSince = 0;
 } g;
@@ -167,6 +189,239 @@ void press(unsigned mask, unsigned len, unsigned cool) {
     g.pulse = len;
     g.cooldown = len + cool;
   }
+}
+
+// ---- SLG area exits ---------------------------------------------------------------------------------------
+// A battle map can have several fields (battle 2002: three); a unit only reaches enemies of its own field
+// (unit +0x454). Fields are joined by exits: floor polygons whose collision attribute (hit +0x2C) is listed in
+// the exit table gSlgWork->f50 (+0x44 count, +0x48 entries of 0x9C bytes: +0x80 field, +0x84 attribute = the
+// field it leads to). Standing on one enables "AreaMove" (cursor 0) in the ARMS command menu.
+// floor attribute under (x, z) in the unit's field, -1: none (the vertical ray of SlgUnit_GetAreaEntry)
+int slg_floor_attr(const void* unit, float x, float z) {
+  if (gSlgMain == nullptr) {
+    return -1;
+  }
+  void* u = const_cast<void*>(unit);
+  const int model = SlgMapSys_GetFieldModel(rd<void*>(gSlgMain, 0x80), rd<int32_t>(unit, 0x454));
+  void* fd = SlgUnit_GetFieldData(u);
+  if (model == 0 || fd == nullptr) {
+    return -1;
+  }
+  const float y = rd<float>(unit, 0xC0);
+  float seg[8] = {x, y + 60.f, z, 1.f, x, y - 1000.f, z, 1.f};
+  int hits[5] = {0, 0, 0, 0, 0};
+  HyColl_SetBackfaceCull(0);
+  HyColl_SetFirstHitOnly(1);
+  const void* r = HyColl_QuerySegment(model, static_cast<uint8_t*>(fd) + 0xD0, static_cast<int>(reinterpret_cast<intptr_t>(seg)),
+                                      static_cast<int>(reinterpret_cast<intptr_t>(hits)));
+  return r ? static_cast<int>(rd<uint32_t>(r, 0x2C)) : -1;
+}
+
+// ---- SLG grid path -------------------------------------------------------------------------------------------
+// SlgGrid (SlgMapSys_GetFieldGrid; decomp text_8014233C.cpp): +0x48 cell count, +0x4C cells (0x10 bytes: +4 flags,
+// +8 floor height), +0x68/+0x6C origin x/z, +0x70/+0x74 cell size, +0x78/+0x7A width/height (s16), +0x7C != 0 for
+// the ring-shaped aerial maps (not handled). Cell flags: bit 0 floor, bit 1 obstacle (the rest is per-search state). This is the grid the
+// CPU units plan their moves on. A breadth-first search from the target over walkable cells whose floor heights
+// differ by less than a step gives every cell its distance; the unit walks down that gradient (around walls, up
+// stairs) instead of straight at the target.
+struct GridNav {
+  const void* grid = nullptr;
+  int w = 0, h = 0, tcx = -1, tcz = -1;
+  float x0 = 0, z0 = 0, cw = 1, ch = 1;
+  unsigned frame = 0;
+  std::vector<int> dist;
+};
+GridNav g_nav;
+
+bool nav_cell(const GridNav& n, float x, float z, int* cx, int* cz) {
+  *cx = static_cast<int>(std::floor((x - n.x0) / n.cw));
+  *cz = static_cast<int>(std::floor((z - n.z0) / n.ch));
+  return *cx >= 0 && *cz >= 0 && *cx < n.w && *cz < n.h;
+}
+
+// distances to (tx, tz) in the unit's field; false: no usable grid
+bool nav_build(const void* unit, float tx, float tz, unsigned frame) {
+  GridNav& n = g_nav;
+  const void* grid = gSlgMain ? reinterpret_cast<const void*>(static_cast<intptr_t>(
+                                    SlgMapSys_GetFieldGrid(rd<void*>(gSlgMain, 0x80), rd<int32_t>(unit, 0x454))))
+                              : nullptr;
+  if (grid == nullptr || rd<int32_t>(grid, 0x7C) != 0) {
+    n.grid = nullptr;
+    return false;
+  }
+  GridNav t;
+  t.grid = grid;
+  t.w = rd<int16_t>(grid, 0x78);
+  t.h = rd<int16_t>(grid, 0x7A);
+  t.x0 = rd<float>(grid, 0x68);
+  t.z0 = rd<float>(grid, 0x6C);
+  t.cw = rd<float>(grid, 0x70);
+  t.ch = rd<float>(grid, 0x74);
+  const uint8_t* cells = rd<const uint8_t*>(grid, 0x4C);
+  const int count = rd<int32_t>(grid, 0x48);
+  if (cells == nullptr || t.w <= 0 || t.h <= 0 || t.w * t.h > count || t.w * t.h > 1 << 20 || t.cw <= 0.f || t.ch <= 0.f) {
+    n.grid = nullptr;
+    return false;
+  }
+  int cx, cz;
+  nav_cell(t, tx, tz, &cx, &cz);
+  cx = cx < 0 ? 0 : (cx >= t.w ? t.w - 1 : cx);
+  cz = cz < 0 ? 0 : (cz >= t.h ? t.h - 1 : cz);
+  if (n.grid == grid && n.tcx == cx && n.tcz == cz && frame - n.frame < 600 && !n.dist.empty()) {
+    return true;
+  }
+  t.tcx = cx;
+  t.tcz = cz;
+  t.frame = frame;
+  t.dist.assign(static_cast<size_t>(t.w) * t.h, -1);
+  // a stair rises about half a cell per cell; much more than a cell is a ledge or a balcony edge
+  const float step = (t.cw > t.ch ? t.cw : t.ch) * 1.5f + 2.f;
+  auto ok = [&](int i) { const uint32_t f = rd<uint32_t>(cells + i * 0x10, 4); return (f & 3u) == 1u; };
+  std::deque<int> q;
+  // seeds: the target's cell and its neighbours (the cell under a unit or an object need not be walkable)
+  for (int dz = -2; dz <= 2; ++dz) {
+    for (int dx = -2; dx <= 2; ++dx) {
+      const int x = cx + dx, z = cz + dz;
+      if (x < 0 || z < 0 || x >= t.w || z >= t.h) continue;
+      const int i = x + z * t.w;
+      if ((dx == 0 && dz == 0) || ok(i)) {
+        t.dist[i] = (dx || dz) ? 1 : 0;
+        q.push_back(i);
+      }
+    }
+  }
+  while (!q.empty()) {
+    const int i = q.front();
+    q.pop_front();
+    const int x = i % t.w, z = i / t.w;
+    const float y = rd<float>(cells + i * 0x10, 8);
+    static const int ox[4] = {1, -1, 0, 0}, oz[4] = {0, 0, 1, -1};
+    for (int k = 0; k < 4; ++k) {
+      const int nx = x + ox[k], nz = z + oz[k];
+      if (nx < 0 || nz < 0 || nx >= t.w || nz >= t.h) continue;
+      const int j = nx + nz * t.w;
+      if (t.dist[j] >= 0 || !ok(j)) continue;
+      if (std::fabs(rd<float>(cells + j * 0x10, 8) - y) > step) continue;
+      t.dist[j] = t.dist[i] + 1;
+      q.push_back(j);
+    }
+  }
+  if (std::getenv("SWV_AUTO_GRID")) {  // DEV: the grid as text (# not walkable, digits = floor height / 10, * target)
+    std::fprintf(stderr, "[auto] grid field %d: %dx%d cells of %.1fx%.1f from %.0f,%.0f, target cell %d,%d\n", rd<int32_t>(unit, 0x454),
+                 t.w, t.h, t.cw, t.ch, t.x0, t.z0, cx, cz);
+    std::unordered_map<uint32_t, int> hist;
+    for (int i = 0; i < t.w * t.h; ++i) ++hist[rd<uint32_t>(cells + i * 0x10, 4)];
+    for (auto& kv : hist) std::fprintf(stderr, "[auto] grid flags %08x: %d cells\n", kv.first, kv.second);
+    for (int z = 0; z < t.h; ++z) {
+      std::string line;
+      for (int x = 0; x < t.w; ++x) {
+        const int i = x + z * t.w;
+        const int hgt = static_cast<int>(rd<float>(cells + i * 0x10, 8) / 10.f);
+        line += (x == cx && z == cz) ? '*' : !ok(i) ? '#' : t.dist[i] < 0 ? '?' : static_cast<char>(hgt < 0 ? '-' : hgt > 9 ? '+' : '0' + hgt);
+      }
+      std::fprintf(stderr, "[auto] grid %s\n", line.c_str());
+    }
+  }
+  n = std::move(t);
+  return true;
+}
+
+// direction to walk from (x, z): towards the cell a few steps down the distance gradient; false: no path
+bool nav_dir(float x, float z, float* dx, float* dz) {
+  const GridNav& n = g_nav;
+  int cx, cz;
+  if (n.grid == nullptr || !nav_cell(n, x, z, &cx, &cz)) {
+    return false;
+  }
+  int i = cx + cz * n.w;
+  if (n.dist[i] < 0) {  // standing on a cell the search did not reach (a cell edge, an object): try around it
+    int bi = -1;
+    for (int oz = -1; oz <= 1; ++oz) {
+      for (int ox = -1; ox <= 1; ++ox) {
+        const int nx = cx + ox, nz = cz + oz;
+        if (nx < 0 || nz < 0 || nx >= n.w || nz >= n.h) continue;
+        const int j = nx + nz * n.w;
+        if (n.dist[j] >= 0 && (bi < 0 || n.dist[j] < n.dist[bi])) bi = j;
+      }
+    }
+    if (bi < 0) {
+      return false;
+    }
+    i = bi;
+  }
+  for (int stepn = 0; stepn < 3 && n.dist[i] > 0; ++stepn) {
+    const int x1 = i % n.w, z1 = i / n.w;
+    int bi = -1;
+    for (int oz = -1; oz <= 1; ++oz) {
+      for (int ox = -1; ox <= 1; ++ox) {
+        const int nx = x1 + ox, nz = z1 + oz;
+        if ((!ox && !oz) || nx < 0 || nz < 0 || nx >= n.w || nz >= n.h) continue;
+        const int j = nx + nz * n.w;
+        if (n.dist[j] < 0 || n.dist[j] >= n.dist[i]) continue;
+        // a diagonal step only where both straight neighbours are open (no corner cutting)
+        if (ox && oz && (n.dist[x1 + ox + z1 * n.w] < 0 || n.dist[x1 + nz * n.w] < 0)) continue;
+        if (bi < 0 || n.dist[j] < n.dist[bi]) bi = j;
+      }
+    }
+    if (bi < 0) break;
+    i = bi;
+  }
+  const float wx = n.x0 + (i % n.w + 0.5f) * n.cw, wz = n.z0 + (i / n.w + 0.5f) * n.ch;
+  const float ddx = wx - x, ddz = wz - z, d = std::sqrt(ddx * ddx + ddz * ddz);
+  if (d < 0.5f) {
+    return false;
+  }
+  *dx = ddx / d;
+  *dz = ddz / d;
+  return true;
+}
+
+struct ExitMap {
+  int field = -1, seq = -1;
+  std::vector<float> xs, zs;
+  std::vector<int> attr;
+};
+ExitMap g_exits;
+
+// the exit cells of the unit's field (sampled once per field on a 6-unit grid)
+const ExitMap& slg_exits(const void* unit, int seq) {
+  const int field = rd<int32_t>(unit, 0x454);
+  ExitMap& m = g_exits;
+  if (m.field == field && m.seq == seq) {
+    return m;
+  }
+  m.field = field;
+  m.seq = seq;
+  m.xs.clear();
+  m.zs.clear();
+  m.attr.clear();
+  const void* tbl = gSlgWork ? rd<const void*>(gSlgWork, 0x50) : nullptr;
+  const unsigned count = tbl ? rd<uint32_t>(tbl, 0x44) : 0;
+  const uint8_t* ent = tbl ? rd<const uint8_t*>(tbl, 0x48) : nullptr;
+  std::vector<int> ids;
+  for (unsigned i = 0; ent != nullptr && i < count && i < 64; ++i) {
+    std::fprintf(stderr, "[auto] area exit %u: field %d attr %u pos %.0f,%.0f,%.0f\n", i, rd<int32_t>(ent + i * 0x9C, 0x80),
+                 rd<uint32_t>(ent + i * 0x9C, 0x84), rd<float>(ent + i * 0x9C, 0), rd<float>(ent + i * 0x9C, 4), rd<float>(ent + i * 0x9C, 8));
+    if (rd<int32_t>(ent + i * 0x9C, 0x80) == field) {
+      ids.push_back(static_cast<int>(rd<uint32_t>(ent + i * 0x9C, 0x84)));
+    }
+  }
+  if (!ids.empty()) {
+    for (float z = -402.f; z <= 402.f; z += 6.f) {
+      for (float x = -402.f; x <= 402.f; x += 6.f) {
+        const int a = slg_floor_attr(unit, x, z);
+        for (int id : ids) {
+          if (a == id) {
+            m.xs.push_back(x);
+            m.zs.push_back(z);
+            m.attr.push_back(a);
+          }
+        }
+      }
+    }
+  }
+  std::fprintf(stderr, "[auto] field %d: %zu exit attributes, %zu exit cells\n", field, ids.size(), m.xs.size());
+  return m;
 }
 
 }  // namespace
@@ -708,7 +963,7 @@ SwvAutoInput step(unsigned frame) {
     std::fprintf(stderr, "[auto] f%u seq %d yaw %.2f active %d mes %d menu %d/%d:", frame, seq, g.yaw, me ? me->index : -1,
                  mesBusy ? 1 : 0, menu ? rd<int32_t>(menu, 0x4C) : -1, menu ? rd<int32_t>(menu, 0x50) : -1);
     for (int i = 0; i < n; ++i) {
-      std::fprintf(stderr, " [%d c%d %s %.0f,%.0f hp?%d/%d/%d/%d|%d/%d/%d/%d]", units[i].index, units[i].chara,
+      std::fprintf(stderr, " [%d c%d s%d a%d %s %.0f,%.0f hp?%d/%d/%d/%d|%d/%d/%d/%d]", units[i].index, units[i].chara, units[i].side, units[i].field,
                    sname(units[i].state), units[i].x, units[i].z, units[i].stats[0], units[i].stats[1], units[i].stats[2],
                    units[i].stats[3], units[i].stats[4], units[i].stats[5], units[i].stats[6], units[i].stats[7]);
     }
@@ -719,8 +974,17 @@ SwvAutoInput step(unsigned frame) {
     // no player unit in control: events, messages, enemy turns, ADV text -> advance with A now and then
     g.target = -1;
     g.lastActive = -1;
-    g.turnUnit = -1;  // a new turn starts with a clean slate
-    g.giveUp = false;
+    // a new turn starts with a clean slate -- but a hop of the unit in control (JUMP: a ledge, a stair it has no
+    // move gauge left for) is still the same turn: resetting there let a unit hop at the foot of a staircase
+    // for 30k frames without the 40 s limit ever running out
+    bool hopping = false;
+    for (int i = 0; i < n; ++i) {
+      hopping = hopping || (units[i].index == g.turnUnit && units[i].chara < 100 && units[i].state == 8 /* JUMP */);
+    }
+    if (!hopping) {
+      g.turnUnit = -1;
+      g.giveUp = false;
+    }
     if (seq == 100 && !(frame >= g_quietFrom && frame < g_quietTo)) {
       eyecatch_step(frame);
     } else if (seq >= 1000 && !(frame >= g_quietFrom && frame < g_quietTo)) {  // in a game sequence (not the title/menus, which --input drives)
@@ -741,13 +1005,14 @@ SwvAutoInput step(unsigned frame) {
       // current step refuses: 0x10 stick, 0x40 zoom, 0x80 focus, 0x20 shot; a refused input ends the step with
       // "that's a different button"), +0x94/+0x98/+0x9C position (x, y, zoom), +0xB4 focus ring (0 = sharp).
       // Do what is allowed, in the order stick -> zoom -> focus -> shot: bring the view to SWV_AUTO_CAM=X,Y,Z
-      // (default 0,0: the middle of the scene), make it sharp with + / -, then Z.
+      // (default -900,500: where Ratchet's face is in episode 2's tutorial, whose first step only ends with a
+      // face in the frame; the later photo spots of the episode accept it too), make it sharp with + / -, then Z.
       const uint32_t cf = cam ? rd<uint32_t>(cam, 4) : 0;
       const bool camOpen = camBusy && (cf & 0x8000) != 0 && (cf & 0x400) == 0;
       if (seq < 2000 && !mesBusyAdv && !lipsBusy && amv_step(frame, in)) {
         // the free-movement walker has the input
       } else if (camOpen && !mesBusyAdv) {
-        static float tx = 0.f, ty = 0.f, tz = 1e9f;
+        static float tx = -900.f, ty = 500.f, tz = 1e9f;
         static bool init = false;
         if (!init) {
           init = true;
@@ -791,6 +1056,14 @@ SwvAutoInput step(unsigned frame) {
         in.buttons |= hold;
       } else if (camBusy && !mesBusyAdv) {
         // the viewfinder is closed or locked (opening, a shot being developed): nothing to press
+      } else if (seq >= 2000 && seq < 3000 && gSlgUnitSys != nullptr && rd<const void*>(gSlgUnitSys, 0x80) != nullptr &&
+                 rd<int32_t>(rd<const void*>(gSlgUnitSys, 0x80), 0x4C) != 0) {
+        // The ARMS command menu is up behind a message (its Information / Situation window counts as one): A
+        // here re-opens the entry under the cursor as soon as the window closes, for ever (ASan run a3, flight
+        // phase of battle 2002). B closes the window; the menu itself is driven when the unit is in control.
+        if (rd<int32_t>(rd<const void*>(gSlgUnitSys, 0x80), 0x4C) > 4) {
+          press(kB, 4, 40);
+        }
       } else if (!lipsBusy || g.lipsFrames > 3000) {
         press(kA, 4, 40);
       }
@@ -805,10 +1078,21 @@ SwvAutoInput step(unsigned frame) {
     }
     // nearest living enemy
     const Unit* tgt = nullptr;
+    bool anyHere = false;  // a living enemy in this field (even one skipped this turn)
     float best = 1e30f;
     for (int i = 0; i < n; ++i) {
       const Unit& u = units[i];
-      if (u.chara < 100 || u.state == ST_DESTROY || (u.index >= 0 && u.index < 256 && g.dead[u.index] == u.p && g.deadChara[u.index] == u.chara)) {
+      // enemies only (side 1; map objects and gimmicks such as battle 2002's thundercloud are units too), and
+      // only those in the same field: the others are out of reach until an AreaMove
+      if (u.side != 1 || u.field != me->field || u.state == ST_DESTROY || (u.index >= 0 && u.index < 256 && g.dead[u.index] == u.p && g.deadChara[u.index] == u.chara)) {
+        continue;
+      }
+      anyHere = true;
+      bool skipped = false;
+      for (int k = 0; k < g.nSkip; ++k) {
+        skipped = skipped || g.skip[k] == u.p;
+      }
+      if (skipped) {
         continue;
       }
       const float dx = u.x - me->x, dz = u.z - me->z, d = dx * dx + dz * dz;
@@ -817,7 +1101,45 @@ SwvAutoInput step(unsigned frame) {
         tgt = &u;
       }
     }
-    const float dist = std::sqrt(best);
+    // No enemy left in this field, but some in another: walk to the nearest exit that leads to one (any exit if
+    // the attribute is not a field with enemies) and use AreaMove there.
+    Unit exitTgt{};
+    bool onExit = false;
+    g.toExit = false;
+    if (tgt == nullptr && !anyHere) {
+      bool others = false;
+      for (int i = 0; i < n; ++i) {
+        others = others || (units[i].side == 1 && units[i].state != ST_DESTROY && units[i].field != me->field);
+      }
+      const bool moved = (rd<uint32_t>(me->p, 0xA4) & 0x20) != 0;  // already changed field this turn
+      if (others && !moved) {
+        const ExitMap& m = slg_exits(me->p, seq);
+        float eb = 1e30f;
+        bool ebGood = false;
+        for (size_t k = 0; k < m.xs.size(); ++k) {
+          bool good = false;
+          for (int i = 0; i < n; ++i) {
+            good = good || (units[i].side == 1 && units[i].state != ST_DESTROY && units[i].field == m.attr[k]);
+          }
+          const float dx = m.xs[k] - me->x, dz = m.zs[k] - me->z, d = dx * dx + dz * dz;
+          if ((good && !ebGood) || (good == ebGood && d < eb)) {
+            eb = d;
+            ebGood = good;
+            exitTgt.x = m.xs[k];
+            exitTgt.z = m.zs[k];
+            exitTgt.field = m.attr[k];
+          }
+        }
+        if (eb < 1e29f) {
+          const int here = slg_floor_attr(me->p, me->x, me->z);
+          onExit = here == exitTgt.field;
+          tgt = &exitTgt;
+          best = eb;
+          g.toExit = true;
+        }
+      }
+    }
+    const float dist = g.toExit ? (onExit ? 0.f : std::sqrt(best) + 40.f) : std::sqrt(best);
     g.dbgDist = dist;
     if (me->index != g.turnUnit) {
       g.turnUnit = me->index;
@@ -832,6 +1154,12 @@ SwvAutoInput step(unsigned frame) {
       g.blocked = 0;
       g.stuck = 0;
       g.farLocks = 0;
+      g.navStale = 0;
+      g.navBest = 1e30f;
+      g.navOff = false;
+      g.nSkip = 0;
+      g.turnX = me->x;
+      g.turnZ = me->z;
     }
     if (++g.turnFrames > 2400 && me->state != ST_LOCKON) {
       g.giveUp = true;  // 40 s of this unit's turn without getting anywhere: end it
@@ -844,7 +1172,7 @@ SwvAutoInput step(unsigned frame) {
       }
     }
     if (me->state != ST_LOCKON || g.giveUp) {
-      if (tgt == nullptr || g.giveUp || g.sinceChange > 900) {
+      if (tgt == nullptr || g.giveUp || g.sinceChange > 900 || (g.toExit && onExit)) {
         // nothing to do, gave up, or stuck for 15 s: - opens the ARMS command menu (Return / End Turn /
         // Information / Situation; it also opens from LOCKON), Down + A picks "End Turn"
         // The menu's own state decides each press (a blind Minus / Down / A sequence once landed on "Information"
@@ -861,7 +1189,9 @@ SwvAutoInput step(unsigned frame) {
         }
         // "End Turn" is disabled (menu +0x194[2] != 0) while the unit stands where it may not stop (MOVE with
         // unit flag +0xAC & 0x400, e.g. overlapping another unit): close the menu and back away first.
-        const bool endDisabled = menu != nullptr && mstate == 4 && rd<int32_t>(menu, 0x194 + 2 * 4) != 0;
+        // on an exit: "AreaMove" (cursor 0) if it is enabled, else End Turn
+        const int want = (menu != nullptr && g.toExit && onExit && !g.giveUp && rd<int32_t>(menu, 0x194) == 0) ? 0 : 2;
+        const bool endDisabled = menu != nullptr && mstate == 4 && want == 2 && rd<int32_t>(menu, 0x194 + 2 * 4) != 0;
         if (g.retreat) {
           if (mstate == 0) {
             --g.retreat;  // counts only while the menu is closed (its closing animation takes a while)
@@ -875,7 +1205,21 @@ SwvAutoInput step(unsigned frame) {
                 near = &units[i];
               }
             }
-            if (near != nullptr && nb > 0.01f) {
+            // Further than a step from where this turn began (a place it could stand): back there. On a
+            // staircase "End Turn" stays disabled and backing away from the nearest unit leads nowhere.
+            const float hx = g.turnX - me->x, hz = g.turnZ - me->z, hd = std::sqrt(hx * hx + hz * hz);
+            if (g.retreatHome && hd <= 8.f) {
+              g.retreat = 0;  // back where the turn began: try the menu again
+            } else if (g.retreatHome) {
+              float tx = hx / hd, tz = hz / hd;
+              if (nav_build(me->p, g.turnX, g.turnZ, frame)) {
+                nav_dir(me->x, me->z, &tx, &tz);
+              }
+              const float c = std::cos(-g.yaw), sn = std::sin(-g.yaw);
+              in.stick = 1;
+              in.sx = tx * c - tz * sn;
+              in.sy = -(tx * sn + tz * c);
+            } else if (near != nullptr && nb > 0.01f) {
               const float d = std::sqrt(nb), tx = (me->x - near->x) / d, tz = (me->z - near->z) / d;
               const float c = std::cos(-g.yaw), sn = std::sin(-g.yaw);
               in.stick = 1;
@@ -887,11 +1231,15 @@ SwvAutoInput step(unsigned frame) {
           }
         } else if (endDisabled) {
           press(kB, 4, 20);
-          g.retreat = 90;
+          {
+            const float hx = g.turnX - me->x, hz = g.turnZ - me->z;
+            g.retreatHome = hx * hx + hz * hz > 64.f;
+            g.retreat = g.retreatHome ? 240 : 90;
+          }
         } else if (mstate == 0) {
           if (g.menuSince > 20) press(kMinus, 4, 40);
         } else if (mstate == 4) {
-          if (g.menuSince > 10) press(msel == 2 ? kA : (msel < 2 ? kDown : kUp), 4, 20);
+          if (g.menuSince > 10) press(msel == want ? kA : (msel < want ? kDown : kUp), 4, 20);
         } else if (g.menuSince > 120) {
           press(kB, 4, 40);
         }
@@ -902,6 +1250,23 @@ SwvAutoInput step(unsigned frame) {
     }
     if (dist > 32.f) {
       float tx = (tgt->x - me->x) / dist, tz = (tgt->z - me->z) / dist;
+      if (g.toExit) {  // dist is padded there
+        const float ex = tgt->x - me->x, ez = tgt->z - me->z, ed = std::sqrt(ex * ex + ez * ez) + 0.01f;
+        tx = ex / ed;
+        tz = ez / ed;
+      }
+      // the way round walls and up stairs, when the field has a grid and it connects the two
+      // (the grid does not know railings and the like: 10 s on the path without getting closer, and the rest of
+      // the turn is steered straight at the target with the detours below)
+      if (dist < g.navBest - 2.f) {
+        g.navBest = dist;
+        g.navStale = 0;
+      } else if (++g.navStale > 600) {
+        g.navOff = true;
+      }
+      if (!g.navOff && nav_build(me->p, tgt->x, tgt->z, frame)) {
+        nav_dir(me->x, me->z, &tx, &tz);
+      }
       // stuck against something: steer 90 degrees off for a while
       const float moved = std::fabs(me->x - g.lastX) + std::fabs(me->z - g.lastZ);
       // Blocked (a wall, a platform edge, another unit; the unit can also be blocked before it ever leaves
@@ -965,6 +1330,8 @@ SwvAutoInput step(unsigned frame) {
         g.cooldown = 0;
         press(kA, 4, 50);
       }
+    } else if (g.toExit) {
+      // (on the exit: handled by the menu branch above)
     } else {
       // in range: stop and lock on (A); after a few tries without LOCKON, end the turn instead
       if (g.lockTries < 4) {
@@ -972,6 +1339,11 @@ SwvAutoInput step(unsigned frame) {
           ++g.lockTries;
         }
         press(kA, 4, 50);
+      } else if (g.nSkip < 6) {
+        // no lock-on on this one (the flight phase of battle 2002: an escort beside the STAR that A does not
+        // take): leave it for this turn and go for the next nearest enemy
+        g.skip[g.nSkip++] = tgt->p;
+        g.lockTries = 0;
       } else {
         g.giveUp = true;
         g.lockTries = 0;

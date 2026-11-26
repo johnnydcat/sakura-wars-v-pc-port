@@ -1213,3 +1213,148 @@ episode 2 use 2D busts; battle 2002's STAR stands upright in its idle pose (the 
   route taken, but were not exercised on purpose.
 - `/tmp` quota: dense screenshots of several parallel runs hit EDQUOT once (some PNGs of that minute are
   truncated).
+
+## Session 8 — b2 (battle 2002, end of episode 2)
+
+Run dir: `<scratchpad>/runs_b2` (own headless weston displays; `run.sh` / `grun.sh` / `mont.sh` as in `runs_ep2`).
+Nothing committed. Decomp `main.dol` SHA-1 unchanged (`bcac2ab2…`).
+
+### Fixed: battle 2002 stalled at its first turn — a unit's own think was created and thrown away (decomp)
+**Not a dev-shortcut artifact.** Reached through the story (`--sequence 1024`: trial → cutscene → launch movie →
+intermission → battle at f216600) the old build stalls the same way as with `--sequence 2002`.
+
+**Trace** (gdb, `runs_b2/g1.gdb`): `SlgThinkThundercloud_ctor` runs from `SlgThinkManager_AddThink(…, 8)`, and the
+next `SlgThinkManager_Phase2` finds an empty list (`f2C == NULL`), sets "done" (0x08000000), the controller goes
+to `f48 = 8`, and the unit (index 20, char 30000) sits in BOOT for ever: nothing ever requests its END_TURN.
+
+**Root cause.** `fn_801C7EB0` (text_801C61A4.cpp), the function behind `SlgThinkManager_AddThink`:
+```
+r3 = this->vtbl[0x4C](this, id)   ; CreateThink of the unit's thinker class, r3/r4 passed through
+if (r3 != 0) return r3            ; (b .L_801C7EF4 keeps r3)
+return SlgThinkCtrl_CreateThinkNode(this, id)
+```
+The decomp's matching form is `void` with `ret = v17(); if (ret != 0) ret = 0; else CreateThinkNode(...)`, and
+the PC variant written from it called the slot with `this` only and **returned 0 when the override had made a
+think**. So every think made by a unit's own thinker class was constructed (its ctor log line appears), leaked,
+and never run; the id the override saw was whatever was on the stack (the thundercloud's think was built during
+the `AddThink(8)` call from the stale 0xA of the call before). The common thinks (begin turn, move, attack, guard,
+yell, end turn) come from `SlgThinkCtrl_CreateThinkNode` and were unaffected, which is why battle 2001's grunts
+worked. Affected: all 20 `*Thinker_CreateThink` overrides — the map gimmicks (Thundercloud, QuickSand, Meteorite,
+Train1, Hell, Kodoku) and the boss parts (Garan arms / revolver of battle 2001, Kusakage and its tail here,
+Doukoku, Tn2, Ahab, Akagi, Ukikumo, Tenkafubu, Yubirobo, EntAx). A unit whose only think is its own never ends
+its turn (this stall); a boss just never used its special attack.
+
+**Fix** (`TARGET_PC`): the slot is called `(this, id)` and a non-zero result is returned.
+Not caught by the scans: the call is indirect, the base slot function is `SlgThinkCtrl_CreateThink(void)`, and
+the arguments are integers (`indirect_call_scan.py` matches float/64-bit classes). No mechanical rule found for
+"passes r4 through to a `bctrl`" that does not also list every two-parameter function calling a one-parameter
+virtual; the other thinker slots (0x50 IsThinkEnabled, 0x54 GetThinkCost, 0x58 EvaluateTarget) were read by hand
+and pass their arguments.
+
+**Verified** (`--autostart 600 --autobattle --god --attack 10 --sequence 2002`, runs d2..d11; and through the
+story, run s5): `[SLG][Think] Start thundercloud.` / `End thundercloud.` every round (16 in d11), all units take
+turns, frames show the lightning strike on the yard, HUD, attacks. Later in the battle `Start Train1`,
+`Start Kusakage Custom 1`, `Start Kusakage Tail` appear (the boss's own thinks).
+
+### Fixed: crash in the boss phase — matrix local 4 bytes short (decomp)
+`*** stack smashing detected ***` when the boss's right arm (char 2002) first locks on. gdb:
+`SlgUnitKusakageRightArmStateLockon_Phase2Pre` (text_80106F00.c): `u8 sp8[0x2c]` is handed to
+`IzMtx_SetIdentity` / `IzMtx_Copy` (3x4 matrix, 0x30 bytes; the PPC frame has the room). Same in
+`SlgUnitKusakageLeftArmStateLockon_Phase2Pre` (text_80106484.c). PC: `u8 sp8[0x30]`. The path only became
+reachable with the think fix above.
+`tools/localsize_scan.py` had 0 findings because the bytes are written by `PSMTXIdentity` / `PSMTXCopy`, which are
+platform code and not in the game IR. The scan now seeds the extents of the SDK math functions the game calls
+(`SDK_EXTENTS`: Mtx 0x30, Mtx44 0x40, Vec 0xC, Quaternion 0x10): before the fix **4 findings** (exactly these two
+functions), after: 0.
+
+### Fixed: AreaMove put units at garbage positions — three bitfields the reversal pass had missed (decomp)
+Battle 2002 has three ground fields plus the boss's. Every AreaMove logged `[Error][SLG][Unit] Fail in
+AreaMove().`; the unit then took whatever was in `f474..f480` (usually a sane stale position, in run s4
+`x = -3.9e33` and `z = NaN` for two STARs, which never came back). `SlgGrid_FindFreePos` →
+`SlgGrid_FindFreeArea` marks searched cells with `cell->bits.visited = 1` (`struct { u32 highFlags:13;
+u32 visited:1; u32 lowFlags:18; }`, text_8014233C.cpp) and tests them with masks. mwcc allocates from the MSB
+(visited = 0x00040000); clang put it at 0x2000, which is inside the "must be clear" mask 0x2127, so every cell
+failed once visited. Bitfield order is a known class (`tools/bitfield_reverse.py`), but the earlier check only
+looked at files without any `TARGET_PC` block. New `tools/bitfield_scan.py DECOMP_DIR` lists bitfields outside
+`TARGET_PC` conditionals in the game sources: **3 before, 0 after**:
+- `T_fn_8014342C_cell` (above);
+- `T_fn_80369160_state.f4D_b` `{ u8 upper:5; u8 mode:3; }` (text_80366F68.c, `HyDebugViewer_DrawTexture`: debug
+  only);
+- `Hdr { s32 pad; u32 hi:16; u32 lo:16; }` in `ScrProcess_Save` (text_800A2FC0.c): the script process's save
+  record got the wrong half of the word at +4. Saves written by earlier PC builds carry that wrong value.
+Verified: no `Fail in AreaMove` in d10/d11/s5 (6+ moves each), units arrive next to the exit of the new field.
+
+### Dev tools (input only / cheats; src/main)
+- `dev_cheats.cpp`: unit limit 64 → 256. With 78 units `--god` / `--attack` silently did nothing and the
+  player's STAR was destroyed (the battle restarted from its first turn at f78000 in run d2).
+- Autoplay targets: only units of the enemy side (`unit +0x48 == 1`, the test of `fn_801C1CD4`) in the unit's own
+  field (`+0x454`). Before, any character id >= 100 counted, and the nearest "enemy" was a map object.
+- Area exits: with no enemy left in the field, walk to the nearest exit that leads to a field with enemies and
+  pick "AreaMove" (menu cursor 0). Exits are floor polygons whose collision attribute is in the exit table
+  (`gSlgWork->f50 +0x44/+0x48`, 0x9C-byte entries: `+0x80` field, `+0x84` attribute = destination field); found
+  by the same vertical ray as `SlgUnit_GetAreaEntry`, sampled once per field.
+- Grid path: breadth-first search over the field's `SlgGrid` (the CPU units' planning grid: bit 0 floor, bit 1
+  obstacle, `+8` floor height) from the target, walking down the distance gradient; a height step of more than
+  one cell is not passable (stairs yes, the side of a staircase or a balcony edge no). `SWV_AUTO_GRID=1` prints
+  the grid. Field 0 of battle 2002 has two staircases to a gallery; without this the units ran into its wall.
+- `[auto]` unit entries now show side and field (`s1 a0`).
+- Three loops the autoplay could sit in for 30k+ frames, all seen in field 0 or the flight phase of battle 2002:
+  a hop (JUMP) of the unit in control no longer restarts its turn bookkeeping (a STAR out of move gauge hopped
+  at the foot of the stairs for ever, the 40 s limit never ran out); when "End Turn" is disabled far from where
+  the turn began (standing on the stairs) the unit walks back there instead of away from the nearest unit; an
+  enemy next to the unit that A does not lock on to (an escort in the flight phase) is skipped for the turn
+  instead of ending the turn; 10 s on the grid path without getting closer switches to the straight line for
+  the rest of the turn.
+- Cameratron: the default view target is now (-900, 500) instead of (0, 0). The `ep2` runs that passed the
+  tutorial had `SWV_AUTO_CAM=-900,500` set (`runs_ep2/multi.sh`); without it the autoplay parked the view at the
+  middle of the scene and the tutorial's first step ("a face in the frame") never ended (run e1: 93k frames;
+  the same with `--sequence 1020`, run c1). With the new default: steps advance at once (run c2).
+
+### How far the game gets now
+`--autostart 600 --autobattle --god --attack 10 --sequence 1024` (run s5, one process): trial, cutscene, launch
+movie, intermission (f220361) → battle 2002: opening event `slg_ev0201`, three fields cleared with AreaMoves,
+`slg_ev0202` (the boss Kusakage appears, flight phase over the elevated railway), boss destroyed, `slg_ev0203`
+(f339600) → ADV after the battle (1025) → eyecatch logo, the episode's photo montage, next-episode preview
+("Rosita in Spirit") → intermission (f356050) → Resume → **episode 3** starts (street scenes, free movement).
+The direct start (`--sequence 2002`, run d11) ends the battle at f155000 and goes the same way.
+No results screen was seen between `slg_ev0203` and the ADV scene at the 1200-frame sampling.
+
+**Battle 2001 by autoplay can now finish** (run e1; a second run, f2, circled the last two boss parts for 200k
+frames as in the earlier sessions, so it is not reliable),
+(run e1, `--autostart 600 --autobattle --god --attack 10 --sequence
+2001`): ground phase, aerial phase, boss destroyed at ~f153000, `slg_ev0104`, the episode 1 epilogue and
+preview, intermission (f173036) → Resume → episode 2. The earlier sessions' autoplay circled the boss for 400k+
+frames: it steered at hull parts that are not on the enemy side.
+
+Scans after the changes: `abi_check.py build-g` 0, `--O0` 0; `indirect_call_scan.py` 1002 sites, A 0 / B 0 / C 0;
+`narrow_return_scan.py` D 0 / I 0; `localsize_scan.py` 0; `bitfield_scan.py` 0. Note: the IR-based scans write
+their IR to the temp dir; with `/tmp` at its quota two runs silently analysed fewer TUs (854 / 860 indirect
+sites instead of 1002). Compare the site count with the known one before trusting a 0.
+
+### Episode 3 (first look) and open points
+- Episode 3 plays by autoplay from the intermission: the opening anime cutscene, ADV scenes, a second
+  intermission (s5 f435501), a LIPS choice, then the free-movement map around the mansion ("To Revue Facilities"
+  sign, clock HUD). There both runs (s5 from f477000, d11 from f260000) walk between places 6000..6050 of area 5
+  with the clock at 1620 for 40k frames: the map walker finds no untried target (`target -2`). Not looked into
+  (autoplay or game; the picture is fine).
+- The CG of the stage shoot-out stayed up for at least 14400 frames at 600 Hz in s5 (three samples) before the
+  story went on; it may be a timed sequence. Not looked into.
+- Seen in battle 2002, not compared with the Wii (kept: `runs_b2/keep/b2002_fields_d11_39600-72000.png`):
+  a player's STAR drawn translucent with dash afterimages while behind the staircase of field 0 (probably the
+  game's own fade of occluded units); one camera position inside a wall during an enemy's turn (a blue
+  rectangle fills the view); black frames with only the "AreaMove" label during the field change (probably the
+  fade). The boss phase is very dark (night, over the railway).
+- The boss was destroyed with `--attack 10` after one part (char 2002); its other parts and the longer phases of
+  the fight were not exercised. The CreateThink fix changes what every boss does (own attacks now run), so
+  later battles reach code that never ran on PC: expect more of the "first reached" class there.
+- No results screen was seen after either battle at the sampling used.
+- `/tmp` quota: the session's scratchpad is at the quota (25 GB, mostly earlier agents' run dirs); a run that
+  takes dense screenshots can hit EDQUOT.
+
+### b2 wrap-up
+- Autoplay: with the ARMS command menu open behind a message window (Information / Situation), A re-opened the
+  entry for ever; B closes the child window now.
+- Final autoplay build: battle 2002 direct start finished in runs d15 (f134683 at the intermission), d16
+  (`slg_ev0203` reached) and under ASan (run a4, intermission at f111272); battle 2001 finished in run f4
+  (intermission f173906, then episode 2 up to the Cameratron tutorial's later steps, where it was stopped).
+- ASan (recipe of the `ep2` section) over battle 2002 from start to the intermission after it: no report.

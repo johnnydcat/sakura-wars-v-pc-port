@@ -21,7 +21,7 @@ static int chara_of(int unitIndex) {
   }
   uint32_t n;
   std::memcpy(&n, w + 0x3B4, 4);
-  if (n > 64) {
+  if (n > 256) {
     return -1;
   }
   for (uint32_t i = 0; i < n; ++i) {
