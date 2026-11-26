@@ -43,6 +43,12 @@ void swv_gfx_set_present_hook(void (*fn)(unsigned frame));
  * presented frames). */
 void swv_gfx_set_retrace_rate(double hz);
 
+/* Reads an EFB copy (a GXCopyTex destination) back into its main-memory buffer, in the layout the Wii's
+ * GXCopyTex writes. The copies live on the GPU, so this is asynchronous: call it once per frame from the GX
+ * thread until it returns non-zero. 1: `dest` now holds the texels; -1: `dest` is not a live copy or the readback
+ * is unavailable; 0: pending. (Game side: HyTexCapture_Update, the Cameratron photos.) */
+int swv_gfx_copy_readback(void *dest);
+
 /* Statistics for debugging overlays / logs. */
 typedef struct SwvGfxStats {
     unsigned int frames;          /* frames presented */

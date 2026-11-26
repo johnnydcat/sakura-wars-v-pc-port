@@ -271,6 +271,59 @@ void tex_invalidate_range(uintptr_t lo, uintptr_t hi) {
 
 using namespace swv::gfx;
 
+// EFB copy -> main memory (swv/gfx.h). aurora keeps GXCopyTex results on the GPU; its readback service delivers
+// the texels in the Wii's layout a few frames after a capture request.
+namespace {
+struct CopyReadback {
+  AuroraReadbackStream stream;
+  unsigned polls;
+};
+std::unordered_map<void*, CopyReadback> s_readbacks;  // GX thread only
+}  // namespace
+
+extern "C" int swv_gfx_copy_readback(void* dest) {
+  u32 bytes = 0;
+  {
+    std::lock_guard lk(s_mutex);
+    const auto c = s_copies.find(dest);
+    if (c == s_copies.end()) {
+      return -1;  // not (or no longer) an EFB copy: the memory is the CPU's
+    }
+    bytes = c->second;
+  }
+  const auto it = s_readbacks.find(dest);
+  if (it == s_readbacks.end()) {
+    if (!on_gx_thread() || !frame_open() || vtx_in_display_list()) {
+      return 0;  // the request is a FIFO command: try again next frame
+    }
+    gx_pre("swv_gfx_copy_readback");
+    const AuroraReadbackStream stream = AuroraReadbackCreateStream();
+    const AuroraReadbackCopySrc src{1, dest};
+    if (stream == 0 || !AuroraReadbackCaptureCopies(stream, &src, 1)) {
+      if (stream != 0) {
+        AuroraReadbackDestroyStream(stream);
+      }
+      SWV_LOG_LIMITED(4, "GX: EFB copy readback of %p refused", dest);
+      return -1;
+    }
+    s_readbacks.emplace(dest, CopyReadback{stream, 0});
+    return 0;
+  }
+  AuroraReadbackDest out{1, dest, bytes, GX_FALSE};
+  if (AuroraReadbackGet(it->second.stream, &out, 1) && out.found) {
+    AuroraReadbackDestroyStream(it->second.stream);
+    s_readbacks.erase(it);
+    return 1;
+  }
+  if (++it->second.polls > 240) {
+    SWV_LOG_LIMITED(4, "GX: EFB copy readback of %p (%u bytes) did not arrive", dest, bytes);
+    AuroraReadbackDestroyStream(it->second.stream);
+    s_readbacks.erase(it);
+    return -1;
+  }
+  return 0;
+}
+
 extern "C" void swv_gfx_invalidate_range(const void* addr, unsigned int len) {
   const auto lo = reinterpret_cast<uintptr_t>(addr);
   tex_invalidate_range(lo, lo + len);

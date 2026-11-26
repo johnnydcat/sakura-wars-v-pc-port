@@ -26,6 +26,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <unordered_map>
+#include <vector>
 
 unsigned g_quietFrom = 0, g_quietTo = 0;
 bool g_untilMyTurn = false;  // --autobattle-until-myturn: stop when a player unit is first in control ...
@@ -34,10 +37,22 @@ unsigned g_until = ~0u;  // --autobattle-until F: stop all automatic input from 
 
 extern "C" {
 void swv_gfx_dump_request(unsigned n);  // platform/gfx/src/gx_vertex.cpp (DEV)
+void swv_dev_shot_burst(unsigned n, unsigned every);  // main.cpp (DEV)
 extern int gGnkSequenceId;
 extern void* gSlgWork;
 extern void* gSlgUnitSys;
 int MrsGetUnit(int id);  // the game's own unit lookup (a pure search of gMrsUnitManager)
+// free-movement map (AMV), read-only queries of the game (decomp text_801E4380.cpp, text_801F3EF4.cpp)
+int AmvConductor_GetHostPuppet(void* conductor);
+int AmvConductor_IsControllable(void* conductor);
+int AmvConductor_TestPlaceFlag(void* conductor, int place);
+int AmvMap_GetCollisionNo(void* map, void* pos);  // vertical ray: floor attribute under pos (-1: none), sets pos.y
+void AmvPuppet_GetCameraDir(void* puppet, float* right, float* forward);
+int AmvPuppet_GetMode(void* puppet);
+int AmvCTron_GetTime(void* ctron);
+extern void* SysEyecatch_vtbl[];             // decomp text_800CD074.cpp
+void SysEyecatch_State2(void* self);         // the menu's "waiting for input" state
+void SysCaution_StateCmdPrint(void* self);   // decomp text_800C7EB0.cpp: a message window with choices
 }
 
 namespace {
@@ -83,7 +98,7 @@ int read_units(Unit* out, int max) {
     return 0;
   }
   const unsigned n = rd<uint32_t>(w, 0x3B4);
-  if (n > 64) {
+  if (n > 256) {  // battle 2002 has unit slots up to 77
     return 0;
   }
   int k = 0;
@@ -124,10 +139,10 @@ struct State {
   int target = -1;
   unsigned lockTries = 0;
   bool giveUp = false;
-  const void* dead[64] = {};  // per unit index: the unit object last seen in DESTROY (it stays in the list for a
+  const void* dead[256] = {};  // per unit index: the unit object last seen in DESTROY (it stays in the list for a
                               // while). Events release and re-create units, and the indices are reused, so the
                               // object pointer and the character id are part of the key and an empty list clears it.
-  int deadChara[64] = {};
+  int deadChara[256] = {};
   int lastSeq = -1;      // this turn: stop attacking and end the turn (a lock-on that does not resolve)
   int turnUnit = -1;
   float dbgDist = 0.f;
@@ -163,14 +178,448 @@ struct SwvAutoInput {
 };
 
 namespace {
+// ---- AMV free movement (episode 2 on) --------------------------------------------------------------------
+// AmvConductor (MrsGetUnit(0x1014)): +0x98 AmvMap *, +0xA0 AmvPuppet *[3], +0x500 state (0x11 = free movement),
+// +0x514 code of the place the host stands in (place * 10; 9000 + 10 * i next to event puppet i; 0 none).
+// AmvPuppet: +0xE0 position (x, y, z, 1). AmvMap: +0x1B4 area id.
+// A (trigger) in a place runs its event module (AmvConductor_RunModule); events advance the clock, and when the
+// clock passes the episode's limit the story goes on. Places ending in 00 / 50 have no event (plain ground / area
+// exits). The walker samples the floor attributes around the host (AmvMap_GetCollisionNo, a vertical ray into
+// the collision model) on a grid, flood-fills the walkable cells, and walks the shortest grid path to the nearest
+// place it has not tried yet; then to an event puppet; then to an exit.
+struct AmvCell {
+  int code;
+  float y;
+  int dist;
+  int parent;  // key of the previous cell on the path from the host
+};
+struct AmvWalk {
+  void* map = nullptr;
+  int area = -1;
+  std::unordered_map<int, AmvCell> cells;
+  std::deque<int> scanQueue;
+  bool scanned = false;
+  float ox = 0.f, oz = 0.f;  // grid origin
+  int target = -1;           // place id walked to
+  std::vector<int> path;     // cell keys, host -> target
+  unsigned pathAge = 0;
+  unsigned aWait = 0;        // frames since A was first pressed at the target
+  float lastX = 0.f, lastZ = 0.f;
+  unsigned still = 0;
+  unsigned frames = 0;
+  unsigned wander = 0;
+  float wanderX = 0.f, wanderZ = 1.f;
+  float sign = 1.f;          // +1: stick up moves along the camera's forward vector
+} amv;
+// What has been done in this stretch of free movement; survives the map being rebuilt after every event.
+struct AmvSession {
+  int seq = -1;
+  std::unordered_map<int, std::vector<int>> tried;  // area -> place ids entered or given up
+  std::vector<int> areas;                           // areas scanned
+  int pendingPlace = -1, pendingArea = -1;          // A was pressed there: tried once its event starts
+  unsigned worldFrames = 0;
+} amvs;
+constexpr float kAmvStep = 6.f;
+inline int amv_key(int ix, int iz) { return (ix + 512) * 1024 + (iz + 512); }
+inline int amv_ix(int k) { return k / 1024 - 512; }
+inline int amv_iz(int k) { return k % 1024 - 512; }
+
+void amv_bfs(int from) {  // distances and parents over the known walkable cells
+  for (auto& [k, c] : amv.cells) {
+    c.dist = -1;
+    c.parent = -1;
+  }
+  auto it = amv.cells.find(from);
+  if (it == amv.cells.end()) {
+    return;
+  }
+  std::deque<int> q{from};
+  it->second.dist = 0;
+  while (!q.empty()) {
+    const int k = q.front();
+    q.pop_front();
+    const AmvCell& c = amv.cells[k];
+    static const int d[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+    for (const auto& o : d) {
+      const int nk = amv_key(amv_ix(k) + o[0], amv_iz(k) + o[1]);
+      auto n = amv.cells.find(nk);
+      if (n == amv.cells.end() || n->second.code < 0 || n->second.dist >= 0) {
+        continue;
+      }
+      if (o[0] != 0 && o[1] != 0) {  // no corner cutting
+        auto a = amv.cells.find(amv_key(amv_ix(k) + o[0], amv_iz(k)));
+        auto b = amv.cells.find(amv_key(amv_ix(k), amv_iz(k) + o[1]));
+        if (a == amv.cells.end() || a->second.code < 0 || b == amv.cells.end() || b->second.code < 0) {
+          continue;
+        }
+      }
+      n->second.dist = c.dist + 1;
+      n->second.parent = k;
+      q.push_back(nk);
+    }
+  }
+}
+
+// returns true when the walker owns the input this frame
+bool amv_step(unsigned frame, SwvAutoInput& in) {
+  void* c = reinterpret_cast<void*>(static_cast<intptr_t>(MrsGetUnit(0x1014)));
+  if (gGnkSequenceId != amvs.seq) {
+    amvs = AmvSession{};
+    amvs.seq = gGnkSequenceId;
+  }
+  if (c == nullptr) {
+    return false;
+  }
+  const int state = rd<int32_t>(c, 0x500);
+  if (amvs.pendingPlace >= 0 && state != 0x11 && state != 0xF) {  // the event of the place started
+    amvs.tried[amvs.pendingArea].push_back(amvs.pendingPlace);
+    amvs.pendingPlace = -1;
+  }
+  // The area map ("NEW YORK": AmvWorld at conductor +0x94; +0xA0 state 4 = open, +0xAC flag 6 = input on, +0xA4
+  // cursor 0..4, +0xB4 mask of the areas offered; cursor k stands for area kWorldArea[k]): Up / Down to an area
+  // that has not been walked yet, A.
+  if (void* world = rd<void*>(c, 0x94); world != nullptr && rd<int32_t>(c, 0x468) == 6) {
+    static const int kWorldArea[5] = {2, 1, 4, 0, 3};
+    if (rd<int32_t>(world, 0xA0) != 4 || !(rd<int32_t>(world, 0xAC) & 0x40)) {
+      amvs.worldFrames = 0;
+      return true;
+    }
+    const int cur = rd<int32_t>(world, 0xA4), mask = rd<int32_t>(world, 0xB4);
+    auto visited = [](int a) {
+      for (int v : amvs.areas) {
+        if (v == a) return true;
+      }
+      return false;
+    };
+    int want = -1;
+    for (int k = 0; k < 5 && want < 0; ++k) {
+      if ((mask & (1 << kWorldArea[k])) && !visited(kWorldArea[k])) {
+        want = k;
+      }
+    }
+    if (want < 0) {  // every area walked: start over (events can be repeated; each costs clock time)
+      std::fprintf(stderr, "[auto] f%u amv: all areas walked, starting over\n", frame);
+      amvs.areas.clear();
+      amvs.tried.clear();
+      return true;
+    }
+    if (++amvs.worldFrames % 20 == 10) {
+      g.pulse = 0;
+      g.cooldown = 0;
+      if (cur == want) {
+        std::fprintf(stderr, "[auto] f%u amv: area map: choosing area %d (cursor %d, mask %x)\n", frame, kWorldArea[want], cur, mask);
+        press(kA, 4, 10);
+      } else {
+        press(kDown, 4, 10);
+      }
+    }
+    return true;
+  }
+  amvs.worldFrames = 0;
+  if (state != 0x11 || !AmvConductor_IsControllable(c)) {
+    amv.aWait = 0;
+    return false;
+  }
+  void* map = rd<void*>(c, 0x98);
+  void* host = reinterpret_cast<void*>(static_cast<intptr_t>(AmvConductor_GetHostPuppet(c)));
+  if (map == nullptr || host == nullptr) {
+    return false;
+  }
+  const float px = rd<float>(host, 0xE0), py = rd<float>(host, 0xE4), pz = rd<float>(host, 0xE8);
+  const int area = rd<int32_t>(map, 0x1B4);
+  if (map != amv.map || area != amv.area) {  // a new map: scan again
+    amv = AmvWalk{};
+    amv.map = map;
+    amv.area = area;
+    amv.ox = px;
+    amv.oz = pz;
+    amv.cells[amv_key(0, 0)] = AmvCell{0, py, -1, -1};
+    amv.scanQueue.push_back(amv_key(0, 0));
+    std::fprintf(stderr, "[auto] f%u amv: free movement in area %d at %.0f,%.0f,%.0f, scanning\n", frame, area, px, py, pz);
+  }
+  ++amv.frames;
+  // flood-fill scan, a slice per frame
+  for (int n = 0; n < 1500 && !amv.scanQueue.empty(); ++n) {
+    const int k = amv.scanQueue.front();
+    amv.scanQueue.pop_front();
+    const float y = amv.cells[k].y;
+    static const int d[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    for (const auto& o : d) {
+      const int ix = amv_ix(k) + o[0], iz = amv_iz(k) + o[1];
+      if (ix < -500 || ix > 500 || iz < -500 || iz > 500) {
+        continue;
+      }
+      const int nk = amv_key(ix, iz);
+      if (amv.cells.count(nk)) {
+        continue;
+      }
+      float pos[4] = {amv.ox + ix * kAmvStep, y, amv.oz + iz * kAmvStep, 1.f};
+      const int code = AmvMap_GetCollisionNo(map, pos);
+      amv.cells[nk] = AmvCell{code, code < 0 ? y : pos[1], -1, -1};
+      if (code >= 0 && amv.cells.size() < 60000) {
+        amv.scanQueue.push_back(nk);
+      }
+    }
+  }
+  if (!amv.scanQueue.empty()) {
+    return true;  // stand still while scanning
+  }
+  if (!amv.scanned) {
+    amv.scanned = true;
+    amvs.areas.push_back(area);
+    std::unordered_map<int, int> count;
+    int walk = 0;
+    for (const auto& [k, cell] : amv.cells) {
+      if (cell.code >= 0) {
+        ++walk;
+        ++count[cell.code];
+      }
+    }
+    std::fprintf(stderr, "[auto] f%u amv: area %d: %d walkable cells; floor codes:", frame, area, walk);
+    for (const auto& [code, n] : count) {
+      std::fprintf(stderr, " %d(x%d%s)", code, n, code >= 1000 && AmvConductor_TestPlaceFlag(c, code / 10) ? "" : code ? ",off" : "");
+    }
+    std::fprintf(stderr, "\n");
+  }
+  const int here = amv_key(static_cast<int>(std::lround((px - amv.ox) / kAmvStep)), static_cast<int>(std::lround((pz - amv.oz) / kAmvStep)));
+  const int code = rd<int32_t>(c, 0x514);
+  const int place = code / 10;
+  if (amv.frames % 300 == 0) {
+    void* ctron = reinterpret_cast<void*>(static_cast<intptr_t>(MrsGetUnit(0x1013)));
+    std::fprintf(stderr, "[auto] f%u amv: area %d pos %.0f,%.0f,%.0f place code %d target %d path %zu time %d\n", frame, area, px, py, pz,
+                 code, amv.target, amv.path.size(), ctron ? AmvCTron_GetTime(ctron) : -1);
+  }
+  std::vector<int>& tried = amvs.tried[area];
+  auto was_tried = [&tried](int pl) {
+    for (int t : tried) {
+      if (t == pl) return true;
+    }
+    return false;
+  };
+  // places: x01..x49 and x51..x89 have events; x90.. open the area map; x50 are passages; x00 is plain ground
+  auto is_exit = [](int pl) { return pl % 100 == 50 || pl % 100 >= 90; };
+  // standing in the place walked to (or in any untried event place): A
+  if (place != 0 && place % 100 != 0 && !was_tried(place) && (place == amv.target || !is_exit(place))) {
+    if (amv.aWait == 0) {
+      std::fprintf(stderr, "[auto] f%u amv: at place %d (code %d): A\n", frame, place, code);
+    }
+    if (++amv.aWait > 240) {  // nothing happens here
+      tried.push_back(place);
+      amv.aWait = 0;
+      amv.target = -1;
+      amvs.pendingPlace = -1;
+    } else if (amv.aWait % 30 == 5) {
+      g.pulse = 0;
+      g.cooldown = 0;
+      press(kA, 4, 10);
+      if (!is_exit(place)) {
+        amvs.pendingPlace = place;
+        amvs.pendingArea = area;
+      }
+    }
+    amv.path.clear();
+    return true;
+  }
+  amv.aWait = 0;
+  // choose a target and a path
+  if (amv.path.empty() || ++amv.pathAge > 240) {
+    amv.pathAge = 0;
+    amv.path.clear();
+    amv_bfs(here);
+    int best = -1, bestDist = 1 << 30, bestPlace = -1;
+    for (int pass = 0; pass < 2 && best < 0; ++pass) {  // pass 0: event places; pass 1: exits
+      for (const auto& [k, cell] : amv.cells) {
+        const int pl = cell.code / 10;
+        if (cell.code < 10 || cell.dist < 0 || pl % 100 == 0 || was_tried(pl) || !AmvConductor_TestPlaceFlag(c, pl)) {
+          continue;
+        }
+        if (is_exit(pl) != (pass == 1)) {
+          continue;
+        }
+        // a cell well inside the place (all eight neighbours belong to it): the host's exact position decides
+        // the place, and an edge cell's centre can be reached without standing in it
+        int inside = 0;
+        for (int ox = -1; ox <= 1; ++ox) {
+          for (int oz = -1; oz <= 1; ++oz) {
+            const auto n = amv.cells.find(amv_key(amv_ix(k) + ox, amv_iz(k) + oz));
+            inside += n != amv.cells.end() && n->second.code / 10 == pl;
+          }
+        }
+        const int d = cell.dist + (9 - inside) * 6;
+        if (d < bestDist) {
+          bestDist = d;
+          best = k;
+          bestPlace = pl;
+        }
+      }
+    }
+    if (best >= 0) {
+      if (bestPlace != amv.target) {
+        std::fprintf(stderr, "[auto] f%u amv: walking to place %d (%d cells away)\n", frame, bestPlace, bestDist);
+        // SWV_AUTO_AMV_SHOTS=N[:EVERY]: screenshots of the next N frames of each walk (animation checks)
+        static const char* e = std::getenv("SWV_AUTO_AMV_SHOTS");
+        if (e != nullptr) {
+          const char* c2 = std::strchr(e, ':');
+          swv_dev_shot_burst(static_cast<unsigned>(std::atoi(e)), c2 ? static_cast<unsigned>(std::atoi(c2 + 1)) : 2);
+        }
+      }
+      amv.target = bestPlace;
+      for (int k = best; k >= 0 && k != here; k = amv.cells[k].parent) {
+        amv.path.push_back(k);
+      }
+      // path is target -> host; keep it that way and walk from the back
+    } else {
+      if (amv.target != -2) {
+        std::fprintf(stderr, "[auto] f%u amv: no untried place reachable: wandering\n", frame);
+      }
+      amv.target = -2;
+    }
+  }
+  float dx = 0.f, dz = 0.f;
+  if (!amv.path.empty()) {
+    // drop the waypoints already reached, aim a few cells ahead
+    while (!amv.path.empty()) {
+      const int k = amv.path.back();
+      const float wx = amv.ox + amv_ix(k) * kAmvStep, wz = amv.oz + amv_iz(k) * kAmvStep;
+      if (std::fabs(wx - px) + std::fabs(wz - pz) < kAmvStep * 1.2f) {
+        amv.path.pop_back();
+      } else {
+        break;
+      }
+    }
+    if (!amv.path.empty()) {
+      const int k = amv.path[amv.path.size() >= 3 ? amv.path.size() - 3 : 0];
+      dx = amv.ox + amv_ix(k) * kAmvStep - px;
+      dz = amv.oz + amv_iz(k) * kAmvStep - pz;
+    }
+  } else if (amv.target == -2) {
+    if (amv.wander == 0) {
+      amv.wander = 180;
+      const float a = static_cast<float>(std::rand() % 628) / 100.f;
+      amv.wanderX = std::cos(a);
+      amv.wanderZ = std::sin(a);
+    }
+    --amv.wander;
+    dx = amv.wanderX;
+    dz = amv.wanderZ;
+  }
+  const float len = std::sqrt(dx * dx + dz * dz);
+  if (len <= 0.01f && amv.target >= 0 && ++amv.still > 300) {  // at the end of the path and not in the place
+    std::fprintf(stderr, "[auto] f%u amv: place %d is not where its cells are (at %.0f,%.0f, code %d): giving it up\n", frame,
+                 amv.target, px, pz, code);
+    tried.push_back(amv.target);
+    amv.target = -1;
+    amv.still = 0;
+  }
+  if (len > 0.01f) {
+    float right[4] = {1, 0, 0, 0}, fwd[4] = {0, 0, 1, 0};
+    AmvPuppet_GetCameraDir(host, right, fwd);
+    dx /= len;
+    dz /= len;
+    in.stick = 1;
+    in.sx = amv.sign * (dx * right[0] + dz * right[2]);
+    in.sy = amv.sign * (dx * fwd[0] + dz * fwd[2]);
+    // stuck (another puppet, a corner the grid misses): new path, and after a while give the target up
+    const float moved = std::fabs(px - amv.lastX) + std::fabs(pz - amv.lastZ);
+    if (moved < 0.02f) {
+      if (++amv.still % 90 == 0) {
+        amv.path.clear();
+        amv.wander = 0;
+        if (amv.still >= 360 && amv.target >= 0) {
+          std::fprintf(stderr, "[auto] f%u amv: cannot reach place %d from %.0f,%.0f: giving it up\n", frame, amv.target, px, pz);
+          tried.push_back(amv.target);
+          amv.target = -1;
+          amv.still = 0;
+        }
+      }
+      if (amv.still % 90 >= 60) {  // sidestep
+        const float t = in.sx;
+        in.sx = -in.sy;
+        in.sy = t;
+      }
+    } else {
+      amv.still = 0;
+    }
+  }
+  amv.lastX = px;
+  amv.lastZ = pz;
+  return true;
+}
+
+// ---- the intermission menu between two parts of an episode (game sequence 100, SysEyecatch: Save / Condition /
+// Friendship / Option / Go to Title / Resume). SysEyecatch: +0x10 vtable, +0x34 state (pointer to member: the
+// function is its third word, +0x3C), +0x4C sub-state, +0x68 cursor 0..5. The object is found by its vtable in
+// the game's heaps (MEM1 / MEM2 at their Wii addresses; a deleted task's vtable is reset by its destructor).
+// Up / Down to "Resume" (5), A.
+void* find_eyecatch() {
+  static void* cached = nullptr;
+  auto ok = [](void* p) { return rd<void*>(p, 0x10) == static_cast<void*>(SysEyecatch_vtbl); };
+  if (cached != nullptr && ok(cached)) {
+    return cached;
+  }
+  cached = nullptr;
+  static const struct { uintptr_t base, size; } kHeaps[2] = {{0x80000000u, 0x01800000u}, {0x90000000u, 0x04000000u}};
+  for (const auto& h : kHeaps) {
+    for (uintptr_t a = h.base; a + 0x70 < h.base + h.size; a += 4) {
+      if (*reinterpret_cast<void**>(a + 0x10) == static_cast<void*>(SysEyecatch_vtbl)) {
+        cached = reinterpret_cast<void*>(a);
+        return cached;
+      }
+    }
+  }
+  return nullptr;
+}
+bool eyecatch_step(unsigned frame) {
+  static unsigned next = 0;
+  if (frame < next) {
+    return true;
+  }
+  next = frame + 30;
+  void* e = find_eyecatch();
+  if (e == nullptr) {
+    return true;
+  }
+  // Its message window (SysCaution at +0x78; +0x3C state function, +0x4C sub-state 6 = waiting for a choice,
+  // +0x68 the item list: +0x1C cursor, +0x34 count) asks "Play data has not yet been saved. Continue with the
+  // game anyway?" after Resume, cursor on No: Up to the first item (Yes), A.
+  if (void* cau = rd<void*>(e, 0x78); cau != nullptr && rd<void*>(cau, 0x3C) == reinterpret_cast<void*>(&SysCaution_StateCmdPrint) &&
+                                      rd<int32_t>(cau, 0x4C) == 6 && rd<void*>(cau, 0x68) != nullptr) {
+    const void* list = rd<void*>(cau, 0x68);
+    g.pulse = 0;
+    g.cooldown = 0;
+    if (rd<int32_t>(list, 0x1C) > 0) {
+      press(kUp, 4, 10);
+    } else {
+      std::fprintf(stderr, "[auto] f%u intermission menu: confirming (item 0 of %d)\n", frame, rd<int32_t>(list, 0x34));
+      press(kA, 4, 10);
+      next = frame + 90;
+    }
+    return true;
+  }
+  if (rd<void*>(e, 0x3C) != reinterpret_cast<void*>(&SysEyecatch_State2) || rd<int32_t>(e, 0x4C) != 0) {
+    return true;  // loading, or in one of the sub-screens
+  }
+  const int cur = rd<int32_t>(e, 0x68);
+  g.pulse = 0;
+  g.cooldown = 0;
+  if (cur == 5) {
+    std::fprintf(stderr, "[auto] f%u intermission menu: Resume\n", frame);
+    press(kA, 4, 10);
+    next = frame + 120;
+  } else {
+    press(cur == 0 ? kUp : kDown, 4, 10);
+  }
+  return true;
+}
+
 SwvAutoInput step(unsigned frame) {
   SwvAutoInput in{0, 0, 0.f, 0.f};
   if (g.cooldown) {
     --g.cooldown;
   }
   const int seq = gGnkSequenceId;
-  Unit units[64];
-  const int n = (seq >= 2000 && seq < 3000) ? read_units(units, 64) : 0;
+  static Unit units[256];
+  const int n = (seq >= 2000 && seq < 3000) ? read_units(units, 256) : 0;
 
   // camera calibration from the game's own stick -> world mapping of the previous frame
   // SlgPadSys_CalcStick re-derives the world direction from the camera only when the stick starts, stops or turns
@@ -194,7 +643,7 @@ SwvAutoInput step(unsigned frame) {
     std::memset(g.dead, 0, sizeof g.dead);
   }
   for (int i = 0; i < n; ++i) {
-    if (units[i].state == ST_DESTROY && units[i].index >= 0 && units[i].index < 64) {
+    if (units[i].state == ST_DESTROY && units[i].index >= 0 && units[i].index < 256) {
       g.dead[units[i].index] = units[i].p;
       g.deadChara[units[i].index] = units[i].chara;
     }
@@ -272,7 +721,9 @@ SwvAutoInput step(unsigned frame) {
     g.lastActive = -1;
     g.turnUnit = -1;  // a new turn starts with a clean slate
     g.giveUp = false;
-    if (seq >= 1000 && !(frame >= g_quietFrom && frame < g_quietTo)) {  // in a game sequence (not the title/menus, which --input drives)
+    if (seq == 100 && !(frame >= g_quietFrom && frame < g_quietTo)) {
+      eyecatch_step(frame);
+    } else if (seq >= 1000 && !(frame >= g_quietFrom && frame < g_quietTo)) {  // in a game sequence (not the title/menus, which --input drives)
       // A timed LIPS choice is up (the LIPS unit 0x1002 is busy): let it run out instead of confirming the first
       // option. Episode 2's first one, confirmed, starts the interactive Cameratron tutorial, which wants
       // specific stick / zoom / shot inputs. After 3000 frames A is pressed anyway (an untimed choice).
@@ -286,18 +737,60 @@ SwvAutoInput step(unsigned frame) {
       const void* cam = seq < 2000 ? reinterpret_cast<const void*>(static_cast<intptr_t>(MrsGetUnit(0x1009))) : nullptr;
       const bool camBusy = cam != nullptr && (rd<uint32_t>(cam, 4) & 0x80000000u) != 0;
       g.camFrames = camBusy ? g.camFrames + 1 : 0;
-      if (camBusy && !mesBusyAdv) {
-        const unsigned step = (g.camFrames / 60) % 8, t = g.camFrames % 60;
-        static const unsigned kBtn[8] = {0, 0, kUp, kDown, kMinus, kPlus, kZ, kA};
-        if (step < 2 && t < 30) {
-          in.stick = 1;
-          in.sx = step == 0 ? 1.f : 0.f;
-          in.sy = step == 0 ? 0.f : 1.f;
-        } else if (step >= 2 && t == 0) {
+      // AdvCamera (decomp text_801D0128.cpp): +0x04 flags (0x8000 viewfinder open, 0x400 input off, and what the
+      // current step refuses: 0x10 stick, 0x40 zoom, 0x80 focus, 0x20 shot; a refused input ends the step with
+      // "that's a different button"), +0x94/+0x98/+0x9C position (x, y, zoom), +0xB4 focus ring (0 = sharp).
+      // Do what is allowed, in the order stick -> zoom -> focus -> shot: bring the view to SWV_AUTO_CAM=X,Y,Z
+      // (default 0,0: the middle of the scene), make it sharp with + / -, then Z.
+      const uint32_t cf = cam ? rd<uint32_t>(cam, 4) : 0;
+      const bool camOpen = camBusy && (cf & 0x8000) != 0 && (cf & 0x400) == 0;
+      if (seq < 2000 && !mesBusyAdv && !lipsBusy && amv_step(frame, in)) {
+        // the free-movement walker has the input
+      } else if (camOpen && !mesBusyAdv) {
+        static float tx = 0.f, ty = 0.f, tz = 1e9f;
+        static bool init = false;
+        if (!init) {
+          init = true;
+          if (const char* e = std::getenv("SWV_AUTO_CAM")) {
+            std::sscanf(e, "%f,%f,%f", &tx, &ty, &tz);
+          }
+        }
+        const float px = rd<float>(cam, 0x94), py = rd<float>(cam, 0x98), pz = rd<float>(cam, 0x9C), rot = rd<float>(cam, 0xB4);
+        if (g.camFrames % 60 == 0) {
+          std::fprintf(stderr, "[auto] f%u cam flags %08x pos %.0f,%.0f,%.0f focus %.3f\n", frame, cf, px, py, pz, rot);
+        }
+        const bool stickOk = !(cf & 0x10), zoomOk = !(cf & 0x40), focusOk = !(cf & 0x80), shotOk = !(cf & 0x20);
+        const float dx = tx - px, dy = ty - py;
+        const bool there = std::fabs(dx) < 12.f && std::fabs(dy) < 12.f;
+        // no zoom target: sweep the whole range once (out, then in; 4 units a frame over -400..400), which passes
+        // any "zoom until ..." check on the way
+        static unsigned zoomRun = 0;
+        const bool zoomed = tz > 1e8f ? zoomRun >= 480 : std::fabs(tz - pz) < 6.f;
+        if (cf & 0x40) {
+          zoomRun = 0;  // a step without zoom: the next zoom step sweeps again
+        }
+        unsigned hold = 0;
+        if (stickOk && !there) {
+          in.stick = 1;  // stick right moves the view right (x decreases), stick up raises y
+          in.sx = std::fabs(dx) < 12.f ? 0.f : (dx > 0 ? -1.f : 1.f);
+          in.sy = std::fabs(dy) < 12.f ? 0.f : (dy > 0 ? 1.f : -1.f);
+        } else if (zoomOk && !zoomed) {
+          // Up zooms in (z rises), Down out
+          hold = tz > 1e8f ? (zoomRun < 240 ? kDown : kUp) : (tz > pz ? kUp : kDown);
+          ++zoomRun;
+        } else if (focusOk && std::fabs(rot) > 0.2f) {  // sharp is |ring| < 0.4, one frame of + / - turns it 0.06
+          hold = rot < 0 ? kPlus : kMinus;  // + turns the ring up, - down
+        } else if (shotOk && g.camFrames % 90 == 45) {
           g.pulse = 0;
           g.cooldown = 0;
-          press(kBtn[step], 6, 20);
+          press(kZ, 6, 30);
+          if (const char* e = std::getenv("SWV_AUTO_CAM_DUMP")) {  // GX dump + dump_NNNNN.png of the next N frames
+            swv_gfx_dump_request(static_cast<unsigned>(std::atoi(e)));
+          }
         }
+        in.buttons |= hold;
+      } else if (camBusy && !mesBusyAdv) {
+        // the viewfinder is closed or locked (opening, a shot being developed): nothing to press
       } else if (!lipsBusy || g.lipsFrames > 3000) {
         press(kA, 4, 40);
       }
@@ -315,7 +808,7 @@ SwvAutoInput step(unsigned frame) {
     float best = 1e30f;
     for (int i = 0; i < n; ++i) {
       const Unit& u = units[i];
-      if (u.chara < 100 || u.state == ST_DESTROY || (u.index >= 0 && u.index < 64 && g.dead[u.index] == u.p && g.deadChara[u.index] == u.chara)) {
+      if (u.chara < 100 || u.state == ST_DESTROY || (u.index >= 0 && u.index < 256 && g.dead[u.index] == u.p && g.deadChara[u.index] == u.chara)) {
         continue;
       }
       const float dx = u.x - me->x, dz = u.z - me->z, d = dx * dx + dz * dz;

@@ -1104,3 +1104,112 @@ Nothing changed in either tree. Run dir `<scratchpad>/runs_radio` (own weston di
   take pc from the stop reply (`40:`) and lr with `p43`; a breakpoint hit costs ~0.25 s, so trace narrow sets
   (`dscripts/gdbd.py`, command `trace FILE NCOPYDISP LIST SKIP`; the message window is drawn at the very end of a
   frame, after the 3D pass).
+
+## Session 8 — ep2 (episode 2 bring-up: Cameratron, free-movement map, sanitizer pass)
+
+Run dir: `<scratchpad>/runs_ep2` (own headless weston displays, `run.sh` / `grun.sh` / `mont.sh`). Nothing
+committed. Decomp `main.dol` SHA-1 unchanged (`bcac2ab2…`).
+
+### How far episode 2 gets (autoplay, `--sequence 1020` from New Game)
+`--autostart 600 --autobattle --god --attack 10 --sequence 1020` (run r20, 420k frames, one process): Cameratron
+tutorial and first photo → ADV scenes → rooftop-garden map → Harlem map → jazz bar photo → area map → Midtown →
+`TimeUp` module → night scenes → intermission menu (f99156) → Resume → part 2 (1021, second free movement) →
+intermission (f138543) → part 3 (1022) → intermission (f174978) → part 4 (1023: daytime "Back Alley" map,
+evidence photos) → intermission (f232641) → part 5 (1024: the trial, the anime cutscene, the launch movie), where
+the run's frame limit ended it inside the launch movie. A scout started at 1024 went on to the intermission
+after that movie (f195765) and stopped there (it ran the build without the "continue without saving" answer).
+No hang, crash or softlock in the story parts. Not reached in one piece: the battle and 1025.
+
+**Open: battle 2002 does not start** (`--sequence 2002`, started directly, as 2001 is). The map and units load
+(unit slots up to 77), the gauge comes up, the log ends with `[SLG][Think] Start thundercloud.` and all units
+stay in STAY for 45k frames (the screen shows the player's STAR standing, no HUD; A does nothing). The first
+turn is the map gimmick's (`SlgThinkThundercloud`, text_8013A974.cpp). Established with gdb: the think object is
+created (`fn_801C6F0C` → `SlgThinkManager_AddThink` → `fn_801C7EB0(ctl, 8)`), but
+`SlgThinkThundercloud_Phase2` is never entered, so neither is `SlgUnit_CreateAbkFromDesc(…, 0x2968)` /
+`SlgUnit_IsAbkFinished`. Next step: the state of that unit's `SlgThinkCtrl_Phase2Pre` (text_801C61A4.cpp, `f48`
+5..7: the manager's 0x10000000 flag, `fn_801C128C(unit)`), and whether the direct start skips a set-up the
+story does (`gSlgFlag->f240/f244` select the cloud's phase). Not known whether it also stalls when reached
+through 1024.
+
+### Fixed: Cameratron tutorial "sat" — it was the autoplay, plus the `inp` pad fix
+The tutorial runs four `AdvCamera` "exec" steps, each with a check script (`CameraTutorialCheck_N`) and a mask of
+controls that end the step with "that's a different button" (`AdvCamera +4`: 0x10 stick, 0x40 zoom, 0x80 focus,
+0x20 shot). Step 1 wants a face in the viewfinder: `AdvCameraCollision_GetRate(20 | 19, rect 1)`; the view
+starts at (-1000, 2000, zoom 360), Ratchet's face is at about (-900, 500). The old autoplay cycled all controls,
+so every step failed on the first refused one. New autoplay (dev_autobattle.cpp): does only what the step
+allows, in the order stick (to `SWV_AUTO_CAM=X,Y[,Z]`, default 0,0) → zoom (target or a full sweep) → focus
+ring to 0 with + / − → Z. With it the tutorial passes at once on the current tree (frames: "Oh! Now I can see
+you!" … "Now just snap the picture").
+
+### Fixed: crash on the first photo — HTSF header written with reversed magics (decomp)
+`IzHtsf_Build` (text_8039FE3C.c) builds the little-endian "HTSF"/"PVRT" chunk of a captured texture with
+`a = SWV_FOURCC(...); out[0] = __lwbrx(&a, 0)`. `__lwbrx` is a plain load on the PC, so `SWV_FOURCC` reversed the
+bytes a second time ("FSTH"). `HyTexUnit_ctor2` rejected the chunk (`HyError(3, 0x1D)`), `HyTexSurface_ctor`
+failed, `HyTexture_ctor2` left a NULL unit and `HyTexture_IsReady` dereferenced it (SIGSEGV in
+`AdvCameraPicture_CmdCapture`; on the Wii address 0xE4 is readable). Fix: the unreversed constants under
+`TARGET_PC`.
+
+### Fixed: photos were garbage / black — EFB copy readback + loader race (platform/gfx + decomp)
+- The photo is the ADV render target copied to the CPU (`HyTexCapture` → `IzHtsf_Build` memcpy of the
+  `GXCopyTex` destination), composed once more with zoom/blur and captured again. aurora keeps copies on the
+  GPU, so the buffer held stale heap bytes. New `swv_gfx_copy_readback(dest)` (gx_texobj.cpp, swv/gfx.h) uses
+  aurora's own asynchronous readback (`AuroraReadbackCaptureCopies` / `AuroraReadbackGet`, result in the Wii's
+  tiled RGBA8 layout); `HyTexCapture_Update` (text_8037059C.cpp, `TARGET_PC`) stays queued until it returns
+  non-zero (1-2 frames). No aurora patch needed.
+- `AdvCameraPicture_CmdCapture` case 4 draws the first snapshot one frame after queuing its texture for the
+  loader thread (10 ms poll). At 60 Hz the loader gets its turn in the retrace wait; with the limiter off or F7
+  fast-forward it has not run, and the composed photo is black. PC: wait for the unit's ready flag (+0xE4).
+- Verified by frames: the shot of Ratchet's face shows in the viewfinder and in the photo frame afterwards
+  (run c7, 300 Hz). The green flash at the shutter is the game's (`AdvCameraIf_DrawOverlay` tint 0x208020).
+  Not checked: photos after save/load (`AdvCameraPicture_SaveFilm`), the album screen.
+
+### Sanitizer pass: ASan works; three findings (class: *locals assumed adjacent on the stack*)
+`runs_ep2/sanbuild.py OUT FLAGS -- LINKFLAGS` recompiles only the 635 game TUs + `src/main` with extra flags and
+links them against build-g's existing platform / aurora / Dawn archives (no second Dawn build; 2 min, 250 MB).
+ASan on i386 does not collide with MEM1/MEM2 at 0x80000000 / 0x90000000 (shadow is 0x20000000-0x3FFFFFFF).
+Flags used: `-fsanitize=address -fsanitize-recover=address -fno-omit-frame-pointer -mllvm -asan-globals=0`
+(globals off: the split decomp data would drown the output), `ASAN_OPTIONS=halt_on_error=0:detect_leaks=0:
+detect_stack_use_after_return=0`. The game's own heaps are invisible to it; it covers stack and libc heap.
+build-g already has a stack protector (distribution clang default).
+Battle 2001 (ground + aerial phase, 260k frames):
+1. `IzVif_ConvertChain` (text_803AA360.c): `u8 buffer[0x4000]; state;` are two locals, but
+   `IzVif_ExecuteConvert` unpacks to `state + 0x70` (the original is one object). clang -O2 happened to put them
+   in that order (state at esp+0x14, buffer at +0x84); any other layout writes 16 KB over the frame (ASan
+   build: crash at the first model). PC: one struct.
+2. `fn_801B8264` (text_801B7410.c, SLG unit ground query): `HyColl_QuerySegment(&p0)` reads the segment
+   `{p0, p1}`; `p1` was a separate local. PC: `seg_pc[2]`. In build-g the second point was whatever followed
+   `p0`.
+3. `MrsScrCmd_SetPlanePalette` (text_800850CC.c): `MrsPalette_Setup` copies 0x20 bytes of a 0x1C-byte record
+   (also on the Wii). PC: padded.
+After the fixes the same route reports nothing else, and episode 2 parts 1-2 (`--sequence 1020`, 150k frames:
+tutorial, photo, three maps, two intermissions) report nothing. The episode 1 ADV route was not run under ASan. Not statically scannable (the pointer reaches the reader
+through integer casts and struct fields); run the ASan build over new routes.
+
+### Autoplay additions (dev, input only; src/main)
+- `--autostart [HZ]`: New Game without frame-scheduled input (sets the "logos seen" flag `lbl_8056FEE8`, A every
+  90 frames until a game sequence runs; then HZ). Game sequence at frame ~2000 instead of 12000.
+- Free-movement map walker (`amv_step`): floor attributes via `AmvMap_GetCollisionNo` on a 6-unit grid,
+  flood fill, BFS path to the nearest untried place (code / 10; x01..x89 events, x90.. area map, x50 passages),
+  A there; event puppets (code 9000+); area map (`AmvWorld`: cursor +0xA4, mask +0xB4) to the next unwalked
+  area; all walked → start over, until the clock's `TimeUp` module runs. `SWV_AUTO_AMV_SHOTS=N[:EVERY]` saves
+  `burst_NNNNNN.png` for the first N frames of each walk.
+- Intermission menu (sequence 100): finds `SysEyecatch` by its vtable, moves to Resume, answers the "not yet
+  saved, continue anyway?" window with Yes.
+- Unit limit 64 → 256 (battle 2002 uses slots up to 77; the autoplay saw no units).
+
+### Animation regression check (HyMotionData_Load channel mask)
+`SWV_AUTO_AMV_SHOTS=150:3` bursts (run w1): the host running on the rooftop-garden map (24 consecutive samples,
+enlarged) and on the Harlem street (24 samples): upright, a run cycle with alternating legs and arms, moving
+along the path. 400/600-frame stills of Harlem with Ratchet as companion and of the daytime Back Alley map: both
+models upright, poses differ between stills (no burst of the companion walking was looked at). The ADV scenes of
+episode 2 use 2D busts; battle 2002's STAR stands upright in its idle pose (the battle does not start, above).
+
+### Known, not fixed (episode 2)
+- Battle 2002 stalls at its first turn (above).
+- Photos: after save/load and the album screen are unchecked; the readback needs aurora's readback support on the
+  GPU in use (`swv_gfx_copy_readback` returns -1 otherwise and the photo is the stale buffer, as before).
+- Movies cannot be skipped by the autoplay (A); at 600 Hz the cutscene + launch movie cost ~100k frames.
+- The autoplay lets timed LIPS run out and presses A on the rest; stick / click-count LIPS did not block the
+  route taken, but were not exercised on purpose.
+- `/tmp` quota: dense screenshots of several parallel runs hit EDQUOT once (some PNGs of that minute are
+  truncated).

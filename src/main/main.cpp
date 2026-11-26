@@ -42,6 +42,9 @@
 //   --fast-from F[:HZ]    DEV: from frame F on, run at HZ frames per second (default 0 = no limiter): a
 //                         frame-scheduled --input start, then a faster state-driven --autobattle run. Movies and
 //                         voices still take real time, so unlimited mostly spins; 300 works well.
+//   --autostart [HZ]      DEV: New Game without frame-scheduled input: the logos/attract pass count as seen
+//                         (lbl_8056FEE8), A every 90 frames until a game sequence (>= 1000) runs and --sequence
+//                         has switched; from then on HZ frames per second (omitted: unchanged)
 // Environment: SWV_DATA (data root), SWV_TRACE (comma list of trace channels, see swv_trace.h).
 // DEV (not Windows): SIGUSR1 dumps the GX state of the next two presented frames (as SWV_DUMP_PRIMS does).
 #include <aurora/aurora.h>
@@ -307,6 +310,16 @@ double g_fastHz = 0.0;
 volatile std::sig_atomic_t g_dumpSignal = 0;
 void on_dump_signal(int) { g_dumpSignal = 1; }
 #endif
+// DEV: a burst of screenshots (DIR/burst_NNNNNN.png, every EVERY-th frame for N frames), requested by the autoplay
+// at moments whose frame numbers are not known in advance (SWV_AUTO_AMV_SHOTS: the walks on the free-movement map)
+unsigned g_burstLeft = 0, g_burstEvery = 1;
+extern "C" void swv_dev_shot_burst(unsigned n, unsigned every) {
+  g_burstLeft = n;
+  g_burstEvery = every ? every : 1;
+}
+bool g_autostart = false;      // DEV --autostart [HZ]
+double g_autostartHz = -1.0;
+extern "C" int lbl_8056FEE8;   // decomp text_800DCA10.cpp: the logos have been shown once (A / + may skip)
 void on_present(unsigned frame) {
 #ifndef _WIN32
   if (g_dumpSignal) {
@@ -337,6 +350,13 @@ void on_present(unsigned frame) {
     std::snprintf(p, sizeof p, "/dump_%05u.png", frame);
     screenshot(frame, g_shotDir + p);
   }
+  if (g_burstLeft && !g_shotDir.empty()) {
+    if (--g_burstLeft % g_burstEvery == 0) {
+      char p[64];
+      std::snprintf(p, sizeof p, "/burst_%06u.png", frame);
+      screenshot(frame, g_shotDir + p);
+    }
+  }
   if (g_shotEvery && frame >= abs_frame(g_shotFrom) && frame % g_shotEvery == 0) {
     char p[64];
     std::snprintf(p, sizeof p, "/frame_%05u.png", frame);
@@ -361,6 +381,20 @@ void on_present(unsigned frame) {
     swv_autobattle_step(frame, &b, &st, &sx, &sy);
     hold |= b;
     swv_input_inject_stick(st, sx, sy);
+  }
+  if (g_autostart) {
+    lbl_8056FEE8 = 1;
+    if (gGnkSequenceId < 1000) {
+      if (frame > 300 && frame % 90 < 6) {
+        hold |= 0x0800;  // A
+      }
+    } else if (!g_devSequence) {
+      g_autostart = false;
+      std::fprintf(stderr, "[boot] dev --autostart: game sequence %d reached at frame %u\n", gGnkSequenceId, frame);
+      if (g_autostartHz >= 0.0) {
+        swv_gfx_set_retrace_rate(g_autostartHz);
+      }
+    }
   }
   swv_input_inject(hold);
   for (const auto& k : g_keys) {
@@ -521,6 +555,11 @@ int main(int argc, char** argv) {
       g_swvDevAttack = static_cast<float>(std::atof(next().c_str()));  // DEV: player damage multiplier
     } else if (a == "--fast") {
       fast = true;
+    } else if (a == "--autostart") {
+      g_autostart = true;
+      if (i + 1 < argc && argv[i + 1][0] != '-') {
+        g_autostartHz = std::atof(argv[++i]);
+      }
     } else if (a == "--fast-from") {
       const std::string v = next();  // F[:HZ]
       const size_t c = v.find(':');
