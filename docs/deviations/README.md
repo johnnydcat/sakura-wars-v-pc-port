@@ -1,0 +1,67 @@
+# Deviations from the original (Wii) version
+
+The port aims to behave and look like the Wii release. This file lists every place where it deliberately does
+not, why, and how to get the original behaviour back. Add an entry here whenever a new deviation is introduced.
+Development aids that are off unless asked for (cheats, autoplay, tracing) are in `docs/controls.md`, not here.
+
+| # | Deviation | Default | Original behaviour |
+|---|---|---|---|
+| 1 | Soft edges on additive glows | on | `SWV_SOFT_ADDITIVE=0` |
+| 2 | Internal resolution above 640x480 | on | `SWV_RENDER_SCALE=1` |
+| 3 | Event-CG tile sampling inset above native resolution | on | automatic at 640x480 |
+| 4 | Keyboard, mouse and gamepad as one Wii Remote + Nunchuk | on | n/a |
+
+## 1. Soft edges on additive glows (`SWV_SOFT_ADDITIVE`)
+
+**Original:** the game draws every blended object with the alpha test "alpha > 8". On an additive glow with a
+low material alpha, that test cuts off the faint outer part of the glow's soft edge, so the glow starts with a
+small step (about 3 % of its colour) instead of fading in from nothing. Where the glow pulses, the step moves.
+The clearest case is the large blue glow over the lower half of the cockpit event CGs in the first battle: a
+faint rounded outline just above the character's shoulders that moves up and down by a few lines. Dolphin at
+native resolution shows exactly the same outline; on a sharp, enlarged PC picture it is easier to notice.
+
+**Port:** for additive draws (`SRCALPHA`, `ONE`) that do not write depth, the test "alpha > r" with r <= 16 is
+dropped, so the glow fades out to nothing. Implemented in `platform/gfx/src/gx_bridge.cpp`.
+
+**Cost:** the part of each such glow that the Wii discards (below about 3.5 % of its colour) is drawn, so glows
+are very slightly larger and brighter than on the Wii. This applies to all additive effects, battle effects
+included.
+
+**Comparison** (same frame at 640x480, cropped to the glow's top edge, brightness x4 so the edge is visible):
+"off" matches Dolphin to within one level per channel; "on" is the port's default.
+
+![glow edge: off, on, Dolphin](compare_native_boosted.png)
+
+Blue channel down one dark strip across the edge:
+
+| Line (of 480) | 240 | 242 | 244 | 246 | 248 | 250 | 252 | 254 |
+|---|---|---|---|---|---|---|---|---|
+| Dolphin | 5 | 2 | 7 | 6 | 1 | 17 | 30 | 31 |
+| Port, `SWV_SOFT_ADDITIVE=0` | 5 | 2 | 7 | 7 | 1 | 17 | 30 | 31 |
+| Port, default | 8 | 5 | 11 | 11 | 6 | 22 | 37 | 38 |
+
+## 2. Internal resolution (`SWV_RENDER_SCALE`)
+
+**Original:** 640x480 frame buffer, displayed 4:3.
+
+**Port:** the picture keeps its 4:3 shape (letterboxed or pillarboxed in the window) and is rendered at the
+smallest whole multiple of 640x480 that covers it, then scaled once to the window. Whole multiples keep effects
+that feed the previous frame back into the next one (story-scene fades) exact. `SWV_RENDER_SCALE=N` fixes the
+multiple (1 = native), `SWV_RENDER_SCALE=0` renders at the window's own size. Implemented in
+`platform/gfx/src/vi.cpp`.
+
+## 3. Event-CG tile sampling
+
+**Original:** event CGs are drawn as 64-texel cells of shared 256x256 atlases with linear filtering, edge to
+edge. At 640x480 the neighbouring cell contributes about 3 % to a cell's edge pixels.
+
+**Port:** above native resolution that bleed would grow into a visible line on every cell border, so each
+cell's texture coordinates are pulled in by the amount its edge pixel centres have moved outwards. At 640x480
+the inset is zero. Implemented in the decomp (`src/auto/text_800AC25C.c`, `TARGET_PC`).
+
+## 4. Input devices
+
+**Original:** Wii Remote + Nunchuk, or Classic Controller.
+
+**Port:** the game always sees a Wii Remote + Nunchuk; keyboard, mouse and any gamepad all feed it at the same
+time (bindings in `docs/controls.md`). `SWV_WPAD_DEVICE=classic` forces a Classic Controller.

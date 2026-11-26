@@ -102,7 +102,7 @@ NOPRE(u16, GXGetNumXfbLines, (u16 efbHeight, f32 yScale), (efbHeight, yScale))
 NOPRE(f32, GXGetYScaleFactor, (u16 efbHeight, u16 xfbHeight), (efbHeight, xfbHeight))
 
 // ---- pixel engine
-// SWV_SOFT_ADDITIVE=1 (off by default: not what the Wii draws). The game draws every blended object with the alpha
+// SWV_SOFT_ADDITIVE (on by default; =0 restores what the Wii draws; see docs/deviations/README.md). The game draws every blended object with the alpha
 // test "alpha > 8". On an additive glow (SRCALPHA, ONE) whose material alpha is low, that test cuts the soft
 // falloff of the glow texture off where texture alpha x material alpha drops to 8/255: a contour with a step of
 // about 3.5 % of the glow colour, which moves as the material alpha pulses (the cockpit CGs of sequence 2001; the
@@ -121,7 +121,7 @@ struct SoftAdditive {
 bool soft_additive_on() {
   static const bool on = [] {
     const char* v = std::getenv("SWV_SOFT_ADDITIVE");
-    return v && std::atoi(v) != 0;
+    return !v || std::atoi(v) != 0;
   }();
   return on;
 }
