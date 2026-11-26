@@ -19,6 +19,7 @@
 #include "swv/gfx.h"
 #include "swv/platform.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -94,7 +95,37 @@ void handle_events() {
   }
 }
 
+// Internal resolution. The game is written for a 640x480 EFB and uses it 1:1 in places: the previous frame is fed
+// back through an EFB copy (ADV fades), event CGs are 64-texel tiles drawn edge to edge. At a content scale that
+// is not an integer those effects resample on every frame / leave seams. So the EFB is rendered at an integer
+// multiple N of 640x480 (the smallest that covers the 4:3 picture in the window) and aurora scales that once to
+// the window at present. SWV_RENDER_SCALE=N fixes N; SWV_RENDER_SCALE=0 renders at the window's own size (as
+// before; sharpest, but with the artefacts above when the window is not a multiple of 640x480).
+void update_render_scale() {
+  static const int fixed = [] {
+    const char* v = std::getenv("SWV_RENDER_SCALE");
+    return v ? std::atoi(v) : -1;
+  }();
+  static int applied = -1;
+  int n = fixed;
+  if (fixed < 0) {
+    const AuroraWindowSize ws = aurora_get_window_size();
+    const u32 w = ws.native_fb_width, h = ws.native_fb_height;
+    if (w == 0 || h == 0) {
+      return;
+    }
+    const u32 pictureW = std::min<u32>(w, (h * 4 + 2) / 3);  // width of the 4:3 picture in the window
+    n = static_cast<int>((pictureW + 639) / 640);
+    n = std::clamp(n, 1, 6);
+  }
+  if (n != applied) {
+    applied = n;
+    VISetFrameBufferScale(static_cast<float>(n));  // 0: follow the window
+  }
+}
+
 void begin_frame_blocking() {
+  update_render_scale();
   while (!aurora_begin_frame()) {  // minimized / surface lost: keep pumping
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     handle_events();
@@ -161,6 +192,13 @@ extern "C" int swv_gfx_init(void) {
   AuroraSetViewportPolicy(AURORA_VIEWPORT_FIT);
   begin_frame_blocking();
   return 0;
+}
+
+// Game-side query (decomp DivCg_Draw): how much larger than the Wii's 640-wide EFB the picture is rendered.
+extern "C" float swv_gfx_content_scale(void) {
+  u32 w = 0, h = 0;
+  AuroraGetRenderSize(&w, &h);
+  return w > 640 ? static_cast<float>(w) / 640.0f : 1.0f;
 }
 
 extern "C" void swv_gfx_set_exit_callback(void (*cb)(void)) { s_exitCb = cb; }

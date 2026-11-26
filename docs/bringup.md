@@ -1038,3 +1038,8 @@ settings → B → B → back in the battle, Minus opens the turn menu (`b3_c.pn
 - `--key` cannot drive the bridge's X = B key: that one is read from `SDL_GetKeyboardState`, which pushed
   events do not change. Use `--input F:b`.
 - A virtual pad's presses are real time: one that falls into a screenshot (frame multiple of N) can be lost.
+  Verified (r2d): the same battle event at 2x internal / 640x480 window: grid lines on every 64-pixel cell
+  border before (run B13), none after (B15, B18); at 1236x1010 none in any of the event CGs (B19; B6 is the
+  "before"); at 1434x1076 with and without the integer scale none (B22 / B21); 640x480 unchanged (B20). Triangle
+  cells get the same inset. The user's "wavy line across the centre" was not reproduced as such on a cockpit
+  CG; the cell borders of these CGs are the only lines found.
