@@ -1043,3 +1043,64 @@ settings → B → B → back in the battle, Minus opens the turn menu (`b3_c.pn
   "before"); at 1434x1076 with and without the integer scale none (B22 / B21); 640x480 unchanged (B20). Triangle
   cells get the same inset. The user's "wavy line across the centre" was not reproduced as such on a cockpit
   CG; the cell borders of these CGs are the only lines found.
+
+## Session 8 — wavy ("wavy horizontal line across the centre" of the cockpit CGs)
+
+Result: **not a port bug; the Wii draws the same thing.** Nothing in the scaling path (exact EFB copy rectangle,
+aspect fit, integer render scale, final scale-to-window pass) is involved: the line is there at 640x480 too, and in
+Dolphin. Default rendering is unchanged; an opt-in softening was added (`SWV_SOFT_ADDITIVE=1`).
+
+Reproduce (no battle needed, deterministic, about 4 minutes): New Game with `tools/dev_runs/argsf.txt`,
+`--sequence 2001 --autobattle-until 13550 --frames 14000 --screenshot-every 10:DIR:13700` holds the event CG
+"Ratchet in the cockpit" (on screen from about frame 13250) with its message window. `--window 2000x1076` for the
+enlarged case. Difference of two frames 40 apart, times 20, shows the moving outline.
+
+What the scene is: one event CG (108 tiles of 64x64 C8, one palette; `DivCg_Draw`), and over it eight Abk effect
+models (display lists, so `SWV_DUMP_PRIMS` shows only their state): the lamp glows (material colours 4cccff, 4cff4c,
+cccc99) and one large glow over the lower half, material `99ccff` with alpha `0x5b` at the dumped frame, a 128x128
+C8 texture of a soft-edged rounded rectangle (alpha 0, 3, 3, 7, 13, 15, 19 ... 145 from the edge inwards), model
+scale about 2.1. All of them: blend (SRCALPHA, ONE), no depth write, alpha test `GX_GREATER 8`, like every blended
+object of the game.
+
+The line: the alpha test discards the glow where texture alpha x material alpha <= 8/255, i.e. the outer part of
+the soft edge. Where the test starts to pass, the glow jumps from nothing to 9/255 of its colour: (5, 7, 9) on
+`99ccff`, measured exactly so in the frame (screenshot minus the CG rebuilt from the dumped tiles: 0/0/0 up to the
+outline, then 5/7/9, 5/7/9, 6/8/9 ...). The models' material alpha and scale pulse, so the outline moves in and
+out by a few lines: the "seam above the shoulders that moves up and down". Its top edge is at y = 245..250 of 480.
+
+Dolphin (r2d's capture `runs_r2d/dol2/b_0084..0093.png`, native resolution) has the same outline with the same
+step (0/0/0 then 5/7/9, 5/7/9, 6/8/10), the same rows changing over time (y = 245..250) and the same lamp glows;
+the PC picture at 640x480 differs from it by 0.7 levels per channel on average. The earlier build (lead's run V1)
+has it as well. It was probably not noticed before Session 8 because the two blend word-order fixes made these
+models additive only then, and because it is a 2-3 % step that a small or soft picture hides.
+
+`SWV_SOFT_ADDITIVE=1` (platform/gfx/src/gx_bridge.cpp, off by default because it is not what the Wii draws): the
+alpha test "GREATER r (r <= 16), AND, ALWAYS" is replaced by ALWAYS while the blend is (SRCALPHA, ONE) and depth
+write is off. The glow then fades out through its whole soft edge (1/2/2, 2/2/3 ... 5/7/9 over about 25 lines)
+and the outline is gone at 640x480 and at 2000x1076. It applies to every additive draw of the game (3D effects
+too: their faintest fringe, below 3.5 %, becomes visible); only the cockpit scene was looked at with it.
+
+## Session 8 — radio (radio-effect portraits: no bug, the PC picture equals the Wii's)
+
+Nothing changed in either tree. Run dir `<scratchpad>/runs_radio` (own weston displays, own Dolphin user dir, stub port 24011).
+
+- **The earlier "Dolphin reference" was not a radio line.** The portrait disc's background is itself a face effect:
+  `AdvFace_CmdFaceLoad` stores an effect id per face slot (`AdvMessage +0xD4[slot]`), `AdvSetFaceEffect(self, slot)`
+  looks that id up in the HSL and starts the three Abk layers (kinds 1-3). Ids seen in 2001: 0 (plain), 1 / 4 / 10 / 13
+  (the ordinary gradient / dark backgrounds) and **17 = radio** (Sunnyside and the bridge crew, first at ~f34700 of the
+  `--autobattle` run). `runs_r2d/dref/radio_dolphin.png` and the right half of `cmp_radio.png` are id 0/1 lines (Shinjiro
+  in his STAR), which is why they have natural colours.
+- **Like-for-like:** the effect id was forced to 17 on the same opening line on both sides (Dolphin: breakpoint at
+  `AdvSetFaceEffect` 0x80208E28, write `r3+0xD4` through the stub; PC: gdb `break AdvSetFaceEffect` + `set var
+  arg0->fD4[arg1] = 17`, `runs_radio/scripts/g2.gdb`). Both show the same pale-blue monochrome portrait with moving
+  scan lines (`runs_radio/cmp_like.png`: left PC, right Dolphin; top one frame, bottom the mean over the animation).
+  Per-pixel min/max over the animation agree (e.g. cheek: R 175 on both, G 172-211 vs 174-212); mean of the crop
+  (109.8, 120.8, 137.3) Dolphin vs (110.0, 122.6, 140.0) PC with 24 vs 5 samples of the moving bands.
+- **GX state per layer is the same** (Dolphin: breakpoints on the GX setters, logging args; PC: SIGUSR1 dump):
+  background `GXSetBlendMode(1,4,5)` amb/mat 003366FF, 5 TEV stages; portrait `(1,4,5)`, 4 stages; noise `(1,4,1)`
+  004C997F, 5 stages; scan lines `(1,4,1)` 004C99FF, 3 stages; `GXSetAlphaCompare(4,8,0,7,0)` for all; no
+  `GXSetDstAlpha`. So r2d's two word-order fixes had already made this effect correct.
+- Dolphin stub notes: only one client connection per Dolphin start (a reconnect is refused); `g` returns only the GPRs,
+  take pc from the stop reply (`40:`) and lr with `p43`; a breakpoint hit costs ~0.25 s, so trace narrow sets
+  (`dscripts/gdbd.py`, command `trace FILE NCOPYDISP LIST SKIP`; the message window is drawn at the very end of a
+  frame, after the 3D pass).

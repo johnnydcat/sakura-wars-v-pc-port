@@ -9,6 +9,7 @@
 #include "swv/gfx.h"
 
 #include <cstdio>
+#include <cstdlib>
 
 namespace swv::gfx {
 void log(const char* fmt, ...) {
@@ -101,10 +102,63 @@ NOPRE(u16, GXGetNumXfbLines, (u16 efbHeight, f32 yScale), (efbHeight, yScale))
 NOPRE(f32, GXGetYScaleFactor, (u16 efbHeight, u16 xfbHeight), (efbHeight, xfbHeight))
 
 // ---- pixel engine
-PASS(void, GXSetBlendMode, (GXBlendMode t, GXBlendFactor s, GXBlendFactor d, GXLogicOp op), (t, s, d, op))
+// SWV_SOFT_ADDITIVE=1 (off by default: not what the Wii draws). The game draws every blended object with the alpha
+// test "alpha > 8". On an additive glow (SRCALPHA, ONE) whose material alpha is low, that test cuts the soft
+// falloff of the glow texture off where texture alpha x material alpha drops to 8/255: a contour with a step of
+// about 3.5 % of the glow colour, which moves as the material alpha pulses (the cockpit CGs of sequence 2001; the
+// same on the Wii, it is just easy to see on a sharp, enlarged picture). With the option, that test is dropped for
+// additive draws that do not write depth, so the glow fades out to nothing.
+namespace {
+struct SoftAdditive {
+  GXBlendMode type = GX_BM_NONE;
+  GXBlendFactor src = GX_BL_ONE, dst = GX_BL_ZERO;
+  GXBool zUpdate = GX_TRUE;
+  GXCompare c0 = GX_ALWAYS, c1 = GX_ALWAYS;
+  u8 r0 = 0, r1 = 0;
+  GXAlphaOp op = GX_AOP_AND;
+  bool relaxed = false;
+} s_soft;
+bool soft_additive_on() {
+  static const bool on = [] {
+    const char* v = std::getenv("SWV_SOFT_ADDITIVE");
+    return v && std::atoi(v) != 0;
+  }();
+  return on;
+}
+// Re-send the alpha test when the blend / depth state changes whether it is relaxed.
+void soft_additive_sync(bool force) {
+  const bool relax = soft_additive_on() && s_soft.type == GX_BM_BLEND && s_soft.src == GX_BL_SRCALPHA &&
+                     s_soft.dst == GX_BL_ONE && !s_soft.zUpdate && s_soft.c0 == GX_GREATER && s_soft.r0 <= 16 &&
+                     s_soft.op == GX_AOP_AND && s_soft.c1 == GX_ALWAYS;
+  if (!force && relax == s_soft.relaxed) {
+    return;
+  }
+  s_soft.relaxed = relax;
+  if (relax) {
+    GXSetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+  } else {
+    GXSetAlphaCompare(s_soft.c0, s_soft.r0, s_soft.op, s_soft.c1, s_soft.r1);
+  }
+}
+} // namespace
+SWV_GAME(void, GXSetBlendMode, (GXBlendMode t, GXBlendFactor s, GXBlendFactor d, GXLogicOp op)) {
+  gx_pre("GXSetBlendMode");
+  gx_trace_call("GXSetBlendMode", t, s, d, op);
+  GXSetBlendMode(t, s, d, op);
+  s_soft.type = t;
+  s_soft.src = s;
+  s_soft.dst = d;
+  soft_additive_sync(false);
+}
 PASS(void, GXSetColorUpdate, (GXBool on), (on))
 PASS(void, GXSetAlphaUpdate, (GXBool on), (on))
-PASS(void, GXSetZMode, (GXBool cmp, GXCompare fn, GXBool upd), (cmp, fn, upd))
+SWV_GAME(void, GXSetZMode, (GXBool cmp, GXCompare fn, GXBool upd)) {
+  gx_pre("GXSetZMode");
+  gx_trace_call("GXSetZMode", cmp, fn, upd);
+  GXSetZMode(cmp, fn, upd);
+  s_soft.zUpdate = upd;
+  soft_additive_sync(false);
+}
 PASS(void, GXSetZCompLoc, (GXBool before), (before))
 PASS(void, GXSetDstAlpha, (GXBool on, u8 a), (on, a))
 PASS(void, GXSetFieldMask, (GXBool odd, GXBool even), (odd, even))
@@ -226,7 +280,16 @@ PASS(void, GXSetTevKAlphaSel, (GXTevStageID s, GXTevKAlphaSel k), (s, k))
 PASS(void, GXSetTevSwapMode, (GXTevStageID s, GXTevSwapSel ras, GXTevSwapSel tex), (s, ras, tex))
 PASS(void, GXSetTevSwapModeTable,
      (GXTevSwapSel t, GXTevColorChan r, GXTevColorChan g, GXTevColorChan b, GXTevColorChan a), (t, r, g, b, a))
-PASS(void, GXSetAlphaCompare, (GXCompare c0, u8 r0, GXAlphaOp op, GXCompare c1, u8 r1), (c0, r0, op, c1, r1))
+SWV_GAME(void, GXSetAlphaCompare, (GXCompare c0, u8 r0, GXAlphaOp op, GXCompare c1, u8 r1)) {
+  gx_pre("GXSetAlphaCompare");
+  gx_trace_call("GXSetAlphaCompare", c0, r0, op, c1, r1);
+  s_soft.c0 = c0;
+  s_soft.r0 = r0;
+  s_soft.op = op;
+  s_soft.c1 = c1;
+  s_soft.r1 = r1;
+  soft_additive_sync(true);
+}
 PASS(void, GXSetZTexture, (GXZTexOp op, GXTexFmt fmt, u32 bias), (op, fmt, bias))
 PASS(void, GXSetTevOrder, (GXTevStageID s, GXTexCoordID c, GXTexMapID m, GXChannelID ch), (s, c, m, ch))
 PASS(void, GXSetNumTevStages, (u8 n), (n))
