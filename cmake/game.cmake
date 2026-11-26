@@ -94,6 +94,12 @@ add_custom_command(OUTPUT "${SWV_THUNKS_C}"
 add_library(swv_game STATIC ${_swv_srcs} "${SWV_COMPAT_DIR}/src/swv_layout_check.c"
   "${SWV_COMPAT_DIR}/src/swv_cxx_layout_check.cpp" "${SWV_THUNKS_C}")
 target_compile_options(swv_game PRIVATE ${SWV_GAME_ABI_FLAGS} ${SWV_GAME_SEMANTIC_FLAGS})
+# Dev/diagnostic builds only (e.g. "-fsanitize=address;-fsanitize-recover=address" for a sanitizer pass over the
+# game TUs; the executable then also needs SWV_EXE_EXTRA_LINK_FLAGS). Empty by default.
+set(SWV_GAME_EXTRA_FLAGS "" CACHE STRING "Extra compile options for the game TUs (diagnostic builds)")
+if (SWV_GAME_EXTRA_FLAGS)
+  target_compile_options(swv_game PRIVATE ${SWV_GAME_EXTRA_FLAGS})
+endif()
 target_compile_definitions(swv_game PUBLIC TARGET_PC=1)
 set_target_properties(swv_game PROPERTIES C_STANDARD 99 C_EXTENSIONS ON CXX_STANDARD 17 CXX_EXTENSIONS ON)
 

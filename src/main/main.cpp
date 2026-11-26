@@ -23,6 +23,10 @@
 //   --input-every F:N:BUTTONS[:LEN]  from frame F, hold BUTTONS for LEN frames every N frames; repeatable
 //   --key F:NAME[:LEN]    press keyboard key NAME (SDL scancode name, e.g. W, A, S, D = Nunchuk stick) from frame F
 //                         for LEN frames (default 6), sent as SDL key events through aurora's bindings; repeatable
+//   --autobattle          DEV: play SLG battles (steer to the nearest enemy, attack, end turn) and press A through
+//                         story text; input only, see src/main/dev_autobattle.cpp
+//   --autobattle-until F  DEV: --autobattle stops feeding input from frame F
+//   --autobattle-quiet F:N  DEV: no automatic A presses in frames [F, F+N)
 //   --sequence N          DEV: New Game starts game sequence N (e.g. 2001 = first SLG battle) instead of 1010
 //   --null                Dawn Null backend (no window output)
 //   --fast                no frame limiter (VIWaitForRetrace returns at once)
@@ -86,6 +90,12 @@ std::vector<Repeat> g_repeats;
 // sequence N (GnkSequenceTable in the decomp's text_8000B448.c: 2001.. = SLG battles "Slg 00"..), as an ADV script
 // does before a battle. New Game's initialisation (flags, trust, play time) has run by then.
 int g_devSequence = 0;
+// DEV --autobattle (src/main/dev_autobattle.cpp): input-only autoplay for automated bring-up runs
+bool g_autobattle = false;
+extern "C" void swv_autobattle_quiet(unsigned from, unsigned len);
+extern "C" void swv_autobattle_until(unsigned frame);
+extern "C" void swv_autobattle_step(unsigned frame, unsigned* buttons, int* stick, float* sx, float* sy);
+extern "C" void swv_input_inject_stick(int active, float x, float y);  // platform/gfx/src/input.cpp
 std::vector<Shot> g_shots;
 std::vector<Press> g_presses;
 struct KeyPress {
@@ -260,6 +270,14 @@ void on_present(unsigned frame) {
       hold |= r.mask;
     }
   }
+  if (g_autobattle) {
+    unsigned b = 0;
+    int st = 0;
+    float sx = 0.f, sy = 0.f;
+    swv_autobattle_step(frame, &b, &st, &sx, &sy);
+    hold |= b;
+    swv_input_inject_stick(st, sx, sy);
+  }
   swv_input_inject(hold);
   for (const auto& k : g_keys) {
     if (frame == k.frame || frame == k.frame + k.len) {
@@ -291,7 +309,7 @@ void on_present(unsigned frame) {
 void usage() {
   std::fprintf(stderr,
                "usage: sakurawars5 [--data DIR] [--frames N] [--screenshot F:PATH]... [--screenshot-every N:DIR]\n"
-               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--sequence N] [--null] [--fast] [--lang N] [--save DIR]\n"
+               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--autobattle] [--sequence N] [--null] [--fast] [--lang N] [--save DIR]\n"
                "  DIR is the disc's files/ directory (the one that contains DISK1/).\n");
 }
 } // namespace
@@ -385,6 +403,16 @@ int main(int argc, char** argv) {
       g_devSequence = std::atoi(next().c_str());
     } else if (a == "--null") {
       g_null = true;
+    } else if (a == "--autobattle") {
+      g_autobattle = true;
+    } else if (a == "--autobattle-until") {
+      swv_autobattle_until(static_cast<unsigned>(std::atoi(next().c_str())));  // DEV: autoplay stops at frame F
+    } else if (a == "--autobattle-quiet") {
+      // F:N: no automatic A presses in frames [F, F+N) (for hand-scripted choices, e.g. skipping the tutorial)
+      const std::string v = next();
+      const auto c = v.find(':');
+      swv_autobattle_quiet(static_cast<unsigned>(std::atoi(v.substr(0, c).c_str())),
+                           c == std::string::npos ? 0u : static_cast<unsigned>(std::atoi(v.substr(c + 1).c_str())));
     } else if (a == "--fast") {
       fast = true;
     } else if (a == "--lang") {

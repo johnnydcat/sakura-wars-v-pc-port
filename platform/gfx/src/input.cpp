@@ -64,6 +64,9 @@ void apply_device_policy(s32 chan) {
 }
 
 std::atomic<u32> s_inject{0};  // swv_input_inject (boot --input): scripted buttons for automated runs
+// swv_input_inject_stick (dev --autobattle): Nunchuk stick override on channel 0, x/y in [-1, 1]
+std::atomic<bool> s_stickOn{false};
+std::atomic<float> s_stickX{0.f}, s_stickY{0.f};
 
 // Extra keyboard buttons for the remote (chan 0, core/nunchuk only).
 u32 keyboard_overlay() {
@@ -87,6 +90,13 @@ void convert(s32 chan, u8* gameBuf, const KPADStatus* src, s32 n) {
     u8* dst = gameBuf + i * kGameKpadSize;
     std::memcpy(dst, &src[i], kAuroraKpadSize);
     std::memset(dst + kAuroraKpadSize, 0, kGameKpadSize - kAuroraKpadSize);
+    if (chan == 0 && s_stickOn.load(std::memory_order_relaxed)) {
+      auto* k = reinterpret_cast<KPADStatus*>(dst);
+      if (k->dev_type == WPAD_DEV_FREESTYLE) {
+        k->ex_status.fs.stick.x = s_stickX.load(std::memory_order_relaxed);
+        k->ex_status.fs.stick.y = s_stickY.load(std::memory_order_relaxed);
+      }
+    }
     if (overlay || s_overlayHold[chan]) {
       auto* k = reinterpret_cast<KPADStatus*>(dst);
       if (k->dev_type != WPAD_DEV_CLASSIC) {
@@ -149,6 +159,12 @@ s32 read_common(s32 chan, void* samples, u32 count, s32* err) {
 
 // Boot (--input): hold these Wii Remote buttons on channel 0 until the next call (0 = release).
 extern "C" void swv_input_inject(unsigned hold_mask) { s_inject.store(hold_mask, std::memory_order_relaxed); }
+// Dev (--autobattle): override the Nunchuk stick on channel 0 (active = 0 gives the real stick back).
+extern "C" void swv_input_inject_stick(int active, float x, float y) {
+  s_stickX.store(x, std::memory_order_relaxed);
+  s_stickY.store(y, std::memory_order_relaxed);
+  s_stickOn.store(active != 0, std::memory_order_relaxed);
+}
 
 // ---- KPAD
 SWV_GAME(void, KPADInit, (void)) {

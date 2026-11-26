@@ -370,3 +370,95 @@ now `void HyVecToAnglesV(void *, void *)` in `text_801BC2B8.c`, `text_801AE04C.c
 (`objdump -d`): a `call X` followed by `sub $0x4,%esp` with no push after it, where `X` never does
 `ret $4`. Before the fix this found 4 game call sites (all `HyVecToAnglesV`), after it 0. The reverse check
 (callee does `ret $4`, caller does not compensate) finds only aurora/xxhash tail calls.
+
+## Fifth pass: collapsed SLG models, autobattle, stack-local scan
+
+### Fixed: SLG unit models collapsed / not animating (KFMO channel mask)
+`HyMotionData_Load` (`text_8038DC78.cpp`) converts each node track's 64-bit channel mask with the Wii idiom
+`r.w[1] = __lwbrx(&w[0]); r.w[0] = __lwbrx(&w[1]); p->f0 = r.q` (a full 8-byte reverse on the Wii). On the PC
+`__lwbrx` is a plain load, so this only exchanged the two halves: the mask `0xefe0000000000000` (x y z, rot x y z,
+scale x y z) became `0x00000000efe00000`. `IzCurve_EvalChannels` walks the mask from bit 63, so every channel
+landed 32 floats further on (in the following nodes' slots) and each node kept its zero/identity defaults.
+Units drew in a folded, partly-underground pose. Fix: on PC, store the u64 unchanged. Logged with a TEMP print of
+the masks at load (before: `00000000efe00000`/`00000000ef000000`, after: the high bits).
+Scan (`grep` for `w[1] = __lwbrx` / `w[0] = __lwbrx` recombinations): 7 sites. 5 are the `SwapU64*` helpers,
+already identity on PC. The 2 in `text_803AA360.c` split the result back into two u32 (`IzVu_ConvertGsAlpha(x, y)`),
+which gives the right halves on PC as well. This one was the only site that stores the recombined u64.
+
+### Dev option `--autobattle` (`src/main/dev_autobattle.cpp`)
+Input only: each presented frame it reads the battle from the game's own structures and returns buttons plus a
+Nunchuk stick that main.cpp feeds through the `--input` path (`swv_input_inject`) and the new
+`swv_input_inject_stick` (platform/gfx/src/input.cpp: overrides `ex_status.fs.stick` on channel 0). It never
+writes game memory. The offsets it reads are documented at the top of the file:
+- `gSlgWork` +0x228: unit list; +0x3B4: unit count; +0x30AC: last stick direction in world space.
+- Unit +0x90: index; +0x94: character id (100 and above are enemies); +0xBC: position; +0x400: the current state
+  task, whose +0x50 is the state id (`SlgUnitStateNames`).
+Behaviour:
+- The player unit in MYTURN_STAY / MOVE / LOCKON steers toward the nearest enemy not in DESTROY. The camera yaw is
+  calibrated from the game's own stick → world mapping, and the unit detours sideways when it is stuck.
+- Within 32 units it presses A (lock-on), then A again in LOCKON to attack.
+- A LOCKON that does not resolve in 4 s, a lock-on that never comes, or 15 s in one state: give up and end the
+  turn with - (the ARMS command menu: Return / End Turn / Information / Situation; it opens in MYTURN, LOCKON and
+  MOVE, `SlgArmsCommandMenu_PadProc` trigger 0x80080 = Minus / Classic X), then Down + A ("End Turn"). + is the
+  system pause menu (Option / Discontinue / Help / Resume).
+- Units seen in DESTROY are no longer targets, though they stay in the list for a while. Before this,
+  pressing A next to a destroyed unit locked on to self with "Healing", and A does nothing on a full-HP target:
+  `fn_801A4B90`-style LOCKON handler, case 4 requires HP < max.
+- When no player unit is active (events, messages, enemy turns, ADV), it presses A every ~0.7 s, from sequence
+  1000 on.
+- Every 120 frames it logs a unit table (`[auto] ...`).
+Usage, fresh save:
+`--input 2500:a:8 --input 3000:a:8 --input 9200:a:8 ...` (New Game) `--autobattle --sequence 2001`.
+
+### Static scan: stack locals smaller than what the callee touches (`scratchpad/tools/localsize_scan.py`)
+Generalises the `CollSphereCapsule` finding:
+1. IR of all 634 game TUs (`-O1 -fno-inline -emit-llvm -S`, same flags otherwise).
+2. A per-function, per-pointer-parameter summary of the bytes accessed at constant offsets: loads, stores,
+   constant memcpy/memset, i8/typed GEPs, ptrtoint round trips, and calls through the callee's summary, iterated to
+   a fixpoint. Local-linkage callees are skipped, since -O1 may rewrite their signatures.
+3. Each call that passes an alloca (+ constant offset) smaller than the callee's extent is reported.
+
+Before: 28 findings in 17 functions; the old `CollSphereCapsule` is detected. After the fixes: 0. Fixed, all on PC
+only:
+- **Two locals that the Wii frame laid out back to back, read as one block.** On PC they are now one array or
+  struct with `#define` aliases:
+  - `CollSphereCapsule`
+  - `IzCollObbCapsule` (copy1/copy2)
+  - `fn_801ABB94` (q2/v line)
+  - `fn_801AC0AC` (m18/m28 line)
+  - the five `*_CheckCollision*` functions, where `info` + `work` form one 0x88-byte SlgCollisionObj: Meteorite,
+    QuickSand, Garan1005, IwaB, Sagiitta.
+- **Locals one element short.**
+  - `SlgUnitIwaCan_OnMessage` and `SlgUnitIwaCanStateLockon_Phase2Pre`: `f32 sp8[2]` → `[3]`.
+  - `SlgUnitTn2GodStateGenerate_GenerateUnit` and the two `Ukikumo` generate ctors: `s32 rot[3]` → `[4]`, since
+    GenerateUnit reads a Vec4.
+  - `MrsMosaic_Phase3Pre`: `u8 obj[0x14]` → `0x18`, since GnuEnvChange uses f14.
+  - `HyDrawArrowDir`: `M2C_UNK sp8` → `f32[3]`.
+  - `fn_8013F7CC`: `{a, b}` → `{a, b, c}`, for IzMtx_Get/SetTrans.
+
+### "A turn can't be ended" (user report) — controls, not a port bug so far
+- The ARMS turn menu (Return / End Turn / Information / Situation) is opened by **Minus** (Classic: X):
+  `SlgArmsCommandMenu_PadProc`, trigger mask 0x80080, accepted in MYTURN, LOCKON and MOVE.
+- **Plus** opens the system pause menu (Option / Discontinue / Help / Resume).
+- Button mapping checked: `IzPadServer_MapButtons`, with the PC u64 word order of its button state at 0x10. Nunchuk
+  layout: A → 0x10, B → 0x20, 1 → 0x10000, 2 → 0x20000, + → 0x40000, − → 0x80000, C → 0x40, Z → 0x200; game masks
+  0x100010 / 0x200020 are A / B for remote | classic.
+- Lock-on without an enemy in range selects your own unit with "Healing". The LOCKON input handler (case 4) only
+  requests RECOVER if the target's HP is below max, and B is not handled there. So A appears to do nothing on a
+  healthy unit; Minus → End Turn gets out.
+
+### State of the first battle (fifth pass)
+`--autobattle` plays several rounds:
+- Player turns: move, lock-on, attack, end turn.
+- Enemy turns: BOOT / GUARD / YELL / END_TURN.
+- Damage, and DESTROY with the unit pulled out.
+- Attack and guard effects.
+
+Open: the mid-battle event (`slg_ev0102.asd`, `slg_ev_00_rache.msb`, the boss Garan appears and hits Subaru)
+reaches a message window with Ratchet's portrait and no text, then holds on Subaru's damaged STAR for as long as
+the run lasts (16k+ frames). Effects keep animating, and the Abk players keep running (looping, `lim -1`). A
+presses do nothing.
+- The script contains the LIPS choices ("(Save the Captain!)", "I can't abandon my teammates!", ...) and
+  `PadWait`, `ClearClick`, `GetClickCountAll`.
+- So this is probably a LIPS / timed-choice prompt whose UI or input never comes up: possibly the pointer-click
+  kind, or the analog kind.

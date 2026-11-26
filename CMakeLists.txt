@@ -33,7 +33,7 @@ add_subdirectory(platform)                  # B/C/E platform layers
 set(SWV_DEFAULT_DATA_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../SakuraWarsVWii/DATA/files"
     CACHE PATH "Default game data root (the disc's files/ directory containing DISK1/)")
 if (SWV_WITH_AURORA AND TARGET swv_game AND TARGET swv_gfx)
-  add_executable(sakurawars5 src/main/main.cpp)
+  add_executable(sakurawars5 src/main/main.cpp src/main/dev_autobattle.cpp)
   target_compile_definitions(sakurawars5 PRIVATE SWV_DEFAULT_DATA_ROOT="${SWV_DEFAULT_DATA_ROOT}")
   # aurora's headers (aurora.h, SDL3) without linking the original archives
   target_link_libraries(sakurawars5 PRIVATE $<COMPILE_ONLY:aurora::core>)
@@ -55,6 +55,10 @@ if (SWV_WITH_AURORA AND TARGET swv_game AND TARGET swv_gfx)
     aurora_copy_runtime_dlls(sakurawars5)
   else()
     target_link_options(sakurawars5 PRIVATE -no-pie -Wl,--no-undefined)
+    set(SWV_EXE_EXTRA_LINK_FLAGS "" CACHE STRING "Extra link options for the executable (diagnostic builds, e.g. -fsanitize=address)")
+    if (SWV_EXE_EXTRA_LINK_FLAGS)
+      target_link_options(sakurawars5 PRIVATE ${SWV_EXE_EXTRA_LINK_FLAGS})
+    endif()
   endif()
 endif()
 
