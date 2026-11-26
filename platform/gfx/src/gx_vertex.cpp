@@ -217,12 +217,29 @@ void replay_bytes(const u8* p, u32 n) {
 // SWV_DUMP_PRIMS=N: log every immediate-mode primitive of presented frame N (type, vertex count and size, and
 // the first vertex's leading position floats and following bytes), for draw-order / geometry debugging; the
 // GX entry points log their calls in that frame too (gx_trace_call).
+// DEV: swv_gfx_dump_request(n) dumps the next n presented frames like SWV_DUMP_PRIMS (used by --autobattle's
+// SWV_DUMP_STATE trigger); swv_gfx_dump_active() tells game-side temp traces and main's screenshot code.
+static unsigned s_dumpReqFrom = ~0u, s_dumpReqTo = 0;
+extern "C" void swv_gfx_dump_request(unsigned n) {
+  s_dumpReqFrom = g_stats.frames;
+  s_dumpReqTo = g_stats.frames + n - 1;
+}
+extern "C" int swv_gfx_dump_active(void) { return dump_prims_now() ? 1 : 0; }
+extern "C" int swv_gfx_dump_was_frame(unsigned presented) {
+  return presented - 1 >= s_dumpReqFrom && presented - 1 <= s_dumpReqTo;
+}
 bool dump_prims_now() {
+  if (g_stats.frames >= s_dumpReqFrom && g_stats.frames <= s_dumpReqTo) [[unlikely]] {
+    return true;
+  }
+  static long last = -1;  // SWV_DUMP_PRIMS=N or N-M (inclusive range of presented frames)
   static const long frame = [] {
     const char* v = std::getenv("SWV_DUMP_PRIMS");
+    const char* dash = v ? std::strchr(v, '-') : nullptr;
+    last = dash ? std::atol(dash + 1) : (v ? std::atol(v) : -1L);
     return v ? std::atol(v) : -1L;
   }();
-  return frame >= 0 && g_stats.frames == static_cast<unsigned>(frame);
+  return frame >= 0 && g_stats.frames >= static_cast<unsigned>(frame) && g_stats.frames <= static_cast<unsigned>(last);
 }
 
 namespace {

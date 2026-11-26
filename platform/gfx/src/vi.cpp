@@ -154,6 +154,11 @@ extern "C" int swv_gfx_init(void) {
   set_gx_thread();
   s_t0 = Clock::now();
   vtx_init();
+  // Keep the game's 4:3 picture (640x480 VI mode) when the window has another shape: aurora then renders into a
+  // content framebuffer of the render mode's aspect, presents it centred (letterbox/pillarbox) and maps the
+  // mouse pointer (IR) through the same rectangle. aurora only applies this once a policy has been set; without
+  // it the picture is stretched to the window.
+  AuroraSetViewportPolicy(AURORA_VIEWPORT_FIT);
   begin_frame_blocking();
   return 0;
 }

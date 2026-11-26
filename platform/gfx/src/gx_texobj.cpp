@@ -375,6 +375,24 @@ SWV_GAME(void, GXLoadTexObj, (void* obj, GXTexMapID id)) {
     std::fprintf(stderr, "[gx] GXLoadTexObj %p map %u: data %#x %ux%u fmt %u tlut %u mode0 %#x mode1 %#x flags %u\n", obj,
                  unsigned(id), g.image3, bits(g.image0, 0, 10) + 1, bits(g.image0, 10, 10) + 1, g.fmt, g.tlutName,
                  g.mode0, g.mode1, g.flags);
+    if (const char* dir = std::getenv("SWV_DUMP_TEX"); dir && g.image3) {  // raw texel data, for offline decoding
+      const unsigned w = bits(g.image0, 0, 10) + 1, h = bits(g.image0, 10, 10) + 1;
+      char path[512];
+      std::snprintf(path, sizeof path, "%s/tex_%08x_%ux%u_f%u_t%u.bin", dir, g.image3, w, h, g.fmt, g.tlutName);
+      if (FILE* f = std::fopen(path, "wb")) {
+        std::fwrite(reinterpret_cast<const void*>(static_cast<uintptr_t>(g.image3)), 1,
+                    GXGetTexBufferSize(w, h, g.fmt, GX_FALSE, 0), f);
+        std::fclose(f);
+      }
+    }
+    if (g.fmt == GX_TF_C4 && bits(g.image0, 0, 10) + 1 <= 32 && g.image3) {  // small C4 textures: the first 8x8 tile
+      const u8* t = reinterpret_cast<const u8*>(static_cast<uintptr_t>(g.image3));
+      char buf[32 * 3 + 1], *p = buf;
+      for (unsigned i = 0; i < 32; ++i) {
+        p += std::snprintf(p, 4, "%02x%s", t[i], i % 4 == 3 ? " " : "");
+      }
+      std::fprintf(stderr, "[gx]   c4 texels (tile 0): %s\n", buf);
+    }
   }
   ++g_trace.texLoads[GXGetTexObjFmt(&copy) & 15];
   lk.unlock();
@@ -411,6 +429,29 @@ SWV_GAME(void, GXLoadTlut, (const void* obj, u32 idx)) {
     const u8* d = reinterpret_cast<const u8*>(static_cast<uintptr_t>(e.snap.loadTlut0));
     std::fprintf(stderr, "[gx] GXLoadTlut %p -> %u: data %p fmt %u n %u first %02x%02x %02x%02x\n", obj, idx, d,
                  bits(e.snap.tlut, 10, 2), e.snap.numEntries, d ? d[0] : 0, d ? d[1] : 0, d ? d[2] : 0, d ? d[3] : 0);
+    if (const char* dir = std::getenv("SWV_DUMP_TEX"); dir && d) {
+      char path[512];
+      std::snprintf(path, sizeof path, "%s/tlut_%08x_f%u_n%u_slot%u.bin", dir, e.snap.loadTlut0, bits(e.snap.tlut, 10, 2),
+                    e.snap.numEntries, idx);
+      if (FILE* f = std::fopen(path, "wb")) {
+        std::fwrite(d, 2, e.snap.numEntries, f);
+        std::fclose(f);
+      }
+    }
+    if (d && bits(e.snap.tlut, 10, 2) != 0) {  // 16-bit colour TLUTs: more entries, to judge their byte order
+      std::fprintf(stderr, "[gx]   tlut entries:");
+      for (u32 i = 0; i < 24 && i < e.snap.numEntries; ++i) {
+        std::fprintf(stderr, " %02x%02x", d[2 * i], d[2 * i + 1]);
+      }
+      std::fprintf(stderr, "\n");
+    }
+    if (d && e.snap.numEntries <= 16) {  // small palettes in full (big-endian u16 entries)
+      char buf[16 * 5 + 1], *p = buf;
+      for (unsigned i = 0; i < e.snap.numEntries; ++i) {
+        p += std::snprintf(p, 6, " %02x%02x", d[2 * i], d[2 * i + 1]);
+      }
+      std::fprintf(stderr, "[gx]   tlut entries:%s\n", buf);
+    }
   }
   lk.unlock();
   GXLoadTlut(&copy, idx);

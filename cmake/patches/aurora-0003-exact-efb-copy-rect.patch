@@ -1,0 +1,111 @@
+diff --git a/lib/dolphin/gx/GXFrameBuffer.cpp b/lib/dolphin/gx/GXFrameBuffer.cpp
+index 85c29e7..5cb88ce 100644
+--- a/lib/dolphin/gx/GXFrameBuffer.cpp
++++ b/lib/dolphin/gx/GXFrameBuffer.cpp
+@@ -50,8 +50,27 @@ void copy_tex(const void* dest, GXBool clear) noexcept {
+   const auto clearColor = clear && g_gxState.colorUpdate;
+   const auto clearAlpha = clear && g_gxState.alphaUpdate && efb_has_alpha(g_gxState.pixelFmt);
+   const auto clearDepth = clear && g_gxState.depthUpdate;
++  // SWV: the logical source rectangle in target pixels, unrounded (see gfx::resolve_pass_into)
++  Vec4<float> exactRect{static_cast<float>(rect.x), static_cast<float>(rect.y), static_cast<float>(rect.width),
++                        static_cast<float>(rect.height)};
++  if (g_gxState.viewportPolicy != AURORA_VIEWPORT_NATIVE) {
++    const auto [logicalFbWidth, logicalFbHeight] = logical_fb_size();
++    const auto [targetWidth, targetHeight] = gfx::get_render_target_size();
++    if (logicalFbWidth != 0 && logicalFbHeight != 0 && targetWidth != 0 && targetHeight != 0) {
++      const float scaleX = static_cast<float>(targetWidth) / static_cast<float>(logicalFbWidth);
++      const float scaleY = static_cast<float>(targetHeight) / static_cast<float>(logicalFbHeight);
++      const auto& src = g_gxState.texCopySrc;
++      const float l = std::clamp(static_cast<float>(src.x) * scaleX, 0.f, static_cast<float>(targetWidth));
++      const float t = std::clamp(static_cast<float>(src.y) * scaleY, 0.f, static_cast<float>(targetHeight));
++      const float r =
++          std::clamp(static_cast<float>(src.x + src.width) * scaleX, l, static_cast<float>(targetWidth));
++      const float b =
++          std::clamp(static_cast<float>(src.y + src.height) * scaleY, t, static_cast<float>(targetHeight));
++      exactRect = {l, t, r - l, b - t};
++    }
++  }
+   gfx::resolve_pass_into(copy.handle, rect, clearColor, clearAlpha, clearDepth, g_gxState.clearColor,
+-                         clear_depth_value(), texCopyFmt, g_gxState.pixelFmt);
++                         clear_depth_value(), texCopyFmt, g_gxState.pixelFmt, &exactRect);
+ }
+ 
+ void copy_disp(GXBool clear) noexcept {
+diff --git a/lib/gfx/encoding.cpp b/lib/gfx/encoding.cpp
+index 7f05dc6..d9c7719 100644
+--- a/lib/gfx/encoding.cpp
++++ b/lib/gfx/encoding.cpp
+@@ -252,7 +252,8 @@ void render(wgpu::CommandEncoder& cmd, FramePacket& frame, RenderPass& passInfo,
+   if (passInfo.resolveTarget) {
+     const auto& dstSize = passInfo.resolveTarget->size;
+     const bool needsConversion = tex_copy_conv::needs_conversion(passInfo.resolveFormat);
+-    const bool needsScaling = dstSize.width != static_cast<uint32_t>(passInfo.resolveRect.width) ||
++    const bool needsScaling = passInfo.resolveFractional ||
++                              dstSize.width != static_cast<uint32_t>(passInfo.resolveRect.width) ||
+                               dstSize.height != static_cast<uint32_t>(passInfo.resolveRect.height);
+     const bool isDepth = gx::is_depth_format(passInfo.resolveFormat);
+     if (isDepth && passInfo.msaaSamples > 1) {
+diff --git a/lib/gfx/frame_packet.hpp b/lib/gfx/frame_packet.hpp
+index a49f144..5e95038 100644
+--- a/lib/gfx/frame_packet.hpp
++++ b/lib/gfx/frame_packet.hpp
+@@ -95,6 +95,7 @@ struct RenderPass {
+   GXTexFmt resolveFormat = GX_TF_RGBA8;
+   GXPixelFmt resolveSourceFormat = GX_PF_RGBA6_Z24;
+   ClipRect resolveRect;
++  bool resolveFractional = false; // SWV: the copied region is not pixel-aligned: resolve with a filtered blit
+   Range resolveUniformRange;
+   wgpu::Texture snapshotColorDst;
+   wgpu::TextureView snapshotDepthDst;
+diff --git a/lib/gfx/recording.cpp b/lib/gfx/recording.cpp
+index c2e51f5..0d605c2 100644
+--- a/lib/gfx/recording.cpp
++++ b/lib/gfx/recording.cpp
+@@ -1050,7 +1050,7 @@ static void resume_pass_after_copy(const RenderPass& prevPass, ClipRect rect, bo
+ 
+ void resolve_pass_into(TextureHandle texture, ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth,
+                        Vec4<float> clearColorValue, float clearDepthValue, GXTexFmt resolveFormat,
+-                       GXPixelFmt sourceFormat) {
++                       GXPixelFmt sourceFormat, const Vec4<float>* exactRect) {
+   // Resolve current render pass
+   auto& prevPass = current_render_passes()[g_recorder.currentRenderPass];
+   prevPass.resolveTarget = std::move(texture);
+@@ -1059,9 +1059,23 @@ void resolve_pass_into(TextureHandle texture, ClipRect rect, bool clearColor, bo
+   prevPass.resolveSourceFormat = sourceFormat;
+   const auto srcW = static_cast<float>(prevPass.colorAttachments[SceneColorAttachmentIndex].size.width);
+   const auto srcH = static_cast<float>(prevPass.colorAttachments[SceneColorAttachmentIndex].size.height);
++  // SWV: at a non-integer content scale the logical copy rectangle does not fall on target pixels. Sampling the
++  // enclosing integer rectangle would rescale the picture a little on every copy (an EFB-feedback effect then
++  // shrinks towards the screen centre frame by frame), so sample the exact (fractional) rectangle instead.
++  float rx = static_cast<float>(rect.x), ry = static_cast<float>(rect.y);
++  float rw = static_cast<float>(rect.width), rh = static_cast<float>(rect.height);
++  prevPass.resolveFractional = false;
++  if (exactRect != nullptr) {
++    rx = exactRect->x();
++    ry = exactRect->y();
++    rw = exactRect->z();
++    rh = exactRect->w();
++    prevPass.resolveFractional = rx != std::floor(rx) || ry != std::floor(ry) || rw != std::floor(rw) ||
++                                 rh != std::floor(rh);
++  }
+   const tex_copy_conv::Uniforms uniforms{
+-      .offset = {static_cast<float>(rect.x) / srcW, static_cast<float>(rect.y) / srcH},
+-      .scale = {static_cast<float>(rect.width) / srcW, static_cast<float>(rect.height) / srcH},
++      .offset = {rx / srcW, ry / srcH},
++      .scale = {rw / srcW, rh / srcH},
+       .opaqueAlpha = !gx::efb_has_alpha(sourceFormat),
+   };
+   prevPass.resolveUniformRange = push_uniform(uniforms);
+diff --git a/lib/gfx/recording.hpp b/lib/gfx/recording.hpp
+index 15f52cd..0b7367d 100644
+--- a/lib/gfx/recording.hpp
++++ b/lib/gfx/recording.hpp
+@@ -115,7 +115,7 @@ PipelineRef pipeline_ref(const PipelineConfig& config);
+ 
+ void resolve_pass_into(TextureHandle texture, ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth,
+                        Vec4<float> clearColorValue, float clearDepthValue, GXTexFmt resolveFormat,
+-                       GXPixelFmt sourceFormat);
++                       GXPixelFmt sourceFormat, const Vec4<float>* exactRect = nullptr);
+ void copy_disp(ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth, Vec4<float> clearColorValue,
+                float clearDepthValue);
+ void clear_rect(ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth, Vec4<float> clearColorValue,

@@ -31,12 +31,14 @@
 //   --attack MULT         DEV: damage dealt by player units is multiplied by MULT (F6 toggles x10)
 //                         also: F7 toggles 4x fast-forward, F8 saves a screenshot to the current directory
 //   --sequence N          DEV: New Game starts game sequence N (e.g. 2001 = first SLG battle) instead of 1010
+//   --window WxH          DEV: initial window size (default 640x480); the 4:3 picture is letterboxed/pillarboxed
 //   --null                Dawn Null backend (no window output)
 //   --fast                no frame limiter (VIWaitForRetrace returns at once)
 //   --fast-from F[:HZ]    DEV: from frame F on, run at HZ frames per second (default 0 = no limiter): a
 //                         frame-scheduled --input start, then a faster state-driven --autobattle run. Movies and
 //                         voices still take real time, so unlimited mostly spins; 300 works well.
 // Environment: SWV_DATA (data root), SWV_TRACE (comma list of trace channels, see swv_trace.h).
+// DEV (not Windows): SIGUSR1 dumps the GX state of the next two presented frames (as SWV_DUMP_PRIMS does).
 #include <aurora/aurora.h>
 #include <SDL3/SDL_properties.h>
 #include <SDL3/SDL_events.h>
@@ -51,6 +53,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -72,6 +75,8 @@
 #endif
 
 extern "C" int swv_game_main(int argc, char** argv);
+extern "C" int swv_gfx_dump_was_frame(unsigned presented);  // platform/gfx/src/gx_vertex.cpp (DEV)
+extern "C" void swv_gfx_dump_request(unsigned n);           // platform/gfx/src/gx_vertex.cpp (DEV)
 extern "C" void swv_input_inject(unsigned hold_mask);  // platform/gfx/src/input.cpp
 
 #ifndef SWV_DEFAULT_DATA_ROOT
@@ -114,6 +119,7 @@ unsigned g_shotEvery = 0;
 std::string g_shotDir;
 unsigned g_maxFrames = 0;
 bool g_null = false;
+unsigned g_windowW = 640, g_windowH = 480;  // DEV --window WxH: initial window size
 std::atomic<bool> g_shuttingDown{false};
 
 bool is_dir(const std::string& p) {
@@ -279,7 +285,20 @@ extern "C" void GnkSetNextSequence(int);
 extern "C" void GnkChangeSequence(void);
 unsigned g_fastFrom = 0;  // DEV --fast-from F[:HZ]
 double g_fastHz = 0.0;
+#ifndef _WIN32
+// DEV: `kill -USR1 PID` dumps the GX state of the next 2 presented frames (like SWV_DUMP_PRIMS) and, with
+// --screenshot-every, saves them as dump_NNNNN.png: for scenes whose frame number is not known in advance.
+volatile std::sig_atomic_t g_dumpSignal = 0;
+void on_dump_signal(int) { g_dumpSignal = 1; }
+#endif
 void on_present(unsigned frame) {
+#ifndef _WIN32
+  if (g_dumpSignal) {
+    g_dumpSignal = 0;
+    std::fprintf(stderr, "[boot] SIGUSR1: dumping GX state from frame %u\n", frame);
+    swv_gfx_dump_request(2);
+  }
+#endif
   // DEV --sequence: let New Game's first ADV sequence (1010) start, then switch from it the way an ADV script
   // hands over to a battle (soft change, the ADV memory layout stays: the SLG sequences carry none of their own).
   static unsigned s_advFrames = 0;
@@ -296,6 +315,11 @@ void on_present(unsigned frame) {
     if (s.frame == frame) {
       screenshot(frame, s.path);
     }
+  }
+  if (!g_shotDir.empty() && swv_gfx_dump_was_frame(frame)) {  // DEV: frames dumped by swv_gfx_dump_request
+    char p[64];
+    std::snprintf(p, sizeof p, "/dump_%05u.png", frame);
+    screenshot(frame, g_shotDir + p);
   }
   if (g_shotEvery && frame % g_shotEvery == 0) {
     char p[64];
@@ -353,7 +377,7 @@ void on_present(unsigned frame) {
 void usage() {
   std::fprintf(stderr,
                "usage: sakurawars5 [--data DIR] [--frames N] [--screenshot F:PATH]... [--screenshot-every N:DIR]\n"
-               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--autobattle] [--sequence N] [--god] [--attack MULT] [--null] [--fast] [--fast-from F[:HZ]] [--lang N] [--save DIR]\n"
+               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--autobattle] [--sequence N] [--god] [--attack MULT] [--window WxH] [--null] [--fast] [--fast-from F[:HZ]] [--lang N] [--save DIR]\n"
                "  DIR is the disc's files/ directory (the one that contains DISK1/).\n");
 }
 } // namespace
@@ -445,6 +469,15 @@ int main(int argc, char** argv) {
       g_repeats.push_back(r);
     } else if (a == "--sequence") {
       g_devSequence = std::atoi(next().c_str());
+    } else if (a == "--window") {
+      const std::string v = next();
+      const auto x = v.find('x');
+      if (x == std::string::npos || std::atoi(v.c_str()) <= 0 || std::atoi(v.substr(x + 1).c_str()) <= 0) {
+        usage();
+        return 2;
+      }
+      g_windowW = static_cast<unsigned>(std::atoi(v.c_str()));
+      g_windowH = static_cast<unsigned>(std::atoi(v.substr(x + 1).c_str()));
     } else if (a == "--null") {
       g_null = true;
     } else if (a == "--autobattle") {
@@ -522,8 +555,8 @@ int main(int argc, char** argv) {
   }
   cfg.vsync = false;      // VIWaitForRetrace paces at 59.94 Hz
   cfg.emulateXfb = true;  // the game clears the EFB with a GXCopyTex right after GXCopyDisp
-  cfg.windowWidth = 640;
-  cfg.windowHeight = 480;
+  cfg.windowWidth = g_windowW;
+  cfg.windowHeight = g_windowH;
   cfg.logLevel = LOG_INFO;
   cfg.gxProcessingMode = GX_PROCESSING_THREAD;
   cfg.mem1Size = 0;  // MEM1/MEM2 are ours, at the Wii addresses
@@ -538,6 +571,9 @@ int main(int argc, char** argv) {
 
   // 5. graphics bridge
   swv_gfx_init();
+#ifndef _WIN32
+  std::signal(SIGUSR1, on_dump_signal);
+#endif
   swv_set_dcflush_hook(swv_gfx_invalidate_range);
   swv_gfx_set_exit_callback(on_window_close);
   swv_gfx_set_present_hook(on_present);

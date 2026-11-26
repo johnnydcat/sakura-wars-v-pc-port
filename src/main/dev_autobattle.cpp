@@ -31,6 +31,7 @@ unsigned g_quietFrom = 0, g_quietTo = 0;
 unsigned g_until = ~0u;  // --autobattle-until F: stop all automatic input from frame F  // --autobattle-quiet F:N: no automatic A presses in [F, F+N)
 
 extern "C" {
+void swv_gfx_dump_request(unsigned n);  // platform/gfx/src/gx_vertex.cpp (DEV)
 extern int gGnkSequenceId;
 extern void* gSlgWork;
 extern void* gSlgUnitSys;
@@ -211,6 +212,34 @@ SwvAutoInput step(unsigned frame) {
   const bool mesBusy = mes != nullptr && (rd<uint32_t>(mes, 4) & 0x80000000u) != 0;
   if (mesBusy) {
     me = nullptr;
+  }
+
+  // DEV SWV_DUMP_STATE=NAME:K[:CHARA[:TIMES[:FROM]]] (FROM: not before that frame): when a unit (of character id CHARA, default any player unit) has been
+  // in state NAME for K frames in a row, dump 2 frames of GX state (swv_gfx_dump_request) and save their
+  // screenshots as dump_NNNNN.png in the --screenshot-every directory; up to TIMES times (default 1).
+  {
+    static const char* spec = std::getenv("SWV_DUMP_STATE");
+    static char name[32];
+    static int need = 0, chara = -1, times = 1, run = 0, from = 0;
+    if (spec && !need) {
+      std::sscanf(spec, "%31[^:]:%d:%d:%d:%d", name, &need, &chara, &times, &from);
+      need = need > 0 ? need : 1;
+    }
+    if (spec && times > 0 && frame >= static_cast<unsigned>(from)) {
+      bool in = false;
+      for (int i = 0; i < n; ++i) {
+        if ((chara < 0 ? units[i].chara < 100 : units[i].chara == chara) && std::strcmp(sname(units[i].state), name) == 0) {
+          in = true;
+        }
+      }
+      run = in ? run + 1 : 0;
+      if (run == need) {
+        std::fprintf(stderr, "[auto] SWV_DUMP_STATE %s: dumping from frame %u\n", name, frame);
+        swv_gfx_dump_request(2);
+        --times;
+        run = 0;
+      }
+    }
   }
 
   if (frame % 120 == 0 && n) {

@@ -130,11 +130,38 @@ SWV_GAME(void, GXSetFog, (GXFogType type, GXColor color, f32 startz, f32 endz, f
 }
 
 // ---- transform
-PASS(void, GXSetProjection, (const void* mtx, GXProjectionType type), (mtx, type))
+// SWV_DUMP_PRIMS: the matrix calls also log the matrix contents (rows x 4 floats)
+static void gx_trace_mtx(const char* name, const void* mtx, int rows) {
+  if (!dump_prims_now()) [[likely]] {
+    return;
+  }
+  const f32* m = static_cast<const f32*>(mtx);
+  char buf[512], *p = buf, *e = buf + sizeof buf;
+  for (int i = 0; i < rows * 4 && p < e; ++i) {
+    p += std::snprintf(p, e - p, "%s%g", i % 4 ? " " : " |", m[i]);
+  }
+  std::fprintf(stderr, "[gx] %s mtx%s\n", name, buf);
+}
+SWV_GAME(void, GXSetProjection, (const void* mtx, GXProjectionType type)) {
+  gx_pre("GXSetProjection");
+  gx_trace_call("GXSetProjection", mtx, type);
+  gx_trace_mtx("GXSetProjection", mtx, 4);
+  GXSetProjection(mtx, type);
+}
 PASS(void, GXSetProjectionv, (const f32* p), (p))
-PASS(void, GXLoadPosMtxImm, (const void* mtx, u32 id), (mtx, id))
+SWV_GAME(void, GXLoadPosMtxImm, (const void* mtx, u32 id)) {
+  gx_pre("GXLoadPosMtxImm");
+  gx_trace_call("GXLoadPosMtxImm", mtx, id);
+  gx_trace_mtx("GXLoadPosMtxImm", mtx, 3);
+  GXLoadPosMtxImm(mtx, id);
+}
 PASS(void, GXLoadNrmMtxImm, (const void* mtx, u32 id), (mtx, id))
-PASS(void, GXLoadTexMtxImm, (const void* mtx, u32 id, GXTexMtxType type), (mtx, id, type))
+SWV_GAME(void, GXLoadTexMtxImm, (const void* mtx, u32 id, GXTexMtxType type)) {
+  gx_pre("GXLoadTexMtxImm");
+  gx_trace_call("GXLoadTexMtxImm", mtx, id, type);
+  gx_trace_mtx("GXLoadTexMtxImm", mtx, type == GX_MTX2x4 ? 2 : 3);
+  GXLoadTexMtxImm(mtx, id, type);
+}
 PASS(void, GXLoadPosMtxIndx, (u16 idx, u32 id), (idx, id))
 PASS(void, GXLoadNrmMtxIndx3x3, (u16 idx, u32 id), (idx, id))
 PASS(void, GXSetViewport, (f32 l, f32 t, f32 w, f32 h, f32 n, f32 f), (l, t, w, h, n, f))

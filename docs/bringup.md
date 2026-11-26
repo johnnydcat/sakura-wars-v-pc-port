@@ -740,3 +740,189 @@ with "Produced invalid SPIRV". `runredir.sh` (redirect.py wrapper) is kept for r
 - Kept screenshots (scratchpad `runs/keep/`): `battle_C_60000.png`, `battle_C2_100800_subaru.png`,
   `battle_phase_end_event_62400.png`, `battle_aerial_72000.png`, `battle_boss_88800.png`,
   `battle_F_aerial_300000.png`, `ep1_intermission_menu.png`; `runs/after_event_40200.png`, `runs/hang_36000.png`.
+
+## Session 8 — ai
+
+### Fixed: CPU units (enemies and CPU-controlled allies) never attacked — narrow return value read as a full word
+**Symptom** (battle 2001, user report): enemies and the allies before they become controllable only guard / yell /
+end their turn; on the Wii they move to a target and attack.
+
+**Trace** (TEMP `OSReport` in `fn_801C6F0C` and `SlgThinkCtrl_SelectTarget`, text_801C61A4.cpp, removed): the target
+list is filled (`f280` = 4..8 entries with sane scores), `SlgThinkCtrl_SelectTarget` finds a cell and a path
+(`result=1`, `found->fC == 1`), `CanSelect(3)` is 1 — and the attack think is still not added, so the code falls
+through to `block_123` (YELL / GUARD by percentage) and END_TURN.
+
+**Root cause.** The test is `(u32)value >= self->SelectCost(3)`: vtable slot 0x54 of the think controller, read as
+`u32` (PPC: `bctrl; cmplw r28, r3`). The function in the slot, `SlgThinkCtrl_GetThinkCost`, is declared `s16`. mwcc
+returns a narrow integer extended to all of r3 (`li r3, 1`). i386 clang only defines the low half in the callee
+(`mov $0x1, %ax`) and leaves the extension to a call site that knows the type is narrow; this call site reads the
+whole of eax, whose high half is stale. The cost of an attack was therefore some huge number and `value >= cost`
+never held. (Costs 5 and 7, guard and yell, come from a `movswl` load + `idiv` and happened to be whole.)
+
+**Fix** (decomp, `#ifdef TARGET_PC`): `SlgThinkCtrl_GetThinkCost` returns `s32` on PC. That covers the vtable call
+and the Thinker overrides that forward to it declared `M2C_UNK`/`s32` (Doukoku1Custom1, Ahab, Tn2, EntAx); the
+overrides that declare it `s16` keep working (they truncate and extend).
+
+**New scan: `tools/narrow_return_scan.py BUILD_DIR`** (class: *definition returns i1/i8/i16, a caller reads i32*;
+neither `abi_check.py` nor `indirect_call_scan.py` distinguishes integer widths). -O0 IR of all game TUs:
+D = direct calls that use a wide result of a narrow-returning function, I = narrow-returning functions whose
+address is taken (vtables, tables: review by hand). Before: `SlgThinkCtrl_GetThinkCost` (I), plus **D 26 / I 1**
+elsewhere, all fixed the same way (definition returns the full word on PC):
+
+| function | was | call sites reading a word | effect on PC before |
+|---|---|---|---|
+| `IzPadClient_GetRawAxis` (text_8037EDD0.cpp; also `IzPadClient_vtbl` slot) | `s16` | `GnkPadClient_GetAxis` (returns it as s32), `GnkPadClient_Update` (casts to s16: fine) | real: PPC `lha` sign-extends, PC emitted `movzwl`, so a negative raw axis came back as 65xxx from `GnkPadClient_GetAxis` |
+| `IzPadClient_GetDeviceType` (same file) | `u8` | `MrsPad_GetDeviceType`, text_801732D0.c (SLG pad) | latent (callee happened to `movzbl`) |
+| `IzTexInfo_GetWidth` / `_GetHeight` (text_80398158.c) | `u16` | 18 sites (Abk actions 611/613, MrsFaceObjParts_Draw, HyTexUnit_*, HySystem_BeginRenderTexture, ...) | latent (`movzwl`) |
+| `HyCallback_RegisterRetrace` (text_80370188.c) | `u16` | `GnkVSyncInit` | latent |
+| `AmvEvent_GetEventCount` (text_801EE264.cpp) | `u8` | `AmvConductor_SaveHsl` | latent |
+
+After: **D 0, I 0**; `abi_check.py --O0` 0, `indirect_call_scan.py` A 0 / B 0 / C 0. `main.dol` sha1 unchanged.
+
+**Verified** (`--sequence 2001 --autobattle --god`, no `--attack`; runs f3 and g1, 36k / 42k frames):
+- `[SLG][State]`: CPU allies (units 1-3, chars 3/6/7) go BEGIN_TURN → MOVE → LOCKON → ATK_NORMAL / ATK_SPECIAL and
+  destroy enemies; enemies (chars 100/102, units 6, 8, 9, 10, 11, 12) go LOCKON → ATK_NORMAL, units 10 and 11 with
+  MOVE first. GUARD still occurs when no target can be reached from a cell in move range
+  (`SlgThinkCtrl_SelectTarget` returns 0). Before the fix: 0 attack states for any unit but the player's.
+- `[cheat] hit: char 100/102 -> char 1/3/6/7, HP change -10..-19 -> 0`: 21 lines per run; the player unit's HP
+  field stays 88 for the whole run, so god mode's zero-damage path works for enemy hits.
+- Frames (every 40): enemy turn camera, the 1-2-3 hit counter of its normal attack, ranged hits on the player unit,
+  a melee enemy next to the player's STAR.
+- The player unit (autoplay: MOVE, LOCKON, ATK_NORMAL, ATK_SPECIAL from the wheel) behaves as before. The wheel's
+  Healing / Defense / Joint entries were not exercised by the autoplay.
+- Not compared in Dolphin (the cause is unambiguous in the PPC asm).
+
+Dev-run note: the fixed `--input` times of `tools/dev_runs/argsf.txt` for the "advice?" prompt miss when the machine
+is loaded (the prompt came 250 frames early and autoplay's A took "Please do!", twice). Robust variant used here:
+`--autobattle-quiet 13900:2100` plus, every 60 frames from 13900 to 15940, `down`, `down` (+12), `a` (+24).
+
+## Session 8 — r2d
+
+2D / story-scene rendering (user reports A–F, episode 1). Nothing committed. Run dir: `<scratchpad>/runs_r2d`
+(scripts in `runs_r2d/scripts`, own headless weston displays). Decomp `main.dol` SHA-1 unchanged
+(`bcac2ab2…`), `build-g` builds.
+
+Reproduction without the battle: the "translucent characters after the battle" scenes are simply the first
+*night* scenes of the episode. `--sequence 1013` (argsb inputs, `--autobattle --fast-from 12000:300`) shows the
+garden party from frame ~12600; `--sequence 1011` has a CG with its transitions (CG out at ~13460).
+
+### D + C: `MrsPalette_Apply` read the R,G,B,A palette bytes as a native word (decomp, fixed)
+ADV planes (standing characters, CGs, close-ups) tint their 256-colour palette on the CPU before
+`HyPaletteUnit_SetColors`: `MrsPalette_Apply` (text_80092DF0.c), modes 1 (per-channel gamma + gain: the night
+tint), 2 (negative), 3/5/6 (grey / tinted grey), 4 (flat). Palette entries are `R,G,B,A` bytes in memory
+(`HyPaletteUnit_SetColors` reads them bytewise), and the function loads each as a `u32` and uses
+`c >> 24` = R … `c & 0xFF` = A (preserved). On x86 the word is `A,B,G,R`: the tint tables were applied to
+A, B, G and R was kept. Night tint → alpha scaled by the red gain (0.47): **translucent characters (D)**;
+negative → alpha inverted, red kept: **Ratchet red on cyan (C)**.
+Fix (`#ifdef TARGET_PC`): `MRSPAL_BE()` = `__builtin_bswap32` on every entry load and store of modes 1–6.
+Verified: 1013 garden party, Sunnyside and Ratchet opaque with the blue night tint (frames 12600–13500); the
+mid-battle close-up of Ratchet is a clean negative (blue hair, pale background; run B5 frame 46080).
+The same class in `GnuWipeTexture_Update` (`f274[...] = r << 24`, a palette built as words for
+`HyPaletteUnit_SetColors`) was **not** changed: no texture wipe occurs in episode 1 (all `MrsWipe` there are
+type 1, fade), so it could not be checked; on the Wii that word is `[r,0,0,0]` = R, on x86 it lands in A.
+
+### GS ALPHA / CLAMP words of model materials were read in the wrong word order (decomp, fixed) — SHARED, affects 3D
+`IzVu_SetGsAlpha` / `IzVu_SetGsClamp` (text_803A36C0.c) take the PS2 GS register as a `u64` and index its
+`u32 w[2]` view with `w[0]` = high word. `SwapU64` is the identity on PC, so `w[0]` is the low word there:
+`IzVu_ConvertGsAlpha(high, low)` got the halves exchanged, no `case` ever matched and **every model material
+fell to the default blend (SRCALPHA, INVSRCALPHA)**; `IzVu_SetGsClamp` took WMT from the high word, so the
+T wrap mode was always table[0]. Fix: `w[SWV_W64HI]`, `w[SWV_W64LO]`. This changes blending (additive etc.) and
+T wrapping of all `IzModel` materials, including the 3D battle (r3d's area); battle frames of run B5 look
+plausible (glows/explosions additive), no regression seen in ~70k frames.
+
+### F: aspect ratio (platform/gfx/src/vi.cpp, main.cpp)
+The game configures a 640x480 EFB/XFB (`VIConfigure` with the unmodified NTSC mode, `GXSetDispCopySrc
+0,0,640,480`, Y scale 1) and draws into the viewport `0,16,640,448`: the 16-line bars above and below are part
+of the picture, and the display is 4:3. aurora already letterboxes/pillarboxes and maps the pointer through
+the same rectangle (`AURORA_VIEWPORT_FIT`, `wpad::map_pointer`), but only once a policy has been set; without
+it the content framebuffer takes the window's shape (stretch). `swv_gfx_init` now calls
+`AuroraSetViewportPolicy(AURORA_VIEWPORT_FIT)`. New dev option `--window WxH`. Verified by screenshots at
+1236x1010 (picture 1236x927, centred) and 1400x600 (800x600, centred); `--screenshot*` unchanged. The pointer
+mapping was read in the code only, not exercised.
+
+### A: CG / pose transitions (aurora patch `cmake/patches/aurora-0003-exact-efb-copy-rect.patch`)
+All `MrsWipe` of 1011–1013 are `GnuWipeFade`: after `Capture` the wipe draws **the previous frame** (the
+per-frame EFB copy of `IzGxCopyEfbToTexture`, 640x448 from y=16) as a full-screen quad, opaque while the scene
+is rebuilt and then with a per-frame alpha ratio: a feedback loop, not a stored snapshot. It must map 1:1.
+At a content scale that is not an integer (any window but 640x480 multiples) aurora copied the enclosing
+integer rectangle (`floor`/`ceil` of the scaled source) into a texture of the rounded size, e.g. 867 rows
+into 865 at 1236x927: every iteration shrinks the held picture towards the centre (measured with the wipe
+alpha forced to 255 in gdb: after ~14 iterations a strip of the new scene shows at the top). Before the
+aspect fix the window's two axes had different scales, each with its own rounding; the user's "squish at the
+centre" was not reproduced in exactly their window state, only this mechanism at 1236x1010 with FIT. Fix: `GXCopyTex` passes the unrounded rectangle,
+the resolve samples exactly it (filtered blit when it is fractional). Same test after the fix: the held CG
+stays put (top rows unchanged). At 640x480 the path is byte-identical (integer rect, plain copy).
+Not emulated and not checked in Dolphin: the original's "goes off up left". A plausible source is the
+console's pixel-centre offset in such a 1:1 feedback loop (from memory: GX samples slightly off the texel
+centres, so each iteration shifts the old picture by a fraction of a pixel); here the fade is stationary.
+
+### B: radio portraits (NOT fixed)
+The portrait disc of radio lines is: a lit model with a 16x16 texture, material (0,0x33,0x66,0xff) — the
+portrait sprite (128x128 C8) — a noise model (64x64 C4, material alpha 0x7f) — a scan-line model
+(32x32 C4 with a 16-entry RGB5A3 palette: indices 14/15 = opaque grey/white lines, entries 0–13 opaque black;
+material (0,0x4c,0x99,0xff)). All are drawn with (SRCALPHA, INVSRCALPHA); the last one is opaque and covers
+the portrait. Ruled out: the palette fix above (other path), the GS ALPHA word order (still normal blend
+after the fix: the register probably has a FIX value, which the game's own switch does not match either),
+the 16-bit CLUT conversion (`IzTexConv_ConvertClut` is endian-correct; TLUT and texels dumped). Open
+candidates: the draw order / Abk depth of the scan-line layer against the portrait (`AbkScene_Draw`,
+`depth = attr.f42 + scene->f90->f38`; the three effect layers come from `AdvSetFaceEffect`, kinds 1–3), or an
+Abk alpha track of that model that is not applied (its material alpha is a constant 0xff here).
+Tools left for this: `kill -USR1 <pid>` dumps the GX state of the next two frames (main.cpp), the dump now
+prints projection / position / texture matrices, whole palettes of ≤16 entries and the first tile of small
+C4 textures; `runs_r2d/scripts/watch_blue.py` sends the signal when the blue disc is on screen (the event
+frame is not deterministic).
+
+### E: tile seams in a larger window (NOT fixed, narrowed down)
+Reproduced at 1236x1010 in the "Taiga carries Ratchet" CG (run B6, frame 48900): one-pixel lines exactly on
+the 64-texel tile borders (window x = 123.6·n), not at 640x480. The seam pixel is about a 50 % mix of the tile
+and whatever lies below, i.e. the tile edge is half transparent there; the tiles are separate 64x64 C8
+textures drawn with uv 0..1, linear filter, CLAMP (bridge and aurora sampler checked), no MSAA. Not found:
+where the edge alpha comes from at fractional scales. The GS CLAMP fix above does not touch these (2D planes
+do not use model materials).
+
+## Session 8 — r3d (3D battle rendering: booster flames, afterimage flash, reflectivity)
+
+Reference: Dolphin on a headless weston display, private user dir, pipe input (`Pipes/pipe1`, needs
+`[Input] BackgroundInput = True`), GDB stub (`[General] GDBPort`, start with `-d`). There is a save on the image, so
+A-mashing lands in ADV 1011; writing `gGnkNextSequenceId` (0x8056EC68) = 2001 and `GnkAssistPermanence +0x60` = 1
+(`gGnkRootTask`(0x8056FD14)`->f44`) through the stub jumps to the first battle, like `--sequence`. Scripts are in the
+scratchpad only (`runs_r3d/dstart.sh, gdbd.py, dbattle.sh`). Dolphin's stub: `m`/`M`/`Z0` work, a reply may be
+preceded by a stale `T05` stop packet.
+
+### 1. Booster flames replaced by a disc — FIXED (root cause: big-endian f32 vectors kept as C strings)
+The flame is an Abk effect (model objects with actions 62/150/205...). Action 150 (billboard, `fn_8005EB34`,
+text_8005E9F0.c) rotates the object so that its forward axis `lbl_803B7BA8` faces the camera. That constant is
+`u8[16] = "\0\0\0\0\0\0\0\0?\200"`, i.e. the BE bytes of `{0, 0, 1.0f, 0}`; on x86 it read as a denormal, the
+quaternion was garbage/identity and every billboarded effect quad kept its model orientation (flame cards seen
+face-on as discs behind the nozzles, glow cards edge-on). `tools/be_tables.py` only knows `{...}` initialisers, so
+string-initialised byte arrays were never audited. Fix (decomp, `#ifdef TARGET_PC`, LE byte order):
+`lbl_803B7BA8` (text_8005E9F0.c, action 150), `lbl_803B7AF8`/`lbl_803B7B08` (text_80029178.c, action 612),
+`lbl_803B7B58` (text_80038B54.cpp, action 101), `GnkDebugCameraUpVector` (text_8006633C.cpp),
+`lbl_803BC268` (text_800F0654.cpp, `{0, 0, 146.0f, 0}`), and the BE s32 momlist id lists `lbl_803B9FB0`/`lbl_803B9FD4`
+(text_800D1A60.cpp, read by `fn_800D8C1C` until -1: on PC the loop never found its ids/terminator).
+Scan used: every `u8/char name[] = "..."` with control bytes (30 hits, 6 binary) and every unconverted
+`u8 name[] = {...}` whose BE words look like floats/small ints (3 hits, 2 real). Verified: PC frames while a unit
+moves now show the orange glow at the nozzles instead of discs, same look as Dolphin's dash frames.
+Not a cause (checked): draw mode 4 / `f90 = 30` items are skipped by `IzMaterial_Apply` on the Wii too
+(breakpoint at 0x80389E78 hit in Dolphin; `fn_8038A7F0` is not reached there either).
+
+### 2. Afterimage white flash — NOT root-caused by me
+Nothing in the colour paths I checked is wrong (GXSetChanMatColor/AmbColor/TevColor/TevKColor values and byte order
+in the dump are sane; K0/K1/K3 = ffff0000/0000ffff/40000000 equal the Wii's RAM). r2d's `IzVu_SetGsAlpha` fix
+(every IzModel material used to fall back to SRCALPHA/INVSRCALPHA) changes exactly this kind of effect; frames of
+Subaru's moves from a build with it show bright white-violet translucent copies, but I did not get a matching
+Dolphin capture of Subaru's dash, so this is unconfirmed.
+
+### 3. Reflectivity — no difference found in the scene compared
+Same view (tutorial prompt, three STARs) in Dolphin and on PC with the current tree: env-map strength is the same
+to the eye. Checked: env texture (C8 + RGB5A3 TLUT) decodes to the same image as Dolphin's dump; K3.r = 0x40 on
+both; forcing K3 = 0 / 0xff gives the same no-env / full-chrome pictures on both; aurora's generated shader is
+`mix(prev, env, K3.r)` with texgen NRM * TEXMTX5 as programmed. The user's shots predate r2d's blend fix; the aerial
+phase (shot 006) was not re-checked.
+
+### Dev tooling added (small, platform/gfx + src/main; shared GX state handling is not changed)
+- `SWV_DUMP_PRIMS=N-M` (frame range); `swv_gfx_dump_request(n)` / `swv_gfx_dump_active()`.
+- `SWV_DUMP_STATE=NAME:K[:CHARA[:TIMES[:FROM]]]` (--autobattle): when a unit has been in SLG state NAME for K
+  frames, dump two frames of GX state and save `dump_NNNNN.png` in the --screenshot-every dir.
+- `SWV_DUMP_TEX=DIR`: with a dump active, write raw texel/TLUT data of every loaded texture (decode offline);
+  16-bit TLUTs print their first 24 entries.
