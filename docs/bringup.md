@@ -462,3 +462,110 @@ presses do nothing.
   `PadWait`, `ClearClick`, `GetClickCountAll`.
 - So this is probably a LIPS / timed-choice prompt whose UI or input never comes up: possibly the pointer-click
   kind, or the analog kind.
+- B in LOCKON, checked against the PPC asm of the unit input handler `fn_801A4B90` (text_801A3E10.cpp). All its
+  pad tests load the low word of the u64 trigger/hold masks (`lwz 0x84` / `0x7c`, the PC's native u64 low half,
+  as the decomp has it):
+  - trigger bits 1/2: wheel up/down;
+  - trigger bits 4/8: switch target;
+  - 0x200040: YELL;
+  - 0x300: GUARD;
+  - A 0x100010: confirm, refused while B (hold 0x20) is held.
+  
+  There is no B-trigger test (`rlwinm …,26,26` appears only on the hold word), so B is not a cancel on the Wii
+  either; it is the dash modifier. The way out of a lock-on is the stick (RequestState MOVE, if the move gauge
+  allows) or Minus → End Turn. See docs/controls.md for the default keyboard and gamepad bindings.
+
+## Session 6 (interrupted)
+
+Stopped for a machine reboot. Nothing from this session is committed. Decomp: no changes (all TEMP
+instrumentation removed). Port: this section, `docs/controls.md`, and the helper scripts in `tools/` listed
+below.
+
+### Mid-battle event hang (`slg_ev0102.asd`, first battle, sequence 2001): established so far
+- **Trigger.** It fires mid-battle at ~frame 30000 in two `--autobattle` runs (A6, A8). The battle's path is
+  timing-dependent: in another run it had not fired by frame 37000.
+- **What happens.** At the event start:
+  - all units are released;
+  - `slg_ev_00_rache.msb` (MSCR script + strings) and `slg_ev0102.asd` load;
+  - "(PILM)/MARS:Lipsync id'2001' read succeed";
+  - BGM 10 starts.
+  The event then plays: Garan appears, Cheiron says "What is that?!", and Subaru's STAR is hit.
+- **The hang.** At ~34200 a message window opens with a portrait (brown-haired character) and **no text**. The
+  scene then holds on Subaru's damaged STAR indefinitely (16k+ frames). Effects keep animating, and A presses
+  do nothing.
+- **Abk players are not what blocks it.** All are looping with no time limit (`lim -1`) and no pending event
+  callbacks; a temporary print in `AbkPlayer_Update` showed this.
+- **The SLG event-script layer is not waiting either** (`SlgEventScrInst*`). A gdb dprintf trace over all 143
+  `SlgEventScrInst*` functions showed only the usual per-frame polls (CheckState, GetActive*, ...) and no Abs
+  wait commands.
+  - Caveat: in that gdb run the event itself had not fired yet, so this must be re-done while hung.
+- **The msb** contains the LIPS choice texts ("(Save the Captain!)", "I can't abandon my teammates!", ...) and
+  script function names `PadWait`, `ClearClick`, `GetClickCountAll`, `GetClickCountPackage`. Candidates:
+  - a click/mash or pointer LIPS waiting for input that the PC never delivers (pointer/IR or shake);
+  - or the message whose text failed to load or look up. The lead's point: the text should appear *before* any
+    choice, so the empty window is itself a symptom.
+- **Not yet done.** Identify the pending MSCR command. A per-instruction trace was being run when the session
+  stopped. The place to hook it is `ScrHandle_ExecInstruction` (decomp `text_800A2FC0.c`), right after
+  `p->f298 = value;`. Print `code`, `value` and the command name at `*(u8 **)((u8 *)p + 0x2B0) + 0xC`, gated on
+  `gGnkSequenceId >= 2000`. This logs each script instruction once when it starts; the last one logged before the
+  hang is the pending command.
+
+### B in LOCKON: settled from the PPC asm (`fn_801A4B90`, text_801A3E10.cpp)
+All pad tests in the unit input handler read the low word of the u64 pad masks (`lwz 0x84` trigger, `lwz 0x7c`
+hold), the same as the decomp's u64 tests on PC:
+- trigger bits 2 / 1: rotate the action wheel (D-pad);
+- 8 / 4: switch target;
+- 0x200040: YELL;
+- 0x300: GUARD;
+- A 0x100010: confirm, refused while hold 0x20 (B) is held;
+- the stick: back to MOVE when the move gauge allows.
+
+There is no B-trigger test on the Wii either (`rlwinm …,26,26` occurs only on the hold word), so B is the dash
+modifier, not cancel. The turn menu is Minus (Classic X). The button mapping per device is checked in
+`IzPadServer_MapButtons`, including the PC word order of its u64 state at 0x10. See `docs/controls.md` (new) for
+the full default keyboard and gamepad mapping and the battle roles.
+
+### State of the other items
+- **Motion-mask fix.** Committed earlier (`HyMotionData_Load`). The episode 2 3D map and the event models were
+  NOT yet re-checked after it.
+- **ASan pass.** The CMake options exist (`SWV_GAME_EXTRA_FLAGS`, `SWV_EXE_EXTRA_LINK_FLAGS`). `build-asan` was
+  configured and then deleted, never built.
+- **Battle completion.** Not reached: it is blocked by the event hang.
+
+### Resuming (commands)
+Helper scripts are now in the repo:
+- `tools/localsize_scan.py`: stack-local-size scan over LLVM IR. To make the IR: take the `swv_game` compile
+  commands from `ninja -C build-g -t commands sakurawars5`, replace `-O2 -g` with
+  `-O1 -fno-inline-functions -fno-inline -g0 -emit-llvm -S`, and send `-o` to `DIR/NNNN.ll`. Then run
+  `python3 tools/localsize_scan.py DIR`. Expected result: 0 findings.
+- `tools/fcscan.py`: FourCC constant classifier over `src/`.
+- `tools/dev_runs/`:
+  - `runlong.sh NAME FRAMES SHOT_EVERY ARGS...`: fresh save; screenshots and log in `$SWV_RUN_DIR`, default
+    `/tmp/swv_runs`.
+  - `runsave.sh`
+  - `gslg3.sh NAME FRAMES GDBSCRIPT ARGSFILE [ARGS]`: gdb run, adds `--sequence 2001`.
+  - `redirect.py` / `w1_run.sh`: composite-redirect so a covered window still screenshots.
+  - `dectex.py`
+  - `g10.gdb`: dprintf on all `SlgEventScrInst*` functions.
+  - Input files:
+    - `args40.txt`: New Game, A until frame 16000.
+    - `argsb.txt`: New Game, A until frame 11600.
+    - `argse.txt`: argsb + A every 60 frames to 22400.
+    - `argsf.txt`: argsb + autobattle, with the tutorial prompt answered "No thanks".
+
+Reproduce the hang (~9 min real time):
+`tools/dev_runs/runlong.sh A 45000 600 $(cat tools/dev_runs/argsb.txt) --autobattle --sequence 2001`
+Then look for `ev0102` in `$SWV_RUN_DIR/A.log`, and for the frozen view of Subaru's STAR in `shots_A/` from
+~frame 34000.
+
+Next steps, in order:
+1. Add the ScrHandle_ExecInstruction trace above and reproduce. Find the pending MSCR command and why its message
+   text is empty: the message id or label lookup in the msb, FourCC or offset handling, or a dropped argument.
+   Compare with the ADV LIPS path, which works in episode 2.
+2. If it is a click/mash LIPS, check its input path on PC (pointer/IR, shake) through the bridge.
+3. Finish the battle, then the results screen, then back to ADV.
+4. Re-check the episode 2 3D map and event model animation.
+5. ASan: `cmake -S . -B build-asan -G Ninja -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/toolchain-i686-linux.cmake
+   -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DSWV_GAME_EXTRA_FLAGS=-fsanitize=address;-fsanitize-recover=address;
+   -fno-omit-frame-pointer" -DSWV_EXE_EXTRA_LINK_FLAGS=-fsanitize=address`. Run with
+   `ASAN_OPTIONS=halt_on_error=0`. This rebuilds Dawn etc.; build-g is 3 GB.
