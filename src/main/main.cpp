@@ -27,9 +27,15 @@
 //                         story text; input only, see src/main/dev_autobattle.cpp
 //   --autobattle-until F  DEV: --autobattle stops feeding input from frame F
 //   --autobattle-quiet F:N  DEV: no automatic A presses in frames [F, F+N)
+//   --god                 DEV: player units take no damage in battles (F5 toggles while playing)
+//   --attack MULT         DEV: damage dealt by player units is multiplied by MULT (F6 toggles x10)
+//                         also: F7 toggles 4x fast-forward, F8 saves a screenshot to the current directory
 //   --sequence N          DEV: New Game starts game sequence N (e.g. 2001 = first SLG battle) instead of 1010
 //   --null                Dawn Null backend (no window output)
 //   --fast                no frame limiter (VIWaitForRetrace returns at once)
+//   --fast-from F[:HZ]    DEV: from frame F on, run at HZ frames per second (default 0 = no limiter): a
+//                         frame-scheduled --input start, then a faster state-driven --autobattle run. Movies and
+//                         voices still take real time, so unlimited mostly spins; 300 works well.
 // Environment: SWV_DATA (data root), SWV_TRACE (comma list of trace channels, see swv_trace.h).
 #include <aurora/aurora.h>
 #include <SDL3/SDL_properties.h>
@@ -236,9 +242,43 @@ void screenshot(unsigned frame, const std::string& path) {
   std::fprintf(stderr, "[boot] screenshot frame %u -> %s (%s)\n", frame, path.c_str(), rc == 0 ? "ok" : "FAILED");
 }
 
+// DEV cheats (src/main/dev_cheats.cpp) and hotkeys: F5 god mode, F6 attack x10, F7 fast-forward, F8 screenshot
+extern "C" int g_swvDevGod;
+extern "C" float g_swvDevAttack;
+extern "C" void swv_dev_cheat_toggle(int which);
+void dev_hotkeys() {
+  static bool was[4] = {};
+  static bool ff = false;
+  static unsigned shotNo = 0;
+  const bool* keys = g_null ? nullptr : SDL_GetKeyboardState(nullptr);
+  if (keys == nullptr) {
+    return;
+  }
+  const SDL_Scancode code[4] = {SDL_SCANCODE_F5, SDL_SCANCODE_F6, SDL_SCANCODE_F7, SDL_SCANCODE_F8};
+  for (int i = 0; i < 4; ++i) {
+    const bool down = keys[code[i]];
+    if (down && !was[i]) {
+      if (i < 2) {
+        swv_dev_cheat_toggle(i);
+      } else if (i == 2) {
+        ff = !ff;
+        swv_gfx_set_retrace_rate(ff ? 240.0 : 59.94);
+        std::fprintf(stderr, "[cheat] fast-forward %s\n", ff ? "ON (4x)" : "off");
+      } else {
+        char p[64];
+        std::snprintf(p, sizeof p, "sakurawars5_%03u.png", shotNo++);
+        screenshot(0, p);
+      }
+    }
+    was[i] = down;
+  }
+}
+
 extern "C" int gGnkSequenceId;
 extern "C" void GnkSetNextSequence(int);
 extern "C" void GnkChangeSequence(void);
+unsigned g_fastFrom = 0;  // DEV --fast-from F[:HZ]
+double g_fastHz = 0.0;
 void on_present(unsigned frame) {
   // DEV --sequence: let New Game's first ADV sequence (1010) start, then switch from it the way an ADV script
   // hands over to a battle (soft change, the ADV memory layout stays: the SLG sequences carry none of their own).
@@ -248,6 +288,9 @@ void on_present(unsigned frame) {
     GnkSetNextSequence(g_devSequence);
     GnkChangeSequence();
     g_devSequence = 0;
+  }
+  if (g_fastFrom && frame == g_fastFrom) {
+    swv_gfx_set_retrace_rate(g_fastHz);  // DEV --fast-from: HZ frames per second (0: no limiter) from here on
   }
   for (const auto& s : g_shots) {
     if (s.frame == frame) {
@@ -259,6 +302,7 @@ void on_present(unsigned frame) {
     std::snprintf(p, sizeof p, "/frame_%05u.png", frame);
     screenshot(frame, g_shotDir + p);
   }
+  dev_hotkeys();
   unsigned hold = 0;
   for (const auto& p : g_presses) {
     if (frame >= p.frame && frame < p.frame + p.len) {
@@ -309,7 +353,7 @@ void on_present(unsigned frame) {
 void usage() {
   std::fprintf(stderr,
                "usage: sakurawars5 [--data DIR] [--frames N] [--screenshot F:PATH]... [--screenshot-every N:DIR]\n"
-               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--autobattle] [--sequence N] [--null] [--fast] [--lang N] [--save DIR]\n"
+               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--autobattle] [--sequence N] [--god] [--attack MULT] [--null] [--fast] [--fast-from F[:HZ]] [--lang N] [--save DIR]\n"
                "  DIR is the disc's files/ directory (the one that contains DISK1/).\n");
 }
 } // namespace
@@ -413,8 +457,17 @@ int main(int argc, char** argv) {
       const auto c = v.find(':');
       swv_autobattle_quiet(static_cast<unsigned>(std::atoi(v.substr(0, c).c_str())),
                            c == std::string::npos ? 0u : static_cast<unsigned>(std::atoi(v.substr(c + 1).c_str())));
+    } else if (a == "--god") {
+      g_swvDevGod = 1;  // DEV: player units take no damage
+    } else if (a == "--attack") {
+      g_swvDevAttack = static_cast<float>(std::atof(next().c_str()));  // DEV: player damage multiplier
     } else if (a == "--fast") {
       fast = true;
+    } else if (a == "--fast-from") {
+      const std::string v = next();  // F[:HZ]
+      const size_t c = v.find(':');
+      g_fastFrom = static_cast<unsigned>(std::atoi(v.substr(0, c).c_str()));
+      g_fastHz = c == std::string::npos ? 0.0 : std::atof(v.substr(c + 1).c_str());
     } else if (a == "--lang") {
       swv_sc_set_language(std::atoi(next().c_str()));
     } else if (a == "--save") {

@@ -10,6 +10,11 @@
 //     +0x03B4  u32               unit count
 //     +0x30AC  f32[4]            last stick direction in world space (SlgPadSys_CalcStick output; used to
 //                                calibrate the camera yaw)
+//   gSlgUnitSys +0x80           SlgArmsCommandMenu * (the Minus turn menu)
+//     +0x4C  s32                 menu state: 0 closed, 4 selecting, 5.. a child window opening/open
+//     +0x50  s32                 cursor: 1 Return, 2 End Turn, 3 Information, 4 Situation
+//   MrsGetUnit(0x1000) +0x04    u32 flags of the message-window unit; bit 31 = busy (printing / waiting for A),
+//                               the same test AdvScrInst_Print uses to wait for its message
 //   SlgUnit
 //     +0x070..0x07E s16[8]      stat block (logged; HP candidates)
 //     +0x0090  s32               unit index (the "Unit:%d" of the [SLG][State] log)
@@ -19,6 +24,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 unsigned g_quietFrom = 0, g_quietTo = 0;
@@ -27,6 +33,8 @@ unsigned g_until = ~0u;  // --autobattle-until F: stop all automatic input from 
 extern "C" {
 extern int gGnkSequenceId;
 extern void* gSlgWork;
+extern void* gSlgUnitSys;
+int MrsGetUnit(int id);  // the game's own unit lookup (a pure search of gMrsUnitManager)
 }
 
 namespace {
@@ -50,7 +58,7 @@ const char* const kStateNames[30] = {"-",        "-",        "STAY",      "BOOT"
                                      "ATK_COOPED", "FR_COUNTER", "DAMAGE", "DESTROY",   "CAPT_CMD",   "PROTECT",
                                      "AREA_MOVE", "HELP_ME",  "GEN_UNIT",  "CUSTOM",     "COUNTERED",  "EXT_OP"};
 
-constexpr unsigned kA = 0x0800, kB = 0x0400, kDown = 0x0004, kPlus = 0x0010, kMinus = 0x1000;
+constexpr unsigned kA = 0x0800, kB = 0x0400, kDown = 0x0004, kUp = 0x0008, kZ = 0x2000, kPlus = 0x0010, kMinus = 0x1000;
 
 template <typename T>
 T rd(const void* base, unsigned off) {
@@ -100,6 +108,8 @@ struct State {
   float yaw = 0.f;          // camera yaw: world(x,z) = R(yaw) * (sx, -sy)
   float lastSx = 0.f, lastSy = 0.f;
   bool stickWas = false;
+  unsigned stickRun = 0;    // consecutive frames with the stick pushed
+  unsigned turnFrames = 0;  // frames this unit has been in control this turn
   unsigned pulse = 0;       // frames left of the current button pulse
   unsigned pulseMask = 0;
   unsigned cooldown = 0;    // frames before the next pulse
@@ -111,9 +121,26 @@ struct State {
   int target = -1;
   unsigned lockTries = 0;
   bool giveUp = false;
-  bool dead[64] = {};       // unit indices seen in DESTROY (they stay in the list for a while)
+  const void* dead[64] = {};  // per unit index: the unit object last seen in DESTROY (it stays in the list for a
+                              // while). Events release and re-create units, and the indices are reused, so the
+                              // object pointer and the character id are part of the key and an empty list clears it.
+  int deadChara[64] = {};
   int lastSeq = -1;      // this turn: stop attacking and end the turn (a lock-on that does not resolve)
   int turnUnit = -1;
+  float dbgDist = 0.f;
+  unsigned camFrames = 0;   // frames the camera unit has been busy
+  unsigned lipsFrames = 0;  // frames the LIPS unit has been busy
+  unsigned farLocks = 0;    // lock-on attempts from a distance this turn
+  float bestDist = 1e30f;   // closest this unit got to its target this turn
+  bool improved = true;
+  float detourSign = 1.f;
+  unsigned detourLen = 60;
+  float detourAngle = 0.f;
+  unsigned blocked = 0;     // successive blocked detections without any movement
+  unsigned retreat = 0;     // frames left of backing away from the nearest unit
+  unsigned noMove = 0;      // frames in MYTURN with the stick pushed and no movement (move gauge empty)
+  int menuState = 0;      // SlgArmsCommandMenu state (+0x4C) and how long it has held
+  unsigned menuSince = 0;
 } g;
 
 void press(unsigned mask, unsigned len, unsigned cool) {
@@ -143,7 +170,11 @@ SwvAutoInput step(unsigned frame) {
   const int n = (seq >= 2000 && seq < 3000) ? read_units(units, 64) : 0;
 
   // camera calibration from the game's own stick -> world mapping of the previous frame
-  if (n && g.stickWas) {
+  // SlgPadSys_CalcStick re-derives the world direction from the camera only when the stick starts, stops or turns
+  // by more than a threshold; otherwise +0x30AC keeps the previous (latched) direction. So only the frame after
+  // the stick went from released to pushed is a valid sample. The stick is released for 2 frames every 45 to
+  // get fresh samples.
+  if (n && g.stickRun == 1) {
     const float* wd = reinterpret_cast<const float*>(static_cast<const uint8_t*>(gSlgWork) + 0x30AC);
     if (std::fabs(wd[0]) + std::fabs(wd[2]) > 0.05f) {
       const float obs = std::atan2(wd[2], wd[0]);
@@ -156,9 +187,13 @@ SwvAutoInput step(unsigned frame) {
     g.lastSeq = seq;
     std::memset(g.dead, 0, sizeof g.dead);
   }
+  if (n == 0) {
+    std::memset(g.dead, 0, sizeof g.dead);
+  }
   for (int i = 0; i < n; ++i) {
     if (units[i].state == ST_DESTROY && units[i].index >= 0 && units[i].index < 64) {
-      g.dead[units[i].index] = true;
+      g.dead[units[i].index] = units[i].p;
+      g.deadChara[units[i].index] = units[i].chara;
     }
   }
   const Unit* me = nullptr;
@@ -170,11 +205,22 @@ SwvAutoInput step(unsigned frame) {
     }
   }
 
+  // A message window that is printing or waiting for A (the unit can already be back in MYTURN behind it, e.g. the
+  // "Yeah! I did it!" line after a kill): then only A is wanted. Minus would open the message log instead.
+  const void* mes = n ? reinterpret_cast<const void*>(static_cast<intptr_t>(MrsGetUnit(0x1000))) : nullptr;
+  const bool mesBusy = mes != nullptr && (rd<uint32_t>(mes, 4) & 0x80000000u) != 0;
+  if (mesBusy) {
+    me = nullptr;
+  }
+
   if (frame % 120 == 0 && n) {
-    std::fprintf(stderr, "[auto] f%u seq %d yaw %.2f active %d:", frame, seq, g.yaw, me ? me->index : -1);
+    const void* menu = gSlgUnitSys ? rd<const void*>(gSlgUnitSys, 0x80) : nullptr;
+    std::fprintf(stderr, "[auto] f%u seq %d yaw %.2f active %d mes %d menu %d/%d:", frame, seq, g.yaw, me ? me->index : -1,
+                 mesBusy ? 1 : 0, menu ? rd<int32_t>(menu, 0x4C) : -1, menu ? rd<int32_t>(menu, 0x50) : -1);
     for (int i = 0; i < n; ++i) {
-      std::fprintf(stderr, " [%d c%d %s %.0f,%.0f hp?%d/%d/%d/%d]", units[i].index, units[i].chara, sname(units[i].state),
-                   units[i].x, units[i].z, units[i].stats[0], units[i].stats[1], units[i].stats[2], units[i].stats[3]);
+      std::fprintf(stderr, " [%d c%d %s %.0f,%.0f hp?%d/%d/%d/%d|%d/%d/%d/%d]", units[i].index, units[i].chara,
+                   sname(units[i].state), units[i].x, units[i].z, units[i].stats[0], units[i].stats[1], units[i].stats[2],
+                   units[i].stats[3], units[i].stats[4], units[i].stats[5], units[i].stats[6], units[i].stats[7]);
     }
     std::fprintf(stderr, "\n");
   }
@@ -186,7 +232,34 @@ SwvAutoInput step(unsigned frame) {
     g.turnUnit = -1;  // a new turn starts with a clean slate
     g.giveUp = false;
     if (seq >= 1000 && !(frame >= g_quietFrom && frame < g_quietTo)) {  // in a game sequence (not the title/menus, which --input drives)
-      press(kA, 4, 40);
+      // A timed LIPS choice is up (the LIPS unit 0x1002 is busy): let it run out instead of confirming the first
+      // option. Episode 2's first one, confirmed, starts the interactive Cameratron tutorial, which wants
+      // specific stick / zoom / shot inputs. After 3000 frames A is pressed anyway (an untimed choice).
+      const void* mesA = seq < 2000 ? reinterpret_cast<const void*>(static_cast<intptr_t>(MrsGetUnit(0x1000))) : nullptr;
+      const bool mesBusyAdv = mesA != nullptr && (rd<uint32_t>(mesA, 4) & 0x80000000u) != 0;
+      const void* lips = seq < 2000 ? reinterpret_cast<const void*>(static_cast<intptr_t>(MrsGetUnit(0x1002))) : nullptr;
+      const bool lipsBusy = lips != nullptr && (rd<uint32_t>(lips, 4) & 0x80000000u) != 0;
+      g.lipsFrames = lipsBusy ? g.lipsFrames + 1 : 0;
+      // The Cameratron (camera unit 0x1009 busy; episode 2's tutorial asks for the stick, zoom, focus and a shot
+      // in turn): cycle through its controls, one every 60 frames, with A in between for the tutor's lines.
+      const void* cam = seq < 2000 ? reinterpret_cast<const void*>(static_cast<intptr_t>(MrsGetUnit(0x1009))) : nullptr;
+      const bool camBusy = cam != nullptr && (rd<uint32_t>(cam, 4) & 0x80000000u) != 0;
+      g.camFrames = camBusy ? g.camFrames + 1 : 0;
+      if (camBusy && !mesBusyAdv) {
+        const unsigned step = (g.camFrames / 60) % 8, t = g.camFrames % 60;
+        static const unsigned kBtn[8] = {0, 0, kUp, kDown, kMinus, kPlus, kZ, kA};
+        if (step < 2 && t < 30) {
+          in.stick = 1;
+          in.sx = step == 0 ? 1.f : 0.f;
+          in.sy = step == 0 ? 0.f : 1.f;
+        } else if (step >= 2 && t == 0) {
+          g.pulse = 0;
+          g.cooldown = 0;
+          press(kBtn[step], 6, 20);
+        }
+      } else if (!lipsBusy || g.lipsFrames > 3000) {
+        press(kA, 4, 40);
+      }
     }
   } else {
     if (me->index != g.lastActive || me->state != g.lastState) {
@@ -201,7 +274,7 @@ SwvAutoInput step(unsigned frame) {
     float best = 1e30f;
     for (int i = 0; i < n; ++i) {
       const Unit& u = units[i];
-      if (u.chara < 100 || u.state == ST_DESTROY || (u.index >= 0 && u.index < 64 && g.dead[u.index])) {
+      if (u.chara < 100 || u.state == ST_DESTROY || (u.index >= 0 && u.index < 64 && g.dead[u.index] == u.p && g.deadChara[u.index] == u.chara)) {
         continue;
       }
       const float dx = u.x - me->x, dz = u.z - me->z, d = dx * dx + dz * dz;
@@ -211,9 +284,23 @@ SwvAutoInput step(unsigned frame) {
       }
     }
     const float dist = std::sqrt(best);
+    g.dbgDist = dist;
     if (me->index != g.turnUnit) {
       g.turnUnit = me->index;
       g.giveUp = false;
+      g.turnFrames = 0;
+      g.noMove = 0;
+      g.retreat = 0;
+      g.bestDist = 1e30f;
+      g.improved = true;
+      g.detourLen = 60;
+      g.detour = 0;
+      g.blocked = 0;
+      g.stuck = 0;
+      g.farLocks = 0;
+    }
+    if (++g.turnFrames > 2400 && me->state != ST_LOCKON) {
+      g.giveUp = true;  // 40 s of this unit's turn without getting anywhere: end it
     }
     if (me->state == ST_LOCKON) {
       if (g.sinceChange < 240) {
@@ -226,10 +313,54 @@ SwvAutoInput step(unsigned frame) {
       if (tgt == nullptr || g.giveUp || g.sinceChange > 900) {
         // nothing to do, gave up, or stuck for 15 s: - opens the ARMS command menu (Return / End Turn /
         // Information / Situation; it also opens from LOCKON), Down + A picks "End Turn"
-        const unsigned t = g.sinceChange % 150;
-        if (t == 10) press(kMinus, 4, 10);
-        else if (t == 70) press(kDown, 4, 10);
-        else if (t == 100) press(kA, 4, 10);
+        // The menu's own state decides each press (a blind Minus / Down / A sequence once landed on "Information"
+        // and stayed there): closed -> Minus; selecting -> move the cursor to "End Turn", then A; a child window
+        // (Information, Situation, ...) -> B closes it.
+        const void* menu = gSlgUnitSys ? rd<const void*>(gSlgUnitSys, 0x80) : nullptr;
+        const int mstate = menu ? rd<int32_t>(menu, 0x4C) : 0;
+        const int msel = menu ? rd<int32_t>(menu, 0x50) : 0;
+        if (mstate != g.menuState) {
+          g.menuState = mstate;
+          g.menuSince = 0;
+        } else {
+          ++g.menuSince;
+        }
+        // "End Turn" is disabled (menu +0x194[2] != 0) while the unit stands where it may not stop (MOVE with
+        // unit flag +0xAC & 0x400, e.g. overlapping another unit): close the menu and back away first.
+        const bool endDisabled = menu != nullptr && mstate == 4 && rd<int32_t>(menu, 0x194 + 2 * 4) != 0;
+        if (g.retreat) {
+          if (mstate == 0) {
+            --g.retreat;  // counts only while the menu is closed (its closing animation takes a while)
+            const Unit* near = nullptr;
+            float nb = 1e30f;
+            for (int i = 0; i < n; ++i) {
+              if (units[i].p == me->p) continue;
+              const float dx = units[i].x - me->x, dz = units[i].z - me->z, d = dx * dx + dz * dz;
+              if (d < nb) {
+                nb = d;
+                near = &units[i];
+              }
+            }
+            if (near != nullptr && nb > 0.01f) {
+              const float d = std::sqrt(nb), tx = (me->x - near->x) / d, tz = (me->z - near->z) / d;
+              const float c = std::cos(-g.yaw), sn = std::sin(-g.yaw);
+              in.stick = 1;
+              in.sx = tx * c - tz * sn;
+              in.sy = -(tx * sn + tz * c);
+            }
+          } else {
+            press(kB, 4, 20);
+          }
+        } else if (endDisabled) {
+          press(kB, 4, 20);
+          g.retreat = 90;
+        } else if (mstate == 0) {
+          if (g.menuSince > 20) press(kMinus, 4, 40);
+        } else if (mstate == 4) {
+          if (g.menuSince > 10) press(msel == 2 ? kA : (msel < 2 ? kDown : kUp), 4, 20);
+        } else if (g.menuSince > 120) {
+          press(kB, 4, 40);
+        }
         goto done;
       }
     } else {
@@ -239,27 +370,67 @@ SwvAutoInput step(unsigned frame) {
       float tx = (tgt->x - me->x) / dist, tz = (tgt->z - me->z) / dist;
       // stuck against something: steer 90 degrees off for a while
       const float moved = std::fabs(me->x - g.lastX) + std::fabs(me->z - g.lastZ);
-      if (me->state == ST_MOVE && moved < 0.05f) {
+      // Blocked (a wall, a platform edge, another unit; the unit can also be blocked before it ever leaves
+      // MYTURN): steer off the target direction by a detour angle and follow the obstacle for a while. Blocked
+      // again during a detour: turn 45 degrees further. If the last detour brought the unit no closer to its
+      // target, the next one goes to the other side and lasts longer (60 -> 480 frames).
+      if (dist < g.bestDist - 2.f) {
+        g.bestDist = dist;
+        g.improved = true;
+      }
+      if (g.stickRun > 2 && moved < 0.05f) {
         if (++g.stuck > 20) {
-          g.detour = 60;
           g.stuck = 0;
+          ++g.blocked;
+          if (g.detour) {
+            g.detourAngle += g.detourSign * 0.7854f;
+          } else {
+            if (!g.improved) {
+              g.detourSign = -g.detourSign;
+              g.detourLen = g.detourLen < 480 ? g.detourLen * 2 : 480;
+            } else {
+              g.detourLen = 60;
+            }
+            g.improved = false;
+            g.detour = g.detourLen;
+            g.detourAngle = g.detourSign * 1.5708f;
+          }
         }
-      } else {
+      } else if (moved >= 0.05f) {
         g.stuck = 0;
+        g.blocked = 0;
       }
       if (g.detour) {
         --g.detour;
-        const float ox = tx;
-        tx = -tz;
-        tz = ox;
+        const float ca = std::cos(g.detourAngle), sa = std::sin(g.detourAngle), ox = tx;
+        tx = ox * ca - tz * sa;
+        tz = ox * sa + tz * ca;
       }
       // world (tx, tz) = R(yaw) * (sx, -sy)  ->  (sx, -sy) = R(-yaw) * (tx, tz)
       const float c = std::cos(-g.yaw), s = std::sin(-g.yaw);
       const float bx = tx * c - tz * s, bz = tx * s + tz * c;
-      in.stick = 1;
-      in.sx = bx;
-      in.sy = -bz;
+      if (frame % 45 >= 2) {
+        in.stick = 1;
+        in.sx = bx;
+        in.sy = -bz;
+      }
       g.lockTries = 0;
+      // blocked in 8 successive directions without moving at all: the move gauge is empty (or the unit is boxed
+      // in), nothing more to do this turn
+      if (g.blocked >= 8) {
+        g.giveUp = true;
+        g.blocked = 0;
+      }
+      // Blocked twice in a row some way off the target (the aerial boss: its parts sit inside the hull, which
+      // the STARs cannot enter): try a lock-on from here. The lock-on range is larger than the 32 units used
+      // above; a LOCKON that turns out to be useless is given up by the LOCKON timeout.
+      if (g.blocked >= 2 && g.blocked % 2 == 0 && g.stuck == 0 && g.farLocks < 3) {
+        ++g.farLocks;
+        in.stick = 0;
+        g.pulse = 0;
+        g.cooldown = 0;
+        press(kA, 4, 50);
+      }
     } else {
       // in range: stop and lock on (A); after a few tries without LOCKON, end the turn instead
       if (g.lockTries < 4) {
@@ -281,7 +452,14 @@ SwvAutoInput step(unsigned frame) {
     --g.pulse;
     in.buttons |= g.pulseMask;
   }
+  static const bool verbose = std::getenv("SWV_AUTO_VERBOSE") != nullptr;
+  if (verbose && me != nullptr && frame % 6 == 0) {
+    std::fprintf(stderr, "[autov] f%u u%d %s %.1f,%.1f,%.1f btn %04x stick %d %.2f,%.2f yaw %.2f tgt-dist %.1f lockTries %u giveUp %d\n",
+                 frame, me->index, sname(me->state), me->x, rd<float>(me->p, 0xC0), me->z, in.buttons, in.stick, in.sx,
+                 in.sy, g.yaw, g.dbgDist, g.lockTries, g.giveUp ? 1 : 0);
+  }
   g.stickWas = in.stick != 0;
+  g.stickRun = in.stick ? g.stickRun + 1 : 0;
   g.lastSx = in.sx;
   g.lastSy = in.sy;
   return in;

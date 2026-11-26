@@ -569,3 +569,174 @@ Next steps, in order:
    -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DSWV_GAME_EXTRA_FLAGS=-fsanitize=address;-fsanitize-recover=address;
    -fno-omit-frame-pointer" -DSWV_EXE_EXTRA_LINK_FLAGS=-fsanitize=address`. Run with
    `ASAN_OPTIONS=halt_on_error=0`. This rebuilds Dawn etc.; build-g is 3 GB.
+
+## Session 7
+
+Started from `6a8fd26` (port) / `0c3ee4b18` (decomp `pc-port`) after the reboot. Scratchpad run dir:
+`$SWV_RUN_DIR = <scratchpad>/runs`. Nothing is committed (the lead reviews and commits).
+
+### `--autobattle` fixes (dev tool, input only)
+Two ways the autoplay stalled the first battle before the event was ever reached (seen in runs A1/A2):
+- **Blind End Turn sequence.** Minus / Down / A on a fixed 150-frame cycle landed on "Information" once and then
+  sat in the Information window for 15k frames. It now reads the turn menu (`gSlgUnitSys->f80`,
+  `SlgArmsCommandMenu`: `+0x4C` state, 0 closed / 4 selecting; `+0x50` cursor, 2 = End Turn, the case that calls
+  `SlgUnit_RequestState(unit, 5 /*END_TURN*/)` in `SlgArmsCommandMenu_Decide`): Minus while closed, Up/Down until
+  the cursor is on End Turn, A; B if a child window is open.
+- **Message window over a MYTURN unit.** After a kill the unit is back in MYTURN while its "Yeah! I did it!" line
+  waits for A. The autoplay only pressed A when no player unit was in control, so the line stayed up; with the
+  menu-aware End Turn, Minus then opened the message log instead. It now tests the message unit's busy bit
+  (`MrsGetUnit(0x1000)->f4 & 0x80000000`, the same test `AdvScrInst_Print` waits on) and only presses A while
+  it is set. The `[auto]` line logs `mes` and `menu state/cursor`.
+- **Camera yaw calibration.** `SlgPadSys_CalcStick` only re-derives the world direction at `gSlgWork+0x30AC` when
+  the stick starts, stops or turns by more than a threshold; otherwise the value is the latched previous one.
+  Sampling it every frame gave a random yaw and the unit ran in circles for 12k frames (run A3). Now only the
+  frame after a released → pushed transition is a sample, and the stick is released for 2 frames in every 45.
+- A unit that gets nowhere for 40 s of its turn ends the turn.
+- **`--fast-from F[:HZ]`** (main.cpp): frame-scheduled `--input` start at 60 Hz, then HZ frames per second. With
+  no limiter the game mostly spins (movies, voices and loads take real time: 1500 fps, 70k frames without
+  progress); 300 Hz plays the battle about 5x faster. Reproduce command used from here on (hang at ~frame 35500,
+  5.5 min): `tools/dev_runs/runlong.sh A 42000 600 $(cat tools/dev_runs/argsf.txt) --sequence 2001 --fast-from
+  16000:300` (`argsf.txt` answers the tutorial prompt "No thanks"; with the default answer the tutorial movies
+  play first).
+- Process control: the game's `comm` is not `sakurawars5`, so `pkill -x` does nothing and `pkill -f sakurawars5`
+  also kills the calling shell; `pkill -f '^build-g/sakurawars5'` works. Two instances ran at once for a while
+  because of this (they share the save dir and the screenshots of the covered one are black).
+
+### Fixed: mid-battle event hang (`slg_ev0102.asd`) — Abk player callback called through mismatched pointer types
+**Pending command.** Per-instruction trace (TEMP `OSReport` in `ScrInst_Init`, removed): the last instruction
+started by the event script before the hold is `slgAbsSynch` (code 0x4211), after `Face`, `Print` x5, `Meswin`,
+`slgAbsSynch`, `slgSysSeLinkSimpleNotice`, `slgSysVibrationPlay`. So the script is not in a LIPS or pad wait
+(`PadWait`, `ClearClick`, `GetClickCount*` are just names in the script's shared function table); it waits for
+the scene (`.asd`) timeline to reach synch point 16. The empty message window is the `Meswin` that the script
+issued before the synch: the next `Print` comes after it.
+
+**What the scene was waiting for.** `AbsManager_Synch` is a rendezvous: the script marks its side, the scene
+timeline (`fn_800C6EC8`, text_800C3114.cpp) marks the other when it reaches a type-13 item with the same id. TEMP
+print of the item that blocks the timeline:
+`scene 13 link 0 item 0/2 type 10 f14=0 f18=0 flags=30000026 msg=3,0`. Type 10 waits for an Abk *message* with
+`gAbsMessageArg1 == 0 && gAbsMessageArg2 == 0`. The last message received was `(3, 0)`, and 3 is not an argument
+at all: it is the *kind* code that `AbkAction606_CalcUpdate` (the Abk "message" action) passes first.
+
+**Root cause.** The Abk player callback (`AbkPlayer +0x84`, installed by `AbsPlayer_Start` with
+`AbsMessageCallback`; scenes and actions reach it as `->f74` of the player's sub-object at +0x10) has five call
+sites. On the Wii all pass `r3 = kind, r4 = a, r5 = b, f1 = time`. The decomp typed the pointer differently at
+each:
+
+| site | pointer type in the decomp | PC before | 
+|---|---|---|
+| `AbkAction606_CalcUpdate` (text_800500B0.c), kind 3: timeline message | `(f32, s32, s32, s32)` | callee saw `(bits(time), 3, a)`, so `Arg1 = 3`, `Arg2 = a` |
+| `AbkScene_CreateObjectTree` (text_8001BB20.cpp), kind 2: object created | `(f32, s32, s32, s32)` | same shift |
+| `AbkPlayer_CreateScene` (text_8001A024.cpp), kind 1: scene created | `(s32, s32, f32, s32)` | `Arg2 = bits(time)` |
+| `AbkPlayer_Update` (text_8001A024.cpp), kind 0: timed event | `(s32, s32, s32)` | ints right, notice time = stack garbage |
+| `AbkAction603_CalcUpdate` (text_80050468.c) | `(s32, s32, s32, f32)` | correct (fixed in an earlier pass) |
+
+The callee is `AbsMessageCallback(s32, s32, s32, f32)` (the signature an earlier pass gave it on PC because its
+`bctr` hands f1 on to `SlgEvent_SimpleNoticeCallback`). `tools/abi_check.py` only sees direct calls, so the four
+pointer types were never compared with it. Checked against the PPC asm of all four sites (`li r3, kind`,
+`lwz r4/r5`, `lfs f1`, `mtctr r12; bctrl`). Fix (decomp, `#ifdef TARGET_PC`): all four call
+`((void (*)(s32, s32, s32, f32))cb)(kind, a, b, time)`. The other two functions ever stored in that field,
+`AmvMap_AbkCallback(u32 kind, s32 a)` (the episode 2 map: kind 3 plays SE 0x4E57 / sets conductor flag 0x15) and
+`SlgUnitAbk_CallbackThunk(s32, s32, s32)`, take the same leading ints; before the fix `AmvMap_AbkCallback` could
+never see kind 3 either, so the map's message-triggered SE and flag were dead on PC.
+
+**Why LIPS looked like a suspect and was not.** ADV LIPS in episode 2 goes through `AdvScrInst_Lips` and never
+touches Abs messages; nothing here depends on the pointer or a shake.
+
+**New scan: `tools/indirect_call_scan.py BUILD_DIR`** (class: *indirect call whose pointer type disagrees with
+the functions stored in the pointer*). -O0 IR of all 633 game TUs; every indirect call site (1002; 31 pass a
+float/64-bit value) against every address-taken definition (4588), by argument class, in two domains (vtable
+dispatch wrappers vs. functions in global tables; other sites vs. functions whose address is taken in code).
+- A: address-taken function with a float parameter that no site of its domain can call correctly.
+- B: site passing a float that no function of its domain reads from that slot.
+- C: review list of the raw callbacks with a float parameter (5: `AbsMessageCallback`,
+  `SlgEvent_SimpleNoticeCallback`, three `IzVu_*ToF32` converters). A site that *drops* the float is not
+  detectable by signature, so these are checked by hand and recorded in `REVIEWED_C`.
+
+Before the fix: A 0, **B 3** (the two `fwww` sites and the `wwfw` site), plus the dropped-float site found by
+reading the remaining sites of the same field. After: **A 0, B 0, C 0**. The 81 vtable functions with a float
+(`(this, s32, f32)`, the `AbkAction*_Calc*` family fixed in session 2) all have matching dispatch wrappers.
+
+### Battle 2001 after the fix (task 2)
+With the callback fix the event plays through (scenes 13..18, synch ids up to 23; `[abs] message(3, 0, 0, …)` now
+arrives as kind 3 with `(0, 0)`), Ratchet's lines print, and the battle resumes with Subaru and Cheiron as
+controllable units and a joint-attack tutorial.
+
+More `--autobattle` work was needed to get through the ground phase (all input only):
+- **"End Turn" greyed out.** `SlgArmsCommandMenu` disables it (`+0x194[2] = 1`) while the unit is in MOVE with
+  unit flag `+0xAC & 0x400` (standing where it may not stop, e.g. overlapping another unit). The autoplay closes
+  the menu with B and backs away from the nearest unit for 90 frames, then tries again.
+- **Blocked before leaving MYTURN.** The map has a raised platform and stairs. Pushing straight into a wall never
+  enters MOVE, which the first version took for "move gauge empty". Now any 20 frames of pushed stick without
+  movement start a detour (90 degrees off the target direction, 45 more each time it is blocked again; the side
+  alternates and the length doubles from 60 to 480 frames while detours bring it no closer). Eight blocked
+  directions in a row end the turn.
+- **Unit indices are reused.** The event releases and re-creates the units; a new enemy got the index of one
+  seen in DESTROY earlier and was ignored as dead for 67k frames. The dead table is keyed by index + object
+  pointer + character id and cleared when the unit list is empty.
+- `SWV_AUTO_VERBOSE=1` logs the controlled unit every 6 frames (`[autov]`: state, position, buttons, stick, yaw,
+  target distance).
+
+Ground phase result (run C4, `--fast-from 16000:600`, ~400-500 fps): all 12 ground enemies destroyed by frame
+~60000; the phase-end event follows (monitor screen with Ratchet, the STAR's transformation, Garan around the
+Statue of Liberty), then the **aerial phase** starts at ~64400 with a "would you like some advice for flying and
+fighting in the air?" prompt and the flight tutorial. Units now: 3 STARs, the boss as 8 parts (character ids
+1000..1008 at (100, -800)) and flying enemies (id 106).
+
+Aerial phase, state reached (not finished):
+- Run C4 (no cheats, 300k frames): 3 boss parts (ids 1001, 1002, 1003) and one flying enemy destroyed, then no
+  further kills from ~frame 155k to 300k.
+- Run D (the lead's `--god --attack 10`, 240k frames): ground phase done at ~78k, aerial from 81.6k, the same
+  three boss parts gone by 129k, then no further kills for 110k frames. Left: ids 1000, 1008, 1004, 1005, 1006,
+  all at (100, -800).
+- The autoplay steers in the ground plane toward the unit position and locks on within 32 units. The remaining
+  parts share one position inside the boss's hull, so the STARs circle it at 600-800 units and never come within
+  the lock-on distance it assumes; it does not handle altitude or the flight lock-on range. Nothing in the logs
+  points at a port bug here (states, turns, damage and events keep running; no error output), but that is not
+  shown either: **victory, the results screen and the return to ADV were not reached.**
+- Screenshots of run D are black (another window covered the game); the kept ones are from C4. New helper
+  `tools/dev_runs/runredir.sh` wraps a run with `redirect.py` so this cannot happen again.
+- Seen on the way: the message window's portrait disc is plain blue for the radio lines in the phase-end event
+  and the flight-advice prompt (`battle_aerial_72000.png`). Not investigated; it may be intended (no portrait for
+  a radio voice) or a missing texture.
+
+### Running without the desktop: `tools/dev_runs/runheadless.sh`
+During the session the user started playing on the same desktop; the automated window got minimised and every
+`import -window` failed (`screenshot ... (FAILED)`: a minimised or covered window cannot be captured, and
+`redirect.py` does not help for an unmapped window). Automated runs now go to a headless weston + Xwayland
+display (`weston --backend=headless --renderer=gl --xwayland`, display `:1`; a second one on `:2` allows two runs
+at once) with `SDL_AUDIODRIVER=dummy`, from a private copy of the executable so `build-g` can be rebuilt while a
+run is going. Vulkan (radv) works there through DRI3. Plain `Xvfb` does not: Dawn picks another adapter and dies
+with "Produced invalid SPIRV". `runredir.sh` (redirect.py wrapper) is kept for runs on the real desktop.
+
+### Reaching episode 2 for the regression check
+- Episode 1 with `--autobattle` (A through the text; `--fast-from 12500:300`) ends at the intermission menu
+  (sequence 100, "Eyecatch Interface": Save / Condition / Friendship / Option / Go to Title / Resume) at about
+  frame 99k. The autoplay does not act there (sequence < 1000), so nothing was saved.
+- Shorter: `--sequence 1020` ("Adv # 2 - 1") from New Game. Episode 2 then starts with default flags; its first
+  scene has the LIPS choice "do you know how to use the Cameratron? If not, I'd be happy to show you!". The
+  autoplay's A (every 44 frames) confirms the first option, and the tutorial that follows is interactive (stick,
+  zoom, focus, shot in turn; "Hellooo? That's a different button entirely!"): two scout runs sat in it. The
+  autoplay now leaves A alone while the LIPS unit (`MrsGetUnit(0x1002)`, busy bit) is active, so timed choices
+  run out as they did with the slow A taps of the earlier sessions; after 3000 frames it presses A anyway.
+
+### Session 7 end state (wrapped up at the lead's request)
+- **Regression check of the motion-mask fix in the story: NOT done.** Episode 2 was reached three times
+  (`--sequence 1020`), but each run stopped in the Cameratron tutorial of its first scene, before the
+  free-movement map or any event model. The autoplay got two additions for it, neither of which gets through:
+  it leaves A alone while the LIPS unit is busy (the tutorial started anyway: "Okay, sure!"), and it cycles the
+  Cameratron's controls while camera unit 0x1009 is busy (the camera view does move, the tutor keeps repeating
+  "Use the Control Stick to move the Cameratron" / "That's a different button entirely!"). Both are unproven
+  dev-tool code. What was seen of 3D models this session is battle-only: ground units, the event models of
+  `slg_ev0102` and of the phase-end event, and the flying STARs are upright and animate in the kept frames.
+  Next: answer the Cameratron LIPS with the second option by a timed `--input` (real-time start), or play the
+  tutorial by hand once and keep the save.
+- **Battle 2001 by autoplay: not finished** (last run F, `--god --attack 10`, 420k frames: boss parts 1000, 1004,
+  1005, 1006 left; kills at 93k, 97k, 177k, 192k, 260k, 314k after adding a lock-on attempt from a distance when
+  blocked). A 1.5M-frame run was started and stopped at the wrap-up. The lead reports that the user has since
+  played the battle to its end by hand on this build.
+- **ASan pass: not started** (no `build-asan` dir exists).
+- No temporary tracing is left in the decomp (`grep -rn TEMPTRACE src include` = 0). Decomp changes of this
+  session: the four call sites in `text_8001A024.cpp`, `text_8001BB20.cpp`, `text_800500B0.c`.
+- Kept screenshots (scratchpad `runs/keep/`): `battle_C_60000.png`, `battle_C2_100800_subaru.png`,
+  `battle_phase_end_event_62400.png`, `battle_aerial_72000.png`, `battle_boss_88800.png`,
+  `battle_F_aerial_300000.png`, `ep1_intermission_menu.png`; `runs/after_event_40200.png`, `runs/hang_36000.png`.
