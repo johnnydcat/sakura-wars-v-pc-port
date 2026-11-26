@@ -17,7 +17,8 @@
 // Options for automated runs:
 //   --frames N            exit after N presented frames
 //   --screenshot F:PATH   save the window after presented frame F (repeatable; ImageMagick `import`)
-//   --screenshot-every N:DIR  save DIR/frame_NNNNN.png every N frames
+//   --screenshot-every N:DIR[:FROM]  save DIR/frame_NNNNN.png every N frames (from frame FROM on: a screenshot
+//                         costs time, and scripted --input frames drift when a run is slowed down before them)
 //   --input F:BUTTONS[:LEN]  hold Wii Remote buttons (hex KPAD mask or names a,b,1,2,plus,minus,home,up,down,
 //                         left,right) from frame F for LEN frames (default 6); repeatable
 //   --input-every F:N:BUTTONS[:LEN]  from frame F, hold BUTTONS for LEN frames every N frames; repeatable
@@ -27,6 +28,10 @@
 //                         story text; input only, see src/main/dev_autobattle.cpp
 //   --autobattle-until F  DEV: --autobattle stops feeding input from frame F
 //   --autobattle-quiet F:N  DEV: no automatic A presses in frames [F, F+N)
+//   --autobattle-until-myturn  DEV: --autobattle stops feeding input once a player unit is in control for the
+//                         first time (MYTURN / MOVE / LOCKON, no message window). Frame numbers of 1000000 and
+//                         more in --input, --key, --frames and the FROM of --screenshot-every then count from
+//                         that frame (1000120 = 120 frames later), since its number differs from run to run.
 //   --god                 DEV: player units take no damage in battles (F5 toggles while playing)
 //   --attack MULT         DEV: damage dealt by player units is multiplied by MULT (F6 toggles x10)
 //                         also: F7 toggles 4x fast-forward, F8 saves a screenshot to the current directory
@@ -105,6 +110,17 @@ int g_devSequence = 0;
 bool g_autobattle = false;
 extern "C" void swv_autobattle_quiet(unsigned from, unsigned len);
 extern "C" void swv_autobattle_until(unsigned frame);
+extern "C" void swv_autobattle_until_myturn(void);
+extern "C" unsigned swv_autobattle_stop_frame(void);
+// Frame numbers >= kRelBase are relative to the frame --autobattle-until-myturn stopped at (never, before that).
+constexpr unsigned kRelBase = 1000000;
+unsigned abs_frame(unsigned f) {
+  if (f < kRelBase) {
+    return f;
+  }
+  const unsigned stop = swv_autobattle_stop_frame();
+  return stop ? stop + (f - kRelBase) : ~0u - 100000;
+}
 extern "C" void swv_autobattle_step(unsigned frame, unsigned* buttons, int* stick, float* sx, float* sy);
 extern "C" void swv_input_inject_stick(int active, float x, float y);  // platform/gfx/src/input.cpp
 std::vector<Shot> g_shots;
@@ -115,7 +131,7 @@ struct KeyPress {
   unsigned len;
 };
 std::vector<KeyPress> g_keys;  // --key: keyboard events (the stick has no KPAD button mask)
-unsigned g_shotEvery = 0;
+unsigned g_shotEvery = 0, g_shotFrom = 0;
 std::string g_shotDir;
 unsigned g_maxFrames = 0;
 bool g_null = false;
@@ -321,7 +337,7 @@ void on_present(unsigned frame) {
     std::snprintf(p, sizeof p, "/dump_%05u.png", frame);
     screenshot(frame, g_shotDir + p);
   }
-  if (g_shotEvery && frame % g_shotEvery == 0) {
+  if (g_shotEvery && frame >= abs_frame(g_shotFrom) && frame % g_shotEvery == 0) {
     char p[64];
     std::snprintf(p, sizeof p, "/frame_%05u.png", frame);
     screenshot(frame, g_shotDir + p);
@@ -329,7 +345,7 @@ void on_present(unsigned frame) {
   dev_hotkeys();
   unsigned hold = 0;
   for (const auto& p : g_presses) {
-    if (frame >= p.frame && frame < p.frame + p.len) {
+    if (frame >= abs_frame(p.frame) && frame < abs_frame(p.frame) + p.len) {
       hold |= p.mask;
     }
   }
@@ -348,12 +364,13 @@ void on_present(unsigned frame) {
   }
   swv_input_inject(hold);
   for (const auto& k : g_keys) {
-    if (frame == k.frame || frame == k.frame + k.len) {
+    const unsigned kf = abs_frame(k.frame);
+    if (frame == kf || frame == kf + k.len) {
       SDL_Event e{};
-      e.type = frame == k.frame ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+      e.type = frame == kf ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
       e.key.scancode = k.code;
       e.key.key = SDL_GetKeyFromScancode(k.code, SDL_KMOD_NONE, false);
-      e.key.down = frame == k.frame;
+      e.key.down = frame == kf;
       e.key.windowID = SDL_GetWindowID(aurora_get_window());
       SDL_PushEvent(&e);
     }
@@ -368,7 +385,7 @@ void on_present(unsigned frame) {
                  last > 0 ? 600.0 / (now - last) : 0.0, st.prims, st.prims_forced, st.fifo_dropped);
     last = now;
   }
-  if (g_maxFrames && frame >= g_maxFrames) {
+  if (g_maxFrames && frame >= abs_frame(g_maxFrames)) {
     std::fprintf(stderr, "[boot] --frames %u reached: exiting\n", g_maxFrames);
     exit_now(0);
   }
@@ -376,8 +393,8 @@ void on_present(unsigned frame) {
 
 void usage() {
   std::fprintf(stderr,
-               "usage: sakurawars5 [--data DIR] [--frames N] [--screenshot F:PATH]... [--screenshot-every N:DIR]\n"
-               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--autobattle] [--sequence N] [--god] [--attack MULT] [--window WxH] [--null] [--fast] [--fast-from F[:HZ]] [--lang N] [--save DIR]\n"
+               "usage: sakurawars5 [--data DIR] [--frames N] [--screenshot F:PATH]... [--screenshot-every N:DIR[:FROM]]\n"
+               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--autobattle] [--autobattle-until-myturn] [--sequence N] [--god] [--attack MULT] [--window WxH] [--null] [--fast] [--fast-from F[:HZ]] [--lang N] [--save DIR]\n"
                "  DIR is the disc's files/ directory (the one that contains DISK1/).\n");
 }
 } // namespace
@@ -423,6 +440,12 @@ int main(int argc, char** argv) {
       }
       g_shotEvery = static_cast<unsigned>(std::atoi(v.substr(0, c).c_str()));
       g_shotDir = v.substr(c + 1);
+      const auto c2 = g_shotDir.rfind(':');  // optional :FROM
+      if (c2 != std::string::npos && c2 + 1 < g_shotDir.size() &&
+          g_shotDir.find_first_not_of("0123456789", c2 + 1) == std::string::npos) {
+        g_shotFrom = static_cast<unsigned>(std::atoi(g_shotDir.substr(c2 + 1).c_str()));
+        g_shotDir.resize(c2);
+      }
     } else if (a == "--input") {
       const std::string v = next();
       const auto c1 = v.find(':');
@@ -482,6 +505,8 @@ int main(int argc, char** argv) {
       g_null = true;
     } else if (a == "--autobattle") {
       g_autobattle = true;
+    } else if (a == "--autobattle-until-myturn") {
+      swv_autobattle_until_myturn();
     } else if (a == "--autobattle-until") {
       swv_autobattle_until(static_cast<unsigned>(std::atoi(next().c_str())));  // DEV: autoplay stops at frame F
     } else if (a == "--autobattle-quiet") {

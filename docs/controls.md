@@ -1,13 +1,24 @@
 # Controls (PC port, default bindings)
 
-The bridge (`platform/gfx/src/input.cpp`) reports a Wii Remote to the game:
+The bridge (`platform/gfx/src/input.cpp`) always reports a **Wii Remote with a Nunchuk** to the game. Keyboard,
+mouse and an SDL gamepad feed the same emulated remote, so all three work at the same time and a gamepad can be
+connected or removed while the game runs.
 
-- **with a Nunchuk** when only a keyboard and mouse are present;
-- **with a Classic Controller** when an SDL gamepad is connected;
-- `SWV_WPAD_DEVICE=core|nunchuk|classic` forces one.
+At startup, and whenever a gamepad is connected or removed, the terminal shows what was found:
 
-aurora's default bindings are in `extern/aurora/lib/revolution/wpad/provider.cpp`. The game's button mapping per
-device is in `IzPadServer_MapButtons` (decomp `text_8037F9D0.c`).
+    [input] startup: gamepads: 'Xbox 360 Controller' (045e:028e); the game sees a Wii Remote + Nunchuk (keyboard + mouse + gamepad)
+
+`gamepads: none` means SDL sees no controller: check that the system does (`ls /dev/input/js*`, `lsusb`,
+`bluetoothctl info`); a controller that the kernel has not registered cannot be used by any game. A joystick
+without an SDL gamepad mapping is listed as ignored. Gamepad input is read while the game window has the focus
+(SDL default; `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` in the environment lifts that).
+
+`SWV_WPAD_DEVICE=core|nunchuk|classic` forces a device. `classic` reports a Classic Controller, driven by the
+gamepad only: the game then ignores the remote's own buttons (`IzPadServer_MapButtons`, decomp
+`text_8037F9D0.c`, case 2), so keyboard and mouse buttons do nothing. That is why it is not the default.
+
+aurora's default bindings are in `extern/aurora/lib/revolution/wpad/provider.cpp` (gamepad B on East:
+`cmake/patches/aurora-0004-gamepad-b-on-east.patch`).
 
 ## Keyboard / mouse (Wii Remote + Nunchuk)
 
@@ -31,25 +42,27 @@ the dash modifier, which is checked against the PPC asm of the unit's input hand
 moving the stick leaves the lock-on (back to MOVE) while the move gauge is not empty; otherwise use Minus → End
 Turn.
 
-## Gamepad (Wii Remote + Classic Controller)
+## Gamepad (same Wii Remote + Nunchuk; Xbox layout names)
 
-| SDL gamepad (Xbox layout) | Classic button | Battle (ARMS) |
-|---|---|---|
-| B / East | a | confirm, lock on, attack |
-| A / South | b | dash (game mask 0x200020); also in the yell mask 0x200040 |
-| Y / North | **x** | **ARMS turn menu (End Turn)** |
-| X / West | y | guard |
-| Start | + | system menu |
-| Back / Select | − | |
-| Guide | HOME | |
-| D-pad | D-pad | wheel / target (as for the Remote D-pad; Classic bit mapping not checked) |
-| Left stick | left stick | move |
-| Right stick | right stick | (not checked) |
-| LB / RB | ZL / ZR | (not checked) |
-| LT / RT | L / R | (not checked) |
+| Gamepad | Wii input | Battle (ARMS) | ADV / menus |
+|---|---|---|---|
+| A (South) | A | confirm, lock on, attack | advance text, confirm |
+| B (East), right trigger | B | hold to dash | back / cancel in menus |
+| Left stick | Nunchuk stick | move | (LIPS analog) |
+| D-pad | D-pad | wheel / target | menu cursor |
+| Left trigger | Z | guard | |
+| Left shoulder (LB) | C | yell | |
+| Back / View | − (Minus) | ARMS turn menu (End Turn) | |
+| Start / Menu | + (Plus) | system menu | system menu |
+| Guide | HOME | | |
+| X (West) / Y (North) | 1 / 2 | | |
+| Right stick | moves the pointer (IR) | | |
+| Right stick click | pointer back to the centre | | |
+| Left stick click | shake (remote) | | |
+| Right shoulder (RB) | shake (Nunchuk) | | |
 
-Note: with a gamepad, aurora binds the Classic **a** to the East face button and **b** to South, following Nintendo
-placement.
+With `SWV_WPAD_DEVICE=classic` the gamepad is a Classic Controller instead: East = a, South = b, North = x (ARMS
+turn menu), West = y, Start/Back = +/−, LB/RB = ZL/ZR, triggers = L/R, both sticks. Not tested.
 
 The ARMS roles listed come from the masks the SLG code tests: A 0x100010, dash 0x200020, yell 0x200040, guard 0x300, turn menu 0x80080, system menu 0x41000, wheel 1/2, target 4/8. They are read against the per-device mapping in `IzPadServer_MapButtons`.
 
@@ -66,7 +79,8 @@ Hotkeys while playing:
 
 Command line: `--god`, `--attack MULT` (same cheats from the start), `--sequence N` (New Game jumps to game
 sequence N, e.g. 2001 = first battle), `--autobattle` (plays battles and clicks through text), `--fast`,
-`--save DIR` (separate save folder), `--frames N`, `--screenshot F:PATH`. `sakurawars5 --help` and the header of
+`--save DIR` (separate save folder), `--frames N`, `--screenshot F:PATH`. `SWV_TRACE=input` prints every change of
+the emulated remote (buttons, Nunchuk stick, pointer), whichever device it came from. `sakurawars5 --help` and the header of
 `src/main/main.cpp` list all of them. `SWV_TRACE=gx,input,audio` prints trace channels to the terminal.
 
 The cheats hook the battle damage queue (`swv_dev_damage`, `src/main/dev_cheats.cpp`); each changed hit is

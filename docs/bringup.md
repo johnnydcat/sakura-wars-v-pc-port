@@ -926,3 +926,115 @@ phase (shot 006) was not re-checked.
   frames, dump two frames of GX state and save `dump_NNNNN.png` in the --screenshot-every dir.
 - `SWV_DUMP_TEX=DIR`: with a dump active, write raw texel/TLUT data of every loaded texture (decode offline);
   16-bit TLUTs print their first 24 entries.
+
+### r2d, second pass (Dolphin as reference)
+Dolphin runs from `runs_r2d/dscripts` (own headless weston, own user dir, GDB stub on 23947; `drun1011.sh`
+continues the save into sequence 1011 with frame dumping, `dbattle.sh` / `dradio.sh` jump to 2001 through the
+stub the way r3d's scripts do). `dscripts/ghost.py` fits `frame = a*shift(CG, dx, dy) + (1-a)*scene` per frame.
+
+- **A, drift: there is none on the Wii.** Frame dumps of the 1011 CG crossfade at internal resolution 1x and
+  2x: the outgoing CG stays at dx = dy = 0 for the whole fade (alpha 1.00, 0.84, 0.69, 0.54, 0.39, 0.29, 0.19,
+  0.05 per two frames). PC, same fit at 640x480 and at 1236x1010: dx = dy = 0 as well. (The user has since
+  said the up-left drift is the PS2 version's.) Nothing was added for it.
+- **E and the "wavy horizontal line across the centre" of event CGs: atlas bleed.** `DivCg_Draw` draws an event
+  CG as quads that each sample one 64-texel cell of 256x256 atlases (uv in steps of 0.25); the cells of an
+  atlas are unrelated parts of the picture, and the quads are 64 x 68.57 logical pixels (448 lines stretched to
+  480). With the linear filter a cell's edge pixels reach into the neighbouring cell: weight 3 % at 640x480
+  (vertical only), 27 % at 2x, more above: a line on every cell border, strongest on the horizontal ones.
+  (The list's own `HyPrim_SetTexFilter(0)` / `SetTexWrap(3)` do not help: `HyPrimList_Draw` applies state
+  nodes to the objects bound before and then binds the new texture with the defaults.) Fix, decomp
+  `text_800AC25C.c` under `TARGET_PC`: `DivCg_InsetCellUV_PC` pulls each quad's texture coordinates in by
+  `0.5 - 0.5 * k / s` texels (k = texels per logical pixel, s = `swv_gfx_content_scale()`, new in
+  platform/gfx/src/vi.cpp), i.e. exactly the distance the edge pixel centre moved outwards; nothing at 640x480.
+- **Internal resolution = integer multiple of 640x480** (platform/gfx/src/vi.cpp `update_render_scale`,
+  `VISetFrameBufferScale(N)`, N = smallest multiple that covers the 4:3 picture, at most 6; `SWV_RENDER_SCALE=N`
+  fixes it, `=0` restores "render at the window's size"). Reason: the ADV fades feed the previous frame back
+  through a 640x448 EFB copy; at an integer scale that copy is 1:1 (plain texture copy), at a fractional one it
+  is a filtered resample every frame. Trade-off: the picture is rendered at N x and scaled once to the window
+  (supersampled, marginally softer than rendering at the exact window size; up to 2.25x the pixels).
+- **B: one more word-order bug on the blend path** (`fn_8039B674`, text_8039AEA4.c): the attribute's blend
+  mode is stored as an `s64` at +0x28 and read by `IzMaterial_Apply` as the word at +0x2C (the low half on the
+  Wii). On PC the reader got 0, so `HySetBlendMode(0)` (normal blend) replaced the object's blend mode for every
+  model drawn with the "blend override" attribute. Fixed by storing the two words in the Wii's order. SHARED:
+  affects all Abk models with that attribute, 3D effects included. With it the two radio overlay models are
+  additive (as their data says) and the portrait shows through; RAM compare with Dolphin at the same addresses:
+  the overlay textures and palettes are identical on both.
+  Still different from Dolphin (`runs_r2d/dref/radio_dolphin.png`): there the portrait is clean on a dark-blue
+  to white gradient, here it is washed with blue (0x004c99 added over the whole disc). Not resolved.
+
+## Session 8 — inp (Options softlock, gamepad)
+
+### Fixed: no input in Options, in the in-game system menu and five more screens — pad masks read through the wrong half (decomp)
+
+User report: "entering the options menu softlocks the game" (main menu → Option). Same bug class as the
+title-screen one of the earlier sessions ("64-bit values split into two 32-bit halves"): the pad client keeps
+its button masks as u64 (`f48` hold, `f50` trigger, `f58` release, `f60` repeat) and many screens read the
+low word through a 32-bit view at +4 (`f4C` / `f54` / `f64`). On the PC that is the high word, so the screen
+sees no button at all: it cannot be navigated and cannot be left. The earlier grep only found tests written on
+the access itself; these seven copy the word into a local first:
+
+| file | screen | effect on the PC before |
+|---|---|---|
+| `text_800CF5F4.cpp` `SysOption_State3` | Options (main menu, intermission, in-game) | softlock: no cursor, no Back |
+| `text_800DA24C.cpp` `SysStartMenu_State2` | in-game system menu (Plus: Option / Discontinue / Help / Resume) | softlock in ADV and battle |
+| `text_800CA060.cpp` `SysCoop_Phase2Pre` | `SysCoop` screen, left/right | ignored (by reading the code; screen not reached) |
+| `text_800E0908.cpp` `SysStrap_Phase2Pre` | wrist-strap screen, "any button" skips | buttons did not skip it (by the code; a stick push did in a run) |
+| `text_800EB9F4.cpp` `LdPot_Phase2Pre`, `text_800E8938.cpp` `LdPotHelp_Phase2Pre` | `LdPot` menu and its help (Free & Easy Day) | no input (by the code; not reached) |
+| `text_800DF564.cpp` `SysBlackout_Phase2Pre` | `SysBlackout` (movie pause) | no input (by the code; not reached) |
+| `text_801E0474.cpp` `AmvCTron_UpdateInput` (3 sites) | Cameratron shutter / zoom buttons | ignored (probably why the episode 2 Cameratron tutorial "sat" in Session 7; not re-run) |
+
+All are `SWV_U64_LO(...)` at the read (identity in the Wii build; `main.dol` still matches). Scan used
+(scratchpad, not kept): every `local = ...->f4C|f54|f5C|f64;` whose local is then tested against a button mask
+within 25 lines, minus the lines that already use `SWV_U64_*`; after the fixes it lists only non-pad fields
+(`text_801BE824`, `text_801C8D28`, `text_801DB44C`: unit / minigame state). The repeat pair of the
+Cameratron (`f60` and `f64` both tested with the same bit) is symmetric and needs nothing.
+
+Options keeps its values in script flags (group 0, 0xB4..: `SysOptionSet*` → `ScrWriteFlag`); `SysOption`
+itself never writes the save file (no save call in `text_800CF5F4.cpp`; `savefile.dat` is byte-identical after
+changing options on the main menu), so the values live in the session and go to disk with the next game save.
+Not compared with the Wii.
+
+Verified with frame sequences (scratchpad `runs_inp/`): main menu → Option → Text Speed Fast, Text Advance Auto
+→ B → main menu → Option again shows both (`m7_c.png`); ADV: Plus → Option → Text Advance Auto → B → B → the
+text goes on, second visit shows Auto (`a3_c.png`); battle 2001, first player turn: Plus → Option → two
+settings → B → B → back in the battle, Minus opens the turn menu (`b3_c.png`).
+
+### Gamepad
+
+- The user's controller: at the time of the check the kernel had no gamepad at all (`/proc/bus/input/devices`,
+  `lsusb`: nothing; no Xbox device in the journal since boot; the paired Bluetooth "Xbox Wireless Controller"
+  was `Connected: no`). Nothing in the game could have seen it. The game's own path was therefore tested with a
+  virtual Xbox 360 pad through `/dev/uinput` (writable for the user; scratchpad `runs_inp/vpad.py`).
+- SDL (system lib32 SDL3) enumerates it, aurora adds it to port 0, buttons / sticks / triggers / hot-plug all
+  arrive. On the headless test display the window never has the focus and SDL then drops gamepad input:
+  the tests set `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1`. Not set by default.
+- **Device policy changed** (platform/gfx/src/input.cpp): the old rule "gamepad connected → Wii Remote +
+  Classic Controller" would have killed the keyboard and mouse the moment a pad was detected, because the
+  game's classic mapping (`IzPadServer_MapButtons` case 2) reads only the classic buttons (plus HOME) and
+  aurora binds the keyboard to the remote and Nunchuk only. Now the device is always Remote + Nunchuk; aurora
+  already merges keyboard, mouse and the port's gamepad into one control set and has gamepad bindings for the
+  remote and the Nunchuk. `cmake/patches/aurora-0004-gamepad-b-on-east.patch` puts B on East (it was only on
+  the right trigger; East was "shake", now on the left stick click). Table in docs/controls.md.
+  `SWV_WPAD_DEVICE=classic` still forces the Classic Controller (untested).
+- New `[input]` line at startup and on every connect / disconnect: gamepads SDL sees (name, vid:pid),
+  joysticks without a gamepad mapping, and the emulated device. `SWV_TRACE=input` now also shows the Nunchuk
+  stick and the pointer.
+- Verified by trace and frames: pad A opens the main menu, pad D-pad and keyboard arrows move the same cursor,
+  pad B leaves Options (`m7`); A / B / right trigger / LT (Z) / LB (C) / Start / Back / Guide / X / Y / D-pad /
+  left stick / right stick (pointer) produce the expected remote data (`g2`..`g4`, `m3` logs); unplug → keyboard
+  works → replug → pad works again (`g5`).
+- Not tested (needs a person): a real controller, rumble, the shake bindings, whether the stick feel (dead
+  zone) is good in battle.
+
+### Dev options added (src/main)
+
+- `--screenshot-every N:DIR[:FROM]`: screenshots only from frame FROM. An `import` blocks the game for
+  100 ms or more; dense screenshots from frame 0 slow the run so much that the real-time movies end at other
+  frame numbers and frame-scheduled `--input` misses (title: 8100 vs 10500).
+- `--autobattle-until-myturn`: the autoplay stops when a player unit is first in control; frame numbers from
+  1000000 in `--input`, `--key`, `--frames` and FROM count from that frame. The first player turn of battle
+  2001 came at 26160, 29279 and (tutorial played) later in three runs with `--fast-from 16000:300`.
+  `--input 1000100:plus:8 --input 1000300:a:8 ...` is the battle Options test above.
+- `--key` cannot drive the bridge's X = B key: that one is read from `SDL_GetKeyboardState`, which pushed
+  events do not change. Use `--input F:b`.
+- A virtual pad's presses are real time: one that falls into a screenshot (frame multiple of N) can be lost.

@@ -28,6 +28,8 @@
 #include <cstring>
 
 unsigned g_quietFrom = 0, g_quietTo = 0;
+bool g_untilMyTurn = false;  // --autobattle-until-myturn: stop when a player unit is first in control ...
+unsigned g_stopFrame = 0;    // ... which happened at this frame (0: not yet)
 unsigned g_until = ~0u;  // --autobattle-until F: stop all automatic input from frame F  // --autobattle-quiet F:N: no automatic A presses in [F, F+N)
 
 extern "C" {
@@ -212,6 +214,16 @@ SwvAutoInput step(unsigned frame) {
   const bool mesBusy = mes != nullptr && (rd<uint32_t>(mes, 4) & 0x80000000u) != 0;
   if (mesBusy) {
     me = nullptr;
+  }
+  // --autobattle-until-myturn: hand over to the scripted input once a player unit is in control
+  if (g_untilMyTurn && g_stopFrame == 0) {
+    static int s_run = 0;
+    s_run = me ? s_run + 1 : 0;
+    if (s_run >= 20) {
+      g_stopFrame = frame;
+      g_until = frame;
+      std::fprintf(stderr, "[auto] player unit in control (%s): automatic input stops at frame %u\n", sname(me->state), frame);
+    }
   }
 
   // DEV SWV_DUMP_STATE=NAME:K[:CHARA[:TIMES[:FROM]]] (FROM: not before that frame): when a unit (of character id CHARA, default any player unit) has been
@@ -496,6 +508,8 @@ SwvAutoInput step(unsigned frame) {
 }  // namespace
 
 extern "C" void swv_autobattle_until(unsigned frame) { g_until = frame; }
+extern "C" void swv_autobattle_until_myturn(void) { g_untilMyTurn = true; }
+extern "C" unsigned swv_autobattle_stop_frame(void) { return g_stopFrame; }
 extern "C" void swv_autobattle_quiet(unsigned from, unsigned len) {
   g_quietFrom = from;
   g_quietTo = from + len;

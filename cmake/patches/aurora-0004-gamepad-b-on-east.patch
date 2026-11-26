@@ -1,0 +1,15 @@
+diff --git a/lib/revolution/wpad/provider.cpp b/lib/revolution/wpad/provider.cpp
+index e791add..92d9df0 100644
+--- a/lib/revolution/wpad/provider.cpp
++++ b/lib/revolution/wpad/provider.cpp
+@@ -384,7 +384,9 @@ const Controls& controls() {
+     bindButton(c.left, SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+     bindButton(c.right, SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+     bindButton(c.recenter, SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+-    bindButton(c.shake, SDL_GAMEPAD_BUTTON_EAST);
++    // SWV: East is the Wii Remote's B (cancel / back), as well as the right trigger; shake moves to the left stick click
++    bindButton(c.b, SDL_GAMEPAD_BUTTON_EAST);
++    bindButton(c.shake, SDL_GAMEPAD_BUTTON_LEFT_STICK);
+     bindButton(c.fs.c, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+     bindButton(c.fs.shake, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+     bindButton(c.cl.a, SDL_GAMEPAD_BUTTON_EAST);

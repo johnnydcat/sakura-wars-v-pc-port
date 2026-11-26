@@ -5,18 +5,25 @@
 //   copies 0x84 bytes per sample and zeroes the rest.
 // * KPADReadEx (chan, buf, count, &err) is missing in aurora; KPADSetControlDpdCallback and the stick
 //   cross-clamp switches too.
-// * Device policy (what the game sees in KPADStatus.dev_type): the game maps all three layouts
-//   (IzPadServer_MapButtons, text_8037F9D0.c). With an SDL gamepad on channel 0 the remote is reported with
-//   a Classic Controller (aurora's default gamepad bindings cover the whole classic layout: face buttons,
-//   ZL/ZR on the shoulders, L/R on the triggers, both sticks). Keyboard-only: Wii Remote + Nunchuk (aurora's
-//   keyboard bindings: arrows = D-pad, Space = A, WASD = stick, LShift = Z, E = C, Enter = +, Tab = -,
-//   Backspace = HOME, 1/2; this bridge adds X = B, which aurora binds only to the right mouse button).
-//   SWV_WPAD_DEVICE=core|nunchuk|classic forces one.
+// * Device policy (what the game sees in KPADStatus.dev_type): always Wii Remote + Nunchuk. aurora merges the
+//   keyboard, the mouse and the SDL gamepad assigned to the channel into one set of controls, and its default
+//   bindings cover the remote and the Nunchuk for all of them (keyboard: arrows = D-pad, Space = A, WASD =
+//   stick, LShift = Z, E = C, Enter = +, Tab = -, Backspace = HOME, 1/2; this bridge adds X = B, which aurora
+//   binds only to the right mouse button. Gamepad: South = A, East / right trigger = B, left trigger = Z, left
+//   shoulder = C, left stick = Nunchuk stick, right stick = pointer, Start = +, Back = -, Guide = HOME). So a
+//   gamepad can be plugged in or pulled at any time while the keyboard and mouse keep working.
+//   A Classic Controller is NOT reported for a gamepad: the game then maps only the classic buttons
+//   (IzPadServer_MapButtons, text_8037F9D0.c, case 2: of the remote's own buttons just HOME), so the keyboard
+//   and mouse buttons would go dead and the pointer with them.
+//   SWV_WPAD_DEVICE=core|nunchuk|classic forces a device (classic: gamepad only).
 #include "bridge.hpp"
 
 #include <atomic>
 
+#include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_joystick.h>
 #include <SDL3/SDL_keyboard.h>
+#include <SDL3/SDL_stdinc.h>
 
 #include <cstdlib>
 #include <cstdio>
@@ -49,17 +56,65 @@ int forced_device() {
   return s_forcedDevice;
 }
 
+const char* device_name(u32 dev) {
+  return dev == WPAD_DEV_CLASSIC ? "Wii Remote + Classic Controller"
+         : dev == WPAD_DEV_FREESTYLE ? "Wii Remote + Nunchuk"
+                                     : "Wii Remote";
+}
+
+// One line for the terminal: what SDL sees (gamepads, and joysticks it has no gamepad mapping for) and the
+// device the game is given. Printed at KPADInit and whenever the set of gamepads changes (hot-plug).
+void log_gamepads(const char* when, u32 dev) {
+  char line[768];
+  int len = 0;
+  auto add = [&](const char* fmt, auto... args) {
+    if (len < static_cast<int>(sizeof line) - 1) {
+      const int n = std::snprintf(line + len, sizeof line - len, fmt, args...);
+      len = n < 0 ? len : (len + n < static_cast<int>(sizeof line) ? len + n : static_cast<int>(sizeof line) - 1);
+    }
+  };
+  int nPads = 0, nJoy = 0;
+  SDL_JoystickID* pads = SDL_GetGamepads(&nPads);
+  SDL_JoystickID* joys = SDL_GetJoysticks(&nJoy);
+  if (nPads <= 0) {
+    add("none");
+  }
+  for (int i = 0; pads && i < nPads; ++i) {
+    const char* name = SDL_GetGamepadNameForID(pads[i]);
+    add("%s'%s' (%04x:%04x)", i ? ", " : "", name ? name : "?", SDL_GetGamepadVendorForID(pads[i]),
+        SDL_GetGamepadProductForID(pads[i]));
+  }
+  int unmapped = 0;
+  for (int i = 0; joys && i < nJoy; ++i) {
+    if (!SDL_IsGamepad(joys[i])) {
+      const char* name = SDL_GetJoystickNameForID(joys[i]);
+      add("%s'%s' (%04x:%04x)", unmapped++ ? ", " : "; joysticks without a gamepad mapping (ignored): ",
+          name ? name : "?", SDL_GetJoystickVendorForID(joys[i]), SDL_GetJoystickProductForID(joys[i]));
+    }
+  }
+  SDL_free(pads);
+  SDL_free(joys);
+  std::fprintf(stderr, "[input] %s: gamepads: %s; the game sees a %s (keyboard + mouse%s)\n", when, line,
+               device_name(dev), nPads > 0 ? " + gamepad" : "");
+}
+
 void apply_device_policy(s32 chan) {
   if (chan != 0) {
     return;
   }
   int dev = forced_device();
   if (dev < 0) {
-    dev = PADCount() > 0 ? WPAD_DEV_CLASSIC : WPAD_DEV_FREESTYLE;
+    dev = WPAD_DEV_FREESTYLE;
   }
   if (s_lastDevice[chan] != static_cast<u32>(dev)) {
     s_lastDevice[chan] = dev;
     aurora_wpad_set_device(chan, dev);
+  }
+  static u32 s_padCount = ~0u;
+  const u32 count = PADCount();
+  if (count != s_padCount) {
+    log_gamepads(s_padCount == ~0u ? "startup" : count > s_padCount ? "gamepad connected" : "gamepad removed", dev);
+    s_padCount = count;
   }
 }
 
@@ -132,12 +187,21 @@ s32 read_common(s32 chan, void* samples, u32 count, s32* err) {
   }();
   if (s_trace && chan == 0) {
     static u32 s_lastHold = ~0u;
+    static int s_lastSx = 0, s_lastSy = 0, s_lastPx = 99, s_lastPy = 99;
     const u32 inj = s_inject.load(std::memory_order_relaxed);
     const u32 hold = n > 0 ? tmp[0].hold : 0;
-    if ((hold | inj) != s_lastHold) {
-      std::fprintf(stderr, "[input] KPADRead chan0 n=%d dev=%d hold=%04x inject=%04x\n", n, n > 0 ? tmp[0].dev_type : -1,
-                   hold, inj);
+    // Nunchuk stick and pointer in quarters, so that the trace shows a line per clear change only
+    const bool fs = n > 0 && tmp[0].dev_type == WPAD_DEV_FREESTYLE;
+    const int sx = fs ? static_cast<int>(tmp[0].ex_status.fs.stick.x * 4.f) : 0;
+    const int sy = fs ? static_cast<int>(tmp[0].ex_status.fs.stick.y * 4.f) : 0;
+    const int px = n > 0 ? static_cast<int>(tmp[0].pos.x * 4.f) : 0;
+    const int py = n > 0 ? static_cast<int>(tmp[0].pos.y * 4.f) : 0;
+    if ((hold | inj) != s_lastHold || (n > 0 && (sx != s_lastSx || sy != s_lastSy || px != s_lastPx || py != s_lastPy))) {
+      std::fprintf(stderr, "[input] KPADRead chan0 n=%d dev=%d hold=%04x inject=%04x stick=%.2f,%.2f pointer=%.2f,%.2f\n",
+                   n, n > 0 ? tmp[0].dev_type : -1, hold, inj, fs ? tmp[0].ex_status.fs.stick.x : 0.f,
+                   fs ? tmp[0].ex_status.fs.stick.y : 0.f, n > 0 ? tmp[0].pos.x : 0.f, n > 0 ? tmp[0].pos.y : 0.f);
       s_lastHold = hold | inj;
+      s_lastSx = sx, s_lastSy = sy, s_lastPx = px, s_lastPy = py;
     }
   }
   if (n > 0) {
