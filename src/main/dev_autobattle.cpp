@@ -68,6 +68,11 @@ void SysMainMenu_State3(void* self);         // the main menu's "reading input" 
 void SysCaution_StateCmdPrint(void* self);   // decomp text_800C7EB0.cpp: a message window with choices
 int MrsClickLayer_HitTestScene(void* layer, int x, int y);  // decomp text_80082D1C.cpp: area id under a point
 void swv_input_inject_pointer(int active, float x, float y);  // platform/gfx/src/input.cpp
+void swv_dev_key(int scancode, int down);  // main.cpp (DEV): an SDL keyboard event, as --key sends them
+// stick LIPS (decomp text_801DB44C.cpp): the gesture table (33 entries of 0x20 bytes: +8 name, +0xC start angle,
+// +0x10 arc, +0x1C flags) and the recognizer of one dial (it only touches the dial record)
+extern const unsigned char lbl_803C5368[];
+void fn_801DD7E4(void* unit, void* dial, unsigned mode, float x, float y);
 }
 
 namespace {
@@ -411,8 +416,29 @@ const ExitMap& slg_exits(const void* unit, int seq) {
     }
   }
   if (!ids.empty()) {
-    for (float z = -402.f; z <= 402.f; z += 6.f) {
-      for (float x = -402.f; x <= 402.f; x += 6.f) {
+    // the area to sample: the field's grid (battle 2009's hub is 900 x 1500 units, its exit to area 3 lies at
+    // z = -630; a fixed +-402 square missed it), else a +-1000 square
+    float x0 = -1002.f, x1 = 1002.f, z0 = -1002.f, z1 = 1002.f;
+    const void* grid = gSlgMain ? reinterpret_cast<const void*>(static_cast<intptr_t>(
+                                      SlgMapSys_GetFieldGrid(rd<void*>(gSlgMain, 0x80), field)))
+                                : nullptr;
+    if (grid != nullptr && rd<int16_t>(grid, 0x78) > 0 && rd<int16_t>(grid, 0x7A) > 0 && rd<float>(grid, 0x70) > 0.f &&
+        rd<float>(grid, 0x74) > 0.f) {
+      x0 = rd<float>(grid, 0x68);
+      z0 = rd<float>(grid, 0x6C);
+      x1 = x0 + rd<float>(grid, 0x70) * rd<int16_t>(grid, 0x78);
+      z1 = z0 + rd<float>(grid, 0x74) * rd<int16_t>(grid, 0x7A);
+      x0 = x0 < -3000.f ? -3000.f : x0;
+      z0 = z0 < -3000.f ? -3000.f : z0;
+      x1 = x1 > 3000.f ? 3000.f : x1;
+      z1 = z1 > 3000.f ? 3000.f : z1;
+    }
+    // 6 units apart, wider on a very large field (at most about 120000 rays)
+    float step = std::sqrt((x1 - x0) * (z1 - z0) / 120000.f);
+    step = step < 6.f ? 6.f : step;
+    std::fprintf(stderr, "[auto] field %d: sampling exits over x %.0f..%.0f, z %.0f..%.0f, step %.1f\n", field, x0, x1, z0, z1, step);
+    for (float z = z0 + step * 0.5f; z <= z1; z += step) {
+      for (float x = x0 + step * 0.5f; x <= x1; x += step) {
         const int a = slg_floor_attr(unit, x, z);
         for (int id : ids) {
           if (a == id) {
@@ -1031,6 +1057,152 @@ void adv_choice_done() {
     adv.want = -2;
   }
 }
+// ---- stick LIPS helpers (DEV) ---------------------------------------------------------------------------------
+// keys held for one dial (0: W A S D, 1: arrows) to point in direction dir (0 right, 1 up-right, 2 up, ... 7
+// down-right; -1: none), sent as SDL key events through aurora's keyboard bindings
+void slips_keys(int dial, int dir) {
+  // SDL scancodes: D 7, W 26, A 4, S 22; Right 79, Up 82, Left 80, Down 81
+  static const int kKey[2][4] = {{7, 26, 4, 22}, {79, 82, 80, 81}};  // right, up, left, down
+  static unsigned held[2] = {0, 0};
+  static const unsigned kMask[8] = {1, 3, 2, 6, 4, 12, 8, 9};
+  const unsigned want = dir < 0 ? 0 : kMask[dir & 7];
+  for (int b = 0; b < 4; ++b) {
+    const unsigned bit = 1u << b;
+    if ((want ^ held[dial]) & bit) {
+      swv_dev_key(kKey[dial][b], (want & bit) != 0);
+    }
+  }
+  held[dial] = want;
+}
+// one line per scored pair: which dials were completed (flag 0x20000000) and what the gauge did
+void slips_log(unsigned frame, const void* u) {
+  static int lastStep = -1, tok[2] = {0, 0};
+  static bool done[2] = {false, false};
+  static float gauge = 0.f, gaugeAt13 = 0.f;
+  static unsigned turns[2] = {0, 0};
+  static uint32_t lastFl[2] = {0, 0};
+  if (u == nullptr || !(rd<uint32_t>(u, 4) & 0x80000000u)) {
+    lastStep = -1;
+    return;
+  }
+  const int st = rd<int32_t>(u, 0x58);
+  const float g = rd<float>(u, 0xB4);
+  auto name = [](int t) { return t >= 0 && t < 33 ? rd<const char*>(lbl_803C5368 + t * 0x20, 8) : "?"; };
+  if (st == 13) {
+    if (lastStep != 13) {
+      gaugeAt13 = g;
+      done[0] = done[1] = false;
+      turns[0] = turns[1] = 0;
+    }
+    for (int k = 0; k < 2; ++k) {
+      const unsigned base = k == 0 ? 0xE4 : 0x150;
+      tok[k] = rd<int32_t>(u, base);
+      const uint32_t fl = rd<uint32_t>(u, base + 0x40);
+      if ((fl & 0x20000000u) && !(fl & 0x00020000u)) {
+        if (!done[k] || !(lastFl[k] & 0x20000000u)) {
+          ++turns[k];
+        }
+        if (!done[k]) {
+          std::fprintf(stderr, "[auto] f%u slips: %s dial completed '%s' (flags %08x)\n", frame, k == 0 ? "stick" : "d-pad", name(tok[k]), fl);
+        }
+        done[k] = true;
+      }
+      lastFl[k] = fl;
+    }
+    // free turns / wiggles score while the step stays 13
+    if (g > gauge + 0.0005f && (turns[0] + turns[1]) % 4 == 1) {
+      std::fprintf(stderr, "[auto] f%u slips: gauge %.3f -> %.3f during '%s.%s' (completions: stick %u, d-pad %u)\n", frame, gauge, g,
+                   name(tok[0]), name(tok[1]), turns[0], turns[1]);
+    }
+  } else if (lastStep == 13 && (st == 30 || st == 31)) {
+    std::fprintf(stderr, "[auto] f%u slips: pair '%s.%s' scored (stick dial %s, d-pad dial %s), gauge %.3f -> %.3f\n", frame, name(tok[0]),
+                 name(tok[1]), tok[0] == 0 ? "none" : done[0] ? "completed" : "NOT completed", tok[1] == 0 ? "none" : done[1] ? "completed" : "NOT completed",
+                 gaugeAt13, g);
+  } else if (lastStep == 13 && st == 40) {
+    std::fprintf(stderr, "[auto] f%u slips: ended during '%s.%s', gauge %.3f\n", frame, name(tok[0]), name(tok[1]), g);
+  }
+  gauge = g;
+  lastStep = st;
+}
+// SWV_SLIPS_SELFTEST=1 (DEV): runs the game's own gesture recognizer (fn_801DD7E4) over every entry of the gesture
+// table with three kinds of input and prints which complete:
+//   analog   a full-deflection stick turned smoothly (gamepad left stick, Nunchuk stick)
+//   8-way    45-degree steps held 6 frames each (keyboard W A S D or arrows rolled over neighbours; a D-pad)
+//   4-way    90-degree steps held 8 frames, 3 frames of nothing in between (one key at a time)
+// Holds and arcs must report "done" (0x20000000) and keep it for 30 frames in the end position (the game scores
+// a pair when both dials are done in the same frame); wiggles and free turns must report it 3 times.
+void slips_selftest() {
+  static const char* kKind[3] = {"analog", "8-way", "4-way"};
+  std::fprintf(stderr, "[slips-test] token name start arc flags : analog 8-way 4-way (frames until done, - = never)\n");
+  int fails = 0;
+  for (int t = 1; t < 33; ++t) {
+    const unsigned char* e = lbl_803C5368 + t * 0x20;
+    const int start = rd<int32_t>(e, 0xC), arc = rd<int32_t>(e, 0x10);
+    const uint32_t tfl = rd<uint32_t>(e, 0x1C);
+    int res[3];
+    for (int kind = 0; kind < 3; ++kind) {
+      alignas(8) unsigned char dial[0x80] = {};
+      auto put = [&](unsigned off, uint32_t v) { std::memcpy(dial + off, &v, 4); };
+      put(0x14, static_cast<uint32_t>(t));  // as fn_801DB44C sets a dial up
+      put(0x18, static_cast<uint32_t>(start));
+      put(0x1C, static_cast<uint32_t>(start + arc));
+      put(0x54, (arc > 0 ? 0x80000000u : 0u) | tfl);
+      put(0x58, 1);
+      const bool wiggle = (tfl & 0x01000000u) != 0, freeTurn = (tfl & 0x04000000u) != 0;
+      const int stepA = kind == 0 ? 0x500 : kind == 1 ? 0x2000 : 0x4000, dwell = kind == 0 ? 1 : kind == 1 ? 6 : 8;
+      int sweep = arc < 0 ? -arc : arc;
+      if (kind != 0) {
+        sweep = (sweep + stepA - 1) / stepA * stepA;  // a digital direction cannot stop between its steps
+      } else if (sweep != 0) {
+        sweep += 0x800;  // a hand does not stop on the exact end angle: "done" is the end and up to 45 degrees past it
+      }
+      int prog = 0, firstDone = -1, hits = 0, keep = 0;
+      bool was = false, ok = false;
+      for (int f = 0; f < 900 && !ok; ++f) {
+        int ang;
+        bool neutral = false;
+        if (wiggle) {
+          ang = (f / 8) % 2 ? start : (start + 0x8000);
+        } else {
+          if (f >= 8 && f % dwell == 0 && (freeTurn || prog < sweep)) {
+            prog += stepA;
+          }
+          neutral = kind == 2 && f >= 8 && f % dwell < 3 && (freeTurn || prog < sweep || f % dwell == 0);
+          ang = start + (arc < 0 ? -prog : prog);
+        }
+        const float a = static_cast<float>(ang & 0xFFFF) * (6.2831853f / 65536.f);
+        float x = neutral ? 0.f : std::cos(a), y = neutral ? 0.f : std::sin(a);
+        if (kind != 0 && !neutral) {  // digital: each axis is -1, 0 or 1 (the game's own D-pad path uses 0.707 on diagonals)
+          x = std::fabs(x) < 0.3f ? 0.f : (x > 0 ? 1.f : -1.f);
+          y = std::fabs(y) < 0.3f ? 0.f : (y > 0 ? 1.f : -1.f);
+          if (x != 0.f && y != 0.f) {
+            x *= 0.707106769f;
+            y *= 0.707106769f;
+          }
+        }
+        fn_801DD7E4(nullptr, dial, 0, x, y);
+        const bool d = (rd<uint32_t>(dial, 0x54) & 0x20000000u) != 0;
+        if (d && !was) {
+          ++hits;
+          if (firstDone < 0) firstDone = f;
+        }
+        keep = d ? keep + 1 : 0;
+        was = d;
+        ok = (wiggle || freeTurn) ? hits >= 3 : keep >= 30;
+      }
+      res[kind] = ok ? firstDone : -1;
+      fails += ok ? 0 : 1;
+    }
+    char cell[3][16];
+    for (int k = 0; k < 3; ++k) {
+      if (res[k] < 0) std::snprintf(cell[k], sizeof cell[k], "-");
+      else std::snprintf(cell[k], sizeof cell[k], "%d", res[k]);
+    }
+    std::fprintf(stderr, "[slips-test] %2d %-3s %04x %+6d %08x : %6s %6s %6s\n", t, rd<const char*>(e, 8), start & 0xFFFF, arc, tfl, cell[0], cell[1], cell[2]);
+  }
+  std::fprintf(stderr, "[slips-test] %d of %d (token, input) combinations did not complete (%s / %s / %s)\n", fails, 32 * 3, kKind[0], kKind[1], kKind[2]);
+}
+
 bool adv_step(unsigned frame, SwvAutoInput& in) {
   auto unit = [](int id) { return reinterpret_cast<const void*>(static_cast<intptr_t>(MrsGetUnit(id))); };
   const void* u;
@@ -1088,6 +1260,11 @@ bool adv_step(unsigned frame, SwvAutoInput& in) {
     struct Side { int token = -1; int prog = 0; unsigned frames = 0; };
     static Side sides[2];
     static unsigned f = 0;
+    // SWV_AUTO_SLIPS=keys (DEV): both dials are driven with keyboard events instead of the injected stick / D-pad:
+    // W A S D for the stick dial, the arrow keys for the D-pad dial, 8 directions each.
+    static const char* slipsEnv = std::getenv("SWV_AUTO_SLIPS");
+    static const bool keysMode = slipsEnv != nullptr && std::strcmp(slipsEnv, "keys") == 0;
+    slips_log(frame, u);
     if (f++ % 120 == 0) {
       std::fprintf(stderr, "[auto] f%u slips (stick gestures): stick token %d (%04x->%04x flags %08x), d-pad token %d (%04x->%04x flags %08x), gauge %.2f\n",
                    frame, rd<int32_t>(u, 0xE4), rd<uint32_t>(u, 0xE8) & 0xFFFF, rd<uint32_t>(u, 0xEC) & 0xFFFF, rd<uint32_t>(u, 0x124),
@@ -1118,8 +1295,12 @@ bool adv_step(unsigned frame, SwvAutoInput& in) {
         } else if (sweep == 0 && start != end) {
           sweep = 0x10000;
         }
-        if (k == 1 && sweep < (1 << 29)) {
+        if ((k == 1 || keysMode) && sweep < (1 << 29)) {
           sweep = (sweep + 0x1FFF) & ~0x1FFF;  // the D-pad has 45-degree steps: a 337.5-degree arc ends on the full turn
+        } else if (sweep != 0 && sweep < (1 << 29)) {
+          // analog: a little past the end. "Done" is the end angle and up to 45 degrees beyond; stopping on the
+          // exact end left 'ard' / 'arl' one angle unit short after the float round trip (SWV_SLIPS_SELFTEST).
+          sweep += 0x800;
         }
         if (sd.frames > 8 && sd.prog < sweep) {
           sd.prog += 0x500;
@@ -1131,7 +1312,9 @@ bool adv_step(unsigned frame, SwvAutoInput& in) {
         std::fprintf(stderr, "[auto] f%u slips side %d: want %04x game angle %04x progress %d flags %08x\n", frame, k, ang,
                      rd<uint32_t>(u, base + 0xC) & 0xFFFF, rd<int32_t>(u, base + 0x14), fl);
       }
-      if (k == 0) {
+      if (keysMode) {
+        slips_keys(k, ((ang + 0x1000) & 0xFFFF) >> 13);
+      } else if (k == 0) {
         const float a = static_cast<float>(ang) * (6.2831853f / 65536.f);
         in.stick = 1;
         in.sx = std::cos(a);
@@ -1143,6 +1326,9 @@ bool adv_step(unsigned frame, SwvAutoInput& in) {
     }
     return true;
   }
+  slips_keys(0, -1);
+  slips_keys(1, -1);
+  slips_log(frame, unit(0x100C));
   if (u = unit(0x100A); unit_waiting(u, 0x100A1000u, 1)) {
     void* layer = rd<void*>(u, 0x2F0);
     const int nArea = rd<int32_t>(u, 0xE8);
@@ -1269,6 +1455,13 @@ void menu_window_track() {
 unsigned menu_window_button() { return ((mw.opens ? (mw.opens - 1) / 3 : 0) + mw.since / 900) % 2 ? kA : kB; }
 
 SwvAutoInput step(unsigned frame) {
+  {
+    static bool tested = false;
+    if (!tested && frame > 60 && std::getenv("SWV_SLIPS_SELFTEST") != nullptr) {
+      tested = true;
+      slips_selftest();
+    }
+  }
   SwvAutoInput in{0, 0, 0.f, 0.f};
   menu_window_track();
   if (g.cooldown) {
@@ -1370,8 +1563,10 @@ SwvAutoInput step(unsigned frame) {
     std::fprintf(stderr, "[auto] f%u seq %d yaw %.2f active %d mes %d menu %d/%d:", frame, seq, g.yaw, me ? me->index : -1,
                  mesBusy ? 1 : 0, menu ? rd<int32_t>(menu, 0x4C) : -1, menu ? rd<int32_t>(menu, 0x50) : -1);
     for (int i = 0; i < n; ++i) {
-      std::fprintf(stderr, " [%d c%d s%d a%d %s %.0f,%.0f hp?%d/%d/%d/%d|%d/%d/%d/%d]", units[i].index, units[i].chara, units[i].side, units[i].field,
-                   sname(units[i].state), units[i].x, units[i].z, units[i].stats[0], units[i].stats[1], units[i].stats[2],
+      // life / maximum are the s16 at +0x6E / +0x6C (what slgUnitGetLife / slgUnitGetLifeMax return); the eight words
+      // from +0x70 follow as they are
+      std::fprintf(stderr, " [%d c%d s%d a%d %s %.0f,%.0f life %d/%d st %d/%d/%d/%d|%d/%d/%d/%d]", units[i].index, units[i].chara, units[i].side, units[i].field,
+                   sname(units[i].state), units[i].x, units[i].z, rd<int16_t>(units[i].p, 0x6E), rd<int16_t>(units[i].p, 0x6C), units[i].stats[0], units[i].stats[1], units[i].stats[2],
                    units[i].stats[3], units[i].stats[4], units[i].stats[5], units[i].stats[6], units[i].stats[7]);
     }
     std::fprintf(stderr, "\n");
@@ -1494,6 +1689,7 @@ SwvAutoInput step(unsigned frame) {
     const Unit* tgt = nullptr;
     bool anyHere = false;  // a living enemy in this field (even one skipped this turn)
     float best = 1e30f;
+    bool tgtPrio = false;
     for (int i = 0; i < n; ++i) {
       const Unit& u = units[i];
       // enemies only (side 1; map objects and gimmicks such as battle 2002's thundercloud are units too), and
@@ -1510,9 +1706,19 @@ SwvAutoInput step(unsigned frame) {
         continue;
       }
       const float dx = u.x - me->x, dz = u.z - me->z, d = dx * dx + dz * dz;
-      if (d < best) {
+      // SWV_AUTO_PRIORITY=CHAR[,CHAR...] (DEV): enemies of these character ids come first (battle 2010: 10023,
+      // the bombs that walk to the engine of their area and blow up on it)
+      static const char* prioEnv = std::getenv("SWV_AUTO_PRIORITY");
+      bool prio = false;
+      for (const char* q = prioEnv; q != nullptr && *q != 0;) {
+        prio = prio || std::atoi(q) == u.chara;
+        q = std::strchr(q, ',');
+        q = q ? q + 1 : nullptr;
+      }
+      if ((prio && !tgtPrio) || (prio == tgtPrio && d < best)) {
         best = d;
         tgt = &u;
+        tgtPrio = prio;
       }
     }
     // Objective missions (DEV, off unless asked for): SWV_AUTO_OBJECT=CHAR makes units of that character id

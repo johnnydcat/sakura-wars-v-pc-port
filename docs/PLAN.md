@@ -16,7 +16,7 @@ This file is the plan as written at the start of the project and is kept as that
 | D | SDK surface inventory | done (a snapshot from before the first link) | `docs/sdk_surface.md`, `docs/unresolved_symbols.txt` |
 | E | RVL platform layer | done | `docs/rvl_platform.md`, `docs/sound.md` |
 | F | GX specifics | done | `docs/gfx_bridge.md` |
-| G | boot and bring-up | every game sequence from the title to the credits has been run on Linux, the battles mostly by autoplay with the win cheat; episode 1 was played by hand. Open: battle 2009 was not won by the autoplay, the gallery viewers were not reached, most later scenes were not compared with the Wii | `docs/bringup.md` (log; the coverage table is in "Session 10 — cov") |
+| G | boot and bring-up | every game sequence from the title to the credits has been run on Linux, the battles mostly by autoplay with the win cheat; episode 1 was played by hand. Every battle has been won at least once (2009 since session 12). Open: the gallery viewers were not reached, most later scenes were not compared with the Wii | `docs/bringup.md` (log; the coverage table is in "Session 10 — cov") |
 | H | Windows build, packaging | builds with clang-cl (cross-compiled from Linux) and runs under Wine; **never run on real Windows**. The release artifact is an installer that builds the game from the user's disc image | `docs/windows_build.md`, `docs/installer.md` |
 | I | polish | internal resolution is done and a gamepad works (checked with a virtual pad, not a real controller); widescreen, input remapping in the game and a HOME menu are not | `docs/deviations/README.md`, `docs/controls.md` |
 

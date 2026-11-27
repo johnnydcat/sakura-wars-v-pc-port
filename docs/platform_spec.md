@@ -514,7 +514,7 @@ Size check on the disc (u32 at +4 compared with the file size, as LE and as BE),
 |---|---|---|---|
 | abr / bfX / bf1 / dia / abd | 1358 / 72 / 19 / 15 / 548 | `ABRS`, `ABDA`, `HSPR` | **LE** (size and header size LE; multi-chunk containers) |
 | urs | 297 | `URES` | LE |
-| msb / msX | 280 / 43 | `MSCR` | LE (msX body encrypted, `GnkDecrypt`) |
+| msb / msX | 280 / 43 | `MSCR` | LE (msX body LZ-compressed, unpacked by `GnkDecrypt`; corrected in session 12) |
 | htx | 123 | `HTEX` (sub-chunks `HTSF`, `GBIX`, `PVRT`) | LE header; texel data is PS2 GS-swizzled bytes |
 | arm | 69 | `SASN` | LE |
 | asd | 47 | `ABST` | LE |

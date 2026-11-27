@@ -68,7 +68,10 @@
 // result; seen to print the call text only for the outermost script level, nested calls show the result only).
 // DEV autoplay switches (src/main/dev_autobattle.cpp): SWV_AUTO_CHOICE=N (story choices start at row N),
 // SWV_AUTO_OBJECT=CHAR / SWV_AUTO_GOAL=X,Z (battle: go for map objects of that character id once the area has
-// no enemy left, move them to the point; battle 2006), SWV_AUTO_CAM=X,Y,Z (Cameratron target), and the debug
+// no enemy left, move them to the point; battle 2006), SWV_AUTO_PRIORITY=CHAR[,CHAR...] (battle: enemies of these
+// character ids are attacked first; battle 2010), SWV_AUTO_SLIPS=keys (stick LIPS played with W A S D / arrow key
+// events instead of the injected stick / D-pad), SWV_SLIPS_SELFTEST=1 (the game's gesture recognizer run over
+// its whole gesture table with analog, 8-way and 4-way input), SWV_AUTO_CAM=X,Y,Z (Cameratron target), and the debug
 // output switches SWV_AUTO_VERBOSE, SWV_AUTO_ADV_DEBUG, SWV_AUTO_GRID, SWV_AUTO_AMV_SHOTS=N[:EVERY],
 // SWV_AUTO_CAM_DUMP=N, SWV_DUMP_STATE=NAME:K[:CHARA[:TIMES[:FROM]]] (docs/controls.md).
 // DEV (not Windows): SIGUSR1 dumps the GX state of the next two presented frames (as SWV_DUMP_PRIMS does).
@@ -150,6 +153,8 @@ unsigned abs_frame(unsigned f) {
 }
 extern "C" void swv_autobattle_step(unsigned frame, unsigned* buttons, int* stick, float* sx, float* sy);
 extern "C" void swv_input_inject_stick(int active, float x, float y);  // platform/gfx/src/input.cpp
+// DEV (dev_autobattle.cpp, SWV_AUTO_SLIPS=keys): one keyboard event, sent like those of --key
+extern "C" void swv_dev_key(int scancode, int down);
 std::vector<Shot> g_shots;
 std::vector<Press> g_presses;
 struct KeyPress {
@@ -373,6 +378,20 @@ void dev_script_log() {
   table[4][0] = 1;
   gGnkLogChannels = reinterpret_cast<const unsigned char*>(table);
 }
+}  // namespace
+extern "C" void swv_dev_key(int scancode, int down) {
+  if (g_null) {
+    return;
+  }
+  SDL_Event e{};
+  e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+  e.key.scancode = static_cast<SDL_Scancode>(scancode);
+  e.key.key = SDL_GetKeyFromScancode(e.key.scancode, SDL_KMOD_NONE, false);
+  e.key.down = down != 0;
+  e.key.windowID = SDL_GetWindowID(aurora_get_window());
+  SDL_PushEvent(&e);
+}
+namespace {
 void on_present(unsigned frame) {
   dev_script_log();
 #ifndef _WIN32

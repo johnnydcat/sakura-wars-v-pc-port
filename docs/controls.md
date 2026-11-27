@@ -207,6 +207,9 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 | `SWV_AUTO_SAVE=1` | dev, with `--autobattle`: save at every intermission menu |
 | `SWV_AUTO_CHOICE=N` | dev, with `--autobattle`: story choices start at row N |
 | `SWV_AUTO_OBJECT=CHAR`, `SWV_AUTO_GOAL=X,Z` | dev, with `--autobattle`: objective missions (see above) |
+| `SWV_AUTO_PRIORITY=CHAR[,CHAR...]` | dev, with `--autobattle`: enemies of these character ids are attacked first (2010: `10023`, the bombs that walk to the engines) |
+| `SWV_AUTO_SLIPS=keys` | dev, with `--autobattle`: stick LIPS are played with keyboard events (W A S D for the left dial, arrow keys for the right one) instead of the injected stick and D-pad |
+| `SWV_SLIPS_SELFTEST=1` | dev, with `--autobattle`: at start, runs the game's stick-LIPS gesture recognizer over its 32 gestures with analog, 8-way and 4-way input and prints which complete |
 | `SWV_AUTO_CAM=X,Y,Z` | dev, with `--autobattle`: where the Cameratron viewfinder is aimed (default -900,500) |
 | `SWV_AUTO_CAM_DUMP=N` | dev: frame dump of the N frames after each automatic Cameratron shot |
 | `SWV_AUTO_AMV_SHOTS=N[:EVERY]` | dev: screenshots of the first N frames of each automatic walk on the free-movement map |

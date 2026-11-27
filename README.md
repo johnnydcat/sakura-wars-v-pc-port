@@ -17,7 +17,7 @@ the log.
 
 - Linux (i686 binary on x86-64): every game sequence from the title to the credits has been run, the battles
   mostly by an automatic player with the win cheat. Episode 1 has been played by hand. Most later scenes have
-  not been compared with the Wii, and one battle (sequence 2009) was not won by the automatic player.
+  not been compared with the Wii.
 - Windows (32-bit x86): builds, and runs under Wine. **It has never been run on real Windows**
   ([docs/windows_build.md](docs/windows_build.md) lists what that leaves open).
 - The fan undub image (Japanese voices) is supported, movie subtitles included.

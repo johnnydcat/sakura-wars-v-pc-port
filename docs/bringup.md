@@ -44,6 +44,7 @@ something, the later section is right. The current state of the whole game is th
 - [Session 10 — cov (game-wide coverage: win cheat, Continue / Load / options, bosses under ASan)](#session-10--cov-game-wide-coverage-win-cheat-continue--load--options-bosses-under-asan): coverage table of every game sequence
 - [Session 10 — undub (the fan undub image: battle crash, movie subtitles)](#session-10--undub-the-fan-undub-image-battle-crash-movie-subtitles): ends with the rebuilt undub image
 - [Session 11 — key (the installer no longer contains the Wii common key)](#session-11--key-the-installer-no-longer-contains-the-wii-common-key)
+- [Session 12 — b9](#session-12--b9): battle 2009 won, mission 2010 rules, statues / stick LIPS / sequence 1007 against Dolphin
 
 ## Build and run
 
@@ -1950,3 +1951,125 @@ key must not be in the repository, the artifacts, logs, docs or test scripts in 
 - **Open, before the first push:** the key is still in the git history, in the commits that contain the
   earlier `installer/src/disc.c` (`python3 installer/keyscan.py history` lists them). That history has to be
   rewritten; it was not done in this session.
+
+## Session 12 — b9
+
+Run dir: `<scratchpad>/runs_b9` (own headless weston displays, own Dolphin user dir, stub port 24391; `run.sh`,
+`q.gdb` + `pq.sh` = a running PC game under gdb that executes a Python file on SIGUSR2, `g_scr2.gdb` = script
+instruction calls with results, `dscripts/` = the dref Dolphin scripts plus `d2006.py`, `d_slips.py`,
+`tools/msx_unpack.py`). Evidence in `runs_b9/keep/`. Nothing committed. **No decomp change in this session**
+(`main.dol` SHA-1 `bcac2ab2…`, `indirect_call_scan.py`: 1002 sites, A/B/C 0): every open point turned out to be
+the autoplay or the game's own behaviour, the same on the Wii. Changed: `src/main/dev_autobattle.cpp`,
+`src/main/main.cpp` (dev tooling only), `docs/controls.md` (three new dev switches).
+
+### Battle 2009 (four generators): won. The autoplay sampled too small an area for exits
+- The "four exits of area 0 at one position" is not a defect: the position in an exit record (`gSlgWork->f50`,
+  entries of 0x9C bytes) is where the unit **arrives**, and all four generator areas are entered at (0, 0, 140).
+  The eight records were dumped from Dolphin and from the PC at the first player turn and compared word by word
+  (`keep/b2009_exit_table_*.txt`): equal, except the fourth component of the 4-float rows (+0x3C, +0x4C, …,
+  never written, heap garbage on both). The area diagram in the HUD is the same picture
+  (`keep/b2009_first_turn_pc_vs_dolphin.png`).
+- Cause: `slg_exits` looked for exit floor polygons on a fixed square of ±402 units. The hub of this stage is
+  1312 x 2080 units and its exit to area 3 lies around (50, -630). Now the field's own grid gives the area
+  (`SlgMapSys_GetFieldGrid`: origin, cell size, cell counts; 6-unit steps, wider on huge fields): 7346 exit
+  cells instead of 1982.
+- Result (run w1, `--autostart 600 --autobattle --god --win-battle --sequence 2009`): generators (char 10017)
+  destroyed in areas 1, 4, 2, 3 (units 6, 9, 7, 8, at f13172 / f24223 / f49885 / f62545), events
+  `slg_ev_08_11..15`, `slg_ev_08_ending` (the meteor CGs), then 2009 → 1076 → 100 → 1080 → 100 → 2010 in the same
+  process (`keep/b2009_ending_sheet.png`). Stage 2009 has no boss unit. Its clock (the theatre taking damage,
+  `slg_ev_08_21..23`) did not come up in that six-round win; in a second run with the final build (w3, seven
+  rounds, generators at f30605 / f49967 / f62629 / f81110) `slg_ev_08_21` ran once between the first and the
+  second generator and `slg_ev_08_ending` started (frame limit before the sequence change).
+- **A unit destroyed in another area stays in DESTROY on the Wii too.** Dolphin and PC, same stage, first player
+  turn, same injection (`SlgUnitSys_AddKill(unitSys, 0, 27, 0)` + `gSlgWork->f10 = 2`; unit 27 is in area 1, the
+  unit in control in area 0): on both the unit goes to state 21 with flags +0xA4 = EC080040, +0xAC = 0x40 and is
+  still there a minute later, the player's unit stays in control. So the win cheat's rule (only the current
+  area) matches the game; nothing to fix.
+
+### Mission 2010 (protect the Ahab): rules read from the run, won without the cheat in round 1
+What the stage is (script calls from `g_scr2.gdb`, `keep/b2010_script_calls.txt`; unit life is the s16 at unit
++0x6E, maximum +0x6C, which is what `slgUnitGetLife` returns; the autoplay's status line prints it now):
+- Three areas. Unit 44 (char 20027, area 0, life 675 of 1300) and unit 45 (char 20030, area 1, 550 of 1300) are
+  the two main engines, unit 46 (char 20031, area 2, 750 of 750) is the steam valve. Dolphin has the same
+  three values at the first player turn (RAM at unit +0x6C).
+- Char 10023 (six each in areas 0 and 1 at the start, more from the generators every round) is a bomb: its
+  think picks the engine of its area (`[SLG][Think] Target candidacy unit id: 44`), walks there, attacks once and
+  destroys itself; the engine loses 125. The valve is hit by ordinary attacks of the area-2 enemies (about 60-100
+  each). The script polls `slgUnitGetLife(44 / 45 / 46)` and the destroy counts every frame.
+- Fail: the valve destroyed → `slg_ev_09_20` ("A steam valve was destroyed!"), or both engines destroyed →
+  `slg_ev_09_19` at the first ("there's only one engine left"), `slg_ev_09_22` at the second ("All the engines
+  are lost"); either way the stage restarts with the lives reset (seen: 675 / 550 / 750 again). Both paths ran
+  (`keep/b2010_fail_engine_life.txt`: plain `--god` autoplay, engines at 175 / 175 after the first enemy phase,
+  both gone in the second; run p4: the valve).
+- Win: six ascents (the "Ahab rise" think and a pair of `slg_ev_09_12` each: 2000 … 7000 feet), with
+  `slg_ev_09_middle` after the fourth and `slg_ev_09_ending` after the sixth, then 100 → 2011.
+- **Won** (runs p3 and p5: `SWV_AUTO_PRIORITY=10023 --god --attack 10 --win-battle 2`; p4 with `--win-battle 3`
+  after one failed attempt and restart): round 1 is played without the cheat. `keep/b2010_win_engine_life.txt`:
+  in the first enemy phase four bombs take engine 44 from 675 to 175 and three take 45 from 550 to 175, the valve
+  goes 750 → 571; in round 2 engine 45 is destroyed (`slg_ev_09_19`); 44 (175) and the valve (571) survive the
+  remaining rounds while bombs keep being generated (18 of the 59 cheat kills are bombs); six ascents, middle,
+  ending, 2011. `--god` does not protect the engines (it covers character ids below 100 only).
+- Not achieved: a win with no instant kills at all. The autoplay with `SWV_AUTO_PRIORITY=10023 --god --attack 10`
+  alone loses both engines within three rounds: it does not split the units between the areas or stand in the bombs' way.
+  That is the autoplay, not the mission. `SWV_AUTO_PRIORITY=CHAR[,CHAR…]` (new) makes enemies of those ids the
+  first targets.
+- The trace script: gdb breakpoints with Python on every polled instruction leave 3-10 frames per second, so the
+  polled ones are sampled in bursts of 40 hits after each unit turn (`SlgThinkBeginTurn_ctor` and three more as
+  pacers). The stage scripts (`slg_bs1_NN.bs1`, chunk `MSCR`) are byte code; there is no disassembler, the rules
+  above are from calls and results.
+
+### Battle 2006 statues: pushing is the Wii's mechanic too, there is no carry for the player
+Dolphin, sequence 2006 by the sequence jump, enemies removed with the dref kill + review, a STAR put next to
+statue 5 (unit position written through the stub; the hall has a balcony rail between the start and the statue
+and the stub driver has no path finding):
+- Walking into the statue moves it: STAR from (8, -149) towards +z, statue from (0, -11) to (-19.6, 46.0) over
+  seven polls, always about 29 units ahead of the STAR, until a floor step stops it
+  (`keep/b2006_dolphin_push_sequence.png`).
+- A next to it (28.8 units, four presses): no lock-on (the unit stays in state 6), statue flag +0xAC stays 0.
+- PC, same start, `S` held: the statue is pushed from (0, -11) to (-9.1, 3.7) and then slides off to the side
+  as the STAR passes (it came in 8 units off centre, the Dolphin walk was steered to the centre). Same
+  mechanic; the two walks were not the same input, so the distances are not comparable. Nothing to fix.
+
+### Stick LIPS: both dials score on PC, mapping as on the Wii, every gesture type completes
+- Mapping (decomp `AdvStickLips_CmdLips`, text_801DB44C.cpp, device types 0 / 1): left dial record (unit +0xD0)
+  = Nunchuk stick, right dial record (+0x13C) = D-pad as an 8-way stick (diagonals 0.707). Dolphin, sequence
+  1033, first stick LIPS, each gesture played with one input only (`keep/slips_dolphin_stick_vs_dpad.log`):
+  `n.arl` D-pad only → right record done, gauge 0.498 → 0.518; `alr.n` stick only → left record done
+  (flags E8010000, the PC's value), 0.501 → 0.521; then `n.alu`, `ard.n`, `n.hll`, `hrr.n` the same way. The PC
+  plays the same six pairs with the same gains (0.500 → 0.521 → 0.542 …).
+- PC, injected stick + D-pad (`keep/slips_pc_inject_*.log`) and **keyboard events** (`SWV_AUTO_SLIPS=keys`, new:
+  W A S D and the arrow keys as SDL key events through aurora's bindings, `keep/slips_pc_keys_*.log`): the
+  stick dial completes and scores alone (`alr.n`, `ard.n`, `hrr.n` in 1033) and together with the D-pad dial
+  (1041: `hlu.hru`, `hlr.hrl`, `9ru.9ru`, `9lu.9lu`, `d.d`, `u.u`, `9rd.9rd`, gauge to 1.0), with both kinds of
+  input. The autoplay prints one line per scored pair now. The earlier "only the D-pad side was seen scoring"
+  was the scenes that had been looked at, plus one autoplay defect: an analog arc stopped on the exact end
+  angle, which after the float round trip is one unit short for `ard` and `arl`; it now turns 11 degrees past
+  the end (done is the end and up to 45 degrees beyond).
+- Gesture types in the data. The story scripts are `MARS/SCRIPT/*.msX`, LZ-compressed chunks (flag 0x400,
+  `GnuLzDecoder`: inverted bytes, 8 KiB window; not encrypted as `docs/platform_spec.md` says);
+  `runs_b9/tools/msx_unpack.py` unpacks them. 16 story scripts (s0103 … s0703) and `test.msX` hold about 100 gesture
+  strings, "left.right|left.right|…". Of the 32 gestures only `aru` is never used; `hru`, `hld`, `alu` occur on
+  the D-pad dial only and `hrd`, `ald`, `alr` on the stick dial only. The families: holds `u d l r`,
+  quarter turns `9r* 9l*`, half turns `hr* hl*`, 337.5-degree arcs `ar* al*`, wiggles `t y`, free turns `R L`.
+  31 different pairs ask for both dials at once (`d.d` 33 times, `u.u` 25, `l.r` 16, `d.u` 15, `9rd.9rd` 12, …).
+- `SWV_SLIPS_SELFTEST=1` (new) runs the game's recognizer (`fn_801DD7E4`) over all 32 table entries with a
+  smooth analog turn, 45-degree steps (keys rolled over neighbours, a D-pad) and 90-degree steps with gaps (one
+  key at a time): 96 of 96 complete (`keep/slips_selftest.txt`). So keyboard W A S D + arrows and gamepad left
+  stick + D-pad can do every gesture. A digital direction finishes the 337.5-degree arcs on the full turn.
+- Not tested: a physical gamepad (the injected stick enters at KPAD, below aurora's gamepad binding).
+
+### Debug sequence 1007 ("Adv TokyoGameShow"): fails on the Wii in the same place
+Dolphin, sequence jump to 1007: the trade-show demo runs (Japanese text; room scene, a LIPS, theatre, street, the
+area map, `keep/seq1007_dolphin_runs.png`) and freezes when an area is entered on the map: the main thread
+never leaves `IzHsl_ParseElement` ← `IzHslNode_GetChildCount` ← `AmvEvent_SetupEventPuppets+0x220` ←
+`fn_801EC6F0` ← `AmvConductor_Phase2Pre` (`keep/seq1007_dolphin_backtrace.txt`), the picture stays on the map.
+That is the PC's call chain; there the NULL node is a segmentation fault instead of an endless walk through
+low memory. The PC log before it: `[AMV] EVE Version Disagree. K[502031] D[-1]`, `AMConductor : Run Module
+[1_701_NW]`, `script: Stack Under Flow`: the demo's map data does not fit the final game. Not a port bug, not
+changed; no menu leads there.
+
+### Open
+- 2010 by fighting alone (autoplay tactics).
+- 2009: the later steps of the theatre-damage clock (`slg_ev_08_22`, `_23`) and the failure they lead to.
+- 2006: a like-for-like push (same input on both sides).
+- `README.md` / `docs/PLAN.md` still say 2009 was not won; `docs/platform_spec.md` calls msX "encrypted".
