@@ -1,0 +1,342 @@
+# The installer: the release artifact
+
+Requirement (user, verbatim): *"the artifact that actually gets released should instead be an installer that
+builds the game binary itself, given the wii disc image (either .wbfs or .iso)"*.
+
+Intent: a release contains none of the game's executable code and none of its data. Everything that derives
+from the game comes from the user's own disc at install time.
+
+Status and measurements are at the end ("Results"). This file was written design first; the choices below
+were then implemented in `installer/`.
+
+## 1. What a release contains, and what is derived at install time
+
+The port has three parts:
+
+| Part | What | In the installer? |
+|---|---|---|
+| (a) platform | our platform layers (`platform/`, `src/main`), aurora, Dawn, SDL, ... (our code and open source) | **shipped prebuilt** (objects on Linux, a linked host exe + DLL on Windows) |
+| (b) game code | the decomp's `src/auto`, `src/auto_data`, `src/Izumi` (635 TUs) compiled for i686 | **compiled on the user's machine** from shipped *source* (see the policy question below) |
+| (c) game data | the disc's `files/` tree (5.9 GB) | **extracted from the user's disc** |
+| (d) dol-derived build inputs | 9 asset includes (`assets/*.inc`: seven loading-screen TPLs and two more TPLs, 58,656 bytes of the dol's `.data`) that two game TUs `#include` | **generated from the user's `main.dol`** at install time |
+
+What the PC game build takes from the original executable was established from the build's own dependency
+records (`ninja -t deps` of the `swv_game` target, and again by `package.py` with the preprocessor): the
+decomp's game sources and headers, the port's compat headers, clang's `stddef.h`, and exactly **9 files under
+`build/SAKENS/include/assets/`**. Nothing from `orig/`, no data objects, no other dtk output. Those 9 files are byte ranges of `main.dol` (address and size
+of 9 symbols, listed in the decomp's `config/SAKENS/config.yml` `extract:` section and `symbols.txt`), written
+as comma-separated hex. The installer reproduces them itself from the dol (no dtk needed); the output was
+compared byte for byte with dtk's.
+
+Install steps: identify the disc → check free space and the toolchain → extract `main.dol`, verify its SHA-1 →
+extract `files/` to `DEST/data/files` → write the 9 asset includes → compile the game TUs → link → write
+`sakurawars5.ini` → verify (boot the result headless) → remove the build directory.
+
+### Options considered for the game code
+
+1. **Ship the decomp source (pinned snapshot inside the installer), compile at install** — chosen.
+   Works offline, one artifact, reproducible input. The snapshot is the dependency closure only (sources +
+   the headers the build actually reads), with `tools/pc_xform.py` and `tools/ldscript_aliases.py` already
+   applied at packaging time (their input is decomp source only), so no Python is needed on the user's machine.
+2. Fetch a pinned commit of the public decomp repository at install time. Keeps the source out of the
+   artifact, but needs the network and a git/HTTP client, breaks if the repository moves, and the result is
+   the same bytes on the user's disk. Could be added as an alternative source later (`payload/src` is just a
+   directory); not implemented.
+3. Ship compiled game objects. Rejected: that *is* the game's executable code.
+4. Recompile from the dol (static recompilation of the PPC code at install time). A different project.
+
+### Policy question: is shipping the decomp *source* within the intent?
+
+Reported, not decided here:
+
+- The source is a reconstruction (matching decompilation) that the user already publishes; it is not a copy of
+  bytes of the original. But it is functionally the game's program, and it carries data that exists verbatim in
+  the dol as C initialisers: **about 240 kB of initialised data objects** in the compiled game (292,647 bytes
+  in 9,923 symbols, minus the 58,656 bytes that come from the asset includes), plus ~16 kB of string literals
+  (debug/log text, file names, a few UI strings) and compiler constant pools. The largest source-embedded
+  objects are tables, not media: `GnkMsSoundBankTable` (4.6 kB), `lbl_803D2EC8` (4.1 kB), `lbl_803C3628`
+  (3.6 kB), `AmvPlacePosTable` (2.5 kB), script command tables (pointers + names). Only 17 objects that are
+  not asset includes are 1 kB or larger (35 kB together). No picture, sound or text asset of the disc is in
+  the source; the only image data in the dol (the 9 TPLs) is exactly what the installer takes from the user's dol.
+- Could the source-embedded tables be pulled from the user's dol instead? Technically yes for plain data
+  (every object has an address and size in `symbols.txt`; the installer already has the mechanism: one more
+  line in `payload/assets.txt` and an `#include` in the source). Not for tables that contain pointers
+  (command tables, vtables: they need relocation to PC addresses and are program structure, not content).
+  It needs per-table edits in the decomp (`#ifdef TARGET_PC` include instead of the initialiser) and a decision
+  on where to stop (the float constants? the strings?). If the policy is "no verbatim dol bytes in the
+  release", the candidates are the plain numeric tables; the list can be generated from the object files.
+- If shipping the source in the artifact is not acceptable at all, option 2 (fetch at install) changes where
+  the bytes come from, not what the user ends up compiling.
+
+## 2. Toolchain on the user's machine
+
+The game TUs include no system headers (only clang's own `stddef.h`), so compiling needs clang and nothing
+else. Linking is the problem.
+
+### Windows: host exe + game DLL — chosen
+
+Constraint: the Microsoft CRT/SDK import and static libraries (the xwin splat) are not redistributable, so the
+user-side link must not need them.
+
+| Option | Verdict |
+|---|---|
+| Final link on the user's machine against CRT libs | needs `libcmt.lib`, `libucrt.lib`, `libcpmt.lib`, SDK import libs: not ours to ship |
+| mingw-w64 CRT + clang's mingw target for everything | the platform part cannot be MinGW (Dawn has no MinGW support, `docs/windows_build.md`); mixing a MinGW-linked final exe with MSVC-ABI static-CRT objects does not link |
+| UCRT import libs generated with `llvm-dlltool` from the system DLLs | covers the dynamic CRT only; the static startup code and the C++ library objects the platform part needs are still in non-redistributable libs |
+| **Split: prebuilt `sakurawars5.exe` (platform, aurora, static CRT, fully linked by us) + `swvgame.dll` (the game, linked by the user)** | **chosen** |
+| The reverse split (prebuilt `platform.dll`, user-linked game exe with a custom entry point) | equivalent; rejected because the process start-up (CRT, argv, console) would no longer be the standard one |
+
+How the split works:
+
+- `sakurawars5.exe` is linked at packaging time from the same objects as the monolithic build, without the
+  game, and **exports** every symbol the game objects need from outside (about 370: the SDK surface our
+  platform layers implement, and the C library/compiler helper functions the game calls: `memcpy`, `sprintf`,
+  `__aulldiv`, `__chkstk`, ...). Everything Microsoft-derived is inside that linked image, as in any program.
+- The installer ships `sakurawars5.lib`, the **import library of our own exe** (generated from our `.def`),
+  and the user-side link is `lld-link /dll /noentry /nodefaultlib` of the game objects against it. No CRT, no
+  SDK library.
+- The host needs ~30 symbols of the game (`swv_game_main`, and what the dev options poke at). It imports them
+  from `swvgame.dll` through an import library made from a `.def` at packaging time (circular imports between
+  an exe and a DLL are normal on Windows).
+- **Data and function addresses across the boundary** go through the import address table without touching
+  any source in the tree: a generated force-included header defines `#define gSlgWork (*_imp__gSlgWork)` for
+  each of the 31 symbols the host takes from the game, so `extern T gSlgWork;` declares the IAT slot
+  (`__imp__gSlgWork`) and every use dereferences it. Functions are treated the same way, so that the function
+  pointer comparisons of the autoplay (`state == &SysMainMenu_State3`) see the real address and not an import
+  thunk. For that to be a declaration, a function prototype needs the `extern` keyword
+  (`void F(void*);` would become the *definition* of a pointer variable): `package.py` compiles **copies** of
+  the host sources in which `extern` is added to the prototypes of game functions (today
+  `dev_autobattle.cpp`, `dev_cheats.cpp`), and fails if a host object still defines an `__imp__` slot or refers
+  to a game symbol directly. Cleaner, later: one header in `src/main` that declares the game symbols the host
+  uses, with an import macro. The game side has the same kind of header (`payload/win/swv_host_imports.h`) for
+  the 3 data objects it takes from the host (`GXNtsc480IntDf` & co.); the fourth, `lbl_803C9750`
+  (`__ptmf_null`, 16 zero bytes), is defined again in the DLL's stub.
+- The host's import library for `swvgame.dll` is made with `llvm-dlltool` from the list of names (the DLL does
+  not exist at packaging time); the DLL's exports come from `payload/win/swvgame.def`.
+- A trap found on the way: `lld-link` matches an export name it does not know yet against C++ names, so the
+  export `floor` was bound to `?floor@@YAOO@Z` (the `long double` overload) instead of the C function. Naming
+  the CRT libraries explicitly on the host link line fixes it, and `package.py` checks the import library for
+  every C name the game needs.
+- The game objects are compiled with `/GS-` and `/Zc:threadSafeInit-` (no security cookie, no
+  thread-safe-statics runtime: both would need CRT data in the DLL; mwcc had neither).
+- Static constructors: the game's 124 `.CRT$XCU` entries are no longer run by a CRT. A small stub linked into
+  the DLL (`installer/win/game_stub.c`) exports `swv_game_run_ctors()`, and a glue object in the host
+  (`installer/win/host_glue.c`) calls it from the host's own `.CRT$XCU` table, right after the constructors of
+  `src/main` and before those of the platform libraries: the position the game's constructors have in the
+  monolithic link. MEM1/MEM2 are mapped before either (`.CRT$XCA00101`).
+- `swvgame.dll` is linked at a fixed preferred base (0x10000000, relocatable if taken), away from MEM1/MEM2.
+
+Compiler: the installer bundles `clang.exe` and `lld-link.exe` from the official LLVM release (Apache-2.0 with
+LLVM exception; statically linked, no runtime needed) and the ~10 builtin headers used. That is 190 MB
+unpacked. Pinning the compiler also makes the game objects deterministic, which the verification uses.
+
+### Linux: system clang, prebuilt platform object — chosen
+
+| Option | Verdict |
+|---|---|
+| **Require the distribution's `clang` and the 32-bit C/C++ link environment** | **chosen**: the user needs 32-bit runtime packages anyway (Vulkan driver, SDL3); a preflight test link reports what is missing with the package names for Arch, Debian/Ubuntu and Fedora |
+| Bundle clang + lld for Linux | +200 MB; still needs the 32-bit crt objects and libstdc++/libgcc link files unless we also ship generated stub libraries and our own start files (what zig does). Possible later; not needed to meet the requirement |
+
+The platform part is shipped as **two relocatable objects** made with `ld.lld -r`, debug info stripped:
+`swv_main.o` (`src/main`) and `swv_platform.o` (the platform layers, aurora, Dawn and the other static
+libraries, only the archive members that the game or `src/main` need: 26.7 MB instead of 890 MB of archives).
+Two, so that the user-side link has the input order of the developer build (`src/main`, game, libraries) and
+with it the same static-initialiser order. The user-side link is `clang -m32 -no-pie -Wl,--no-undefined
+swv_main.o <game objects> swv_platform.o` + the shared libraries by soname (`-l:libSDL3.so.0` ...), so no
+`-dev` symlink packages for SDL3/zlib/zstd/libpng/FreeType/libstdc++ are needed.
+
+Known limitation (same as for a prebuilt Linux exe, see `tools/package_linux.sh`): the platform object is
+compiled against the build machine's glibc/libstdc++ headers. Built on a rolling distribution it will not link
+on an older one. A real release should build it on the oldest distribution to be supported (or in such a
+container). The game objects depend on the user's clang version; they are verified by running, not by hash.
+
+## 3. Reading the disc
+
+| Candidate | Verdict |
+|---|---|
+| `nod` (Rust; what dtk and aurora use; ISO/WBFS/CISO/WIA/RVZ/GCZ/NFS) | best format coverage; needs a Rust toolchain for both targets at packaging time (not available for Windows here) and adds ~2 MB. Worth switching to if RVZ support is wanted |
+| `dtk disc extract` (bundled binary) | dtk is MIT/Apache and has Windows/Linux builds, but it is a second 10 MB program per platform for one step, and its output layout/log are not ours to control |
+| wit (GPL-2) | licence + another bundled binary |
+| **Own reader in the installer** (`installer/src/disc.c`, ~500 lines of C) | **chosen**: ISO, WBFS and CISO; Wii partition decryption (AES-128-CBC), FST walk. No dependency |
+
+Formats: `.iso` (plain), `.wbfs` (single file or split `.wbfs` + `.wbf1`...), `.ciso`. **Not** `.rvz`/`.wia`/`.gcz`/
+`.nkit`: the installer names Dolphin's "Convert File... → ISO" as the way to convert them.
+
+The reader contains the Wii common key (16 bytes), as nod, dtk, Dolphin and wit do. Flagged as a policy item.
+
+### Which discs are accepted
+
+- Game ID must be `SAKENS` (US release, "Sakura Wars: So Long, My Love"). Anything else is refused with a
+  message that says what was found and what is supported (another region's release is a different program
+  and cannot work with this decomp; a GameCube image, a non-image file and RVZ/WIA/GCZ/archives each get their
+  own message).
+- `main.dol` with SHA-1 `bcac2ab28662d7cb7460a520d5e90cf8e5d4aa60` (the dol the decomp matches): accepted.
+- **Modified data, original dol**: accepted. The file list is compared with the retail one (a SHA-1 over
+  path + size of all 3,384 files); a difference is reported as a note and the data is used as it is.
+- **Modified dol**: accepted *with a prominent warning* if the dol has the original size and the byte ranges
+  the build takes from it (the 9 asset includes, SHA-1 over them in `manifest.txt`: `assets_sha1`) are the
+  original bytes. Then the build is bit-for-bit the one from a retail image, and the warning says that the
+  mod's code changes are not part of the PC game. Otherwise (other revision, shifted layout, bad dump): refused.
+  `allow_modified_dol=0` in `payload/manifest.txt` turns this into a refusal.
+
+  This rule exists because of a finding: **the undub image is not a data-only mod.** Its `main.dol` (SHA-1
+  `5fd99ac8...`) differs from the original in 100 bytes: `dolpatch.py` of the undub kit adds a 116-byte draw
+  routine for movie subtitles in `.init` padding and points one vtable slot at it. The installer knows that hash
+  and names the patch (`known_dol.<sha1>=` in the manifest). Policy question for the user: accept such images
+  (current behaviour), or refuse until the port has the subtitle routine under `TARGET_PC`.
+- Tested: the installer builds from the undub image the same game objects as from the retail image (same
+  SHA-256), and its extraction is byte-identical to `dtk disc extract` of the same image. **The installed game
+  then crashes with the undub's data at the start of the first battle** (see Results); with the retail data
+  the same binary plays on. That is a port/data issue, not an installer one, and it is open.
+
+## 4. User interface
+
+`swv-install --disc PATH --dest DIR` (one native program per platform, plain C, no runtime dependencies; the
+Linux binary is statically linked).
+
+- Without arguments it asks: on Windows with the standard file-open and folder dialogs, on Linux with
+  `zenity`/`kdialog` when present, else by prompt in the terminal. Progress is text (step n/7, per cent, MB/s,
+  TU counter).
+- Errors say what to do: not a Wii image / unsupported container; wrong game, region or revision; modified dol;
+  not enough free space (needs about 6.5 GB: data 5.9 GB + build 0.3 GB); toolchain missing (Linux: which
+  packages); a TU failing to compile (log kept in `DEST/install.log`).
+- Idempotent: a re-run does only what is missing. Files that exist with the size the disc's file table gives
+  are not extracted again (files are written as `.part` and renamed, so an interrupted run leaves no
+  half-written file under its final name); objects of an interrupted or `--keep-build` run are reused; the
+  link, the settings file and the test run are always redone. After a successful run the build folder
+  (`DEST/.swv-install/build`) is deleted, so a later re-run recompiles (10 s to 1 min).
+  `--force` redoes everything; `--data DIR` uses an already extracted `files` tree instead of extracting;
+  `--keep-build` keeps the objects; `--jobs N`; `--no-verify`; `--check-disc` only identifies the image.
+- Uninstall: delete the folder. Saves live outside it (`docs/windows_build.md`, "Where the Windows build keeps
+  things"), and the installer says where.
+- `sakurawars5.ini` is written with the absolute path of the data folder (`main.cpp` resolves a relative
+  `data=` against the working directory, not the exe). Moving the folder means editing that line or re-running
+  the installer, which the README says.
+
+## 5. Verification
+
+- Before: disc ID, dol SHA-1 (or the rule for modified dols above); after extraction: every file's size against
+  the disc's file table.
+- After the link the installer runs the installed game, `sakurawars5 --null --frames 600` (Dawn's null backend,
+  dummy audio, a private save directory that is deleted again), and requires exit code 0 and the log line
+  `Sound Group [0] is loaded.`, which the game prints after its start-up tasks have read their files from the
+  extracted data. That exercises the link, the MEM1/MEM2 mapping, the data root and ~600 frames of game code.
+  The game needs a window system even with the null backend (aurora creates an SDL window; SDL's dummy video
+  driver is rejected), so its window can appear for a few seconds, and on Linux without `DISPLAY` /
+  `WAYLAND_DISPLAY` (ssh) the test run is skipped with a note instead of failing. A hidden-window option in
+  `main.cpp` would make the check invisible; not done (another agent's file).
+- Windows (pinned compiler): the SHA-256 over all game objects is compared with the value recorded at packaging
+  time. The game TUs are compiled with `-fno-ident` and `/Brepro`, which makes the objects independent of who
+  built the compiler and when: the official LLVM 23.1.5 `clang.exe` under Wine and Arch's `clang-cl` 23.1.5
+  cross-compiling on Linux produce **bit-identical** objects (634 of 634), also from a different destination
+  path. `package.py` therefore records the hash from its own reference build. A difference at install time is
+  reported as a warning with both values (the test run still decides).
+- Linux: the objects depend on the user's clang version; the hash is only printed and logged.
+
+## 6. Packaging (developer side)
+
+`installer/package.py linux|windows` builds an artifact in `dist/` from existing build directories (it does
+not configure or build aurora/Dawn; it reuses their archives): compiles `swv-install`, recompiles our own
+platform TUs without debug info and with `-ffile-prefix-map`, prelinks/links the platform part, snapshots the
+decomp dependency closure, runs the xform tools, writes the payload lists, and refuses to finish if game data,
+game art or game objects are found in the output (the checks of `tools/package_common.sh` plus a scan for
+object files that define game symbols).
+
+## Results (2026-11-26)
+
+Artifacts (`dist/`, gitignored), built by `installer/package.py` from `build-g` (Linux) and the Windows build
+directory of `docs/windows_build.md`:
+
+| Artifact | Size | Unpacked | Contents |
+|---|---|---|---|
+| `SakuraWarsV-installer-linux-i686.tar.xz` | 7.2 MB | 42 MB | `swv-install` (static x86-64 ELF, 1.0 MB); `payload/platform/swv_main.o` + `swv_platform.o` (26.9 MB); `payload/src` (865 files, 14.2 MB: 523 decomp sources 10.7 MB, 228 decomp headers 1.2 MB, 109 generated 3.9 MB, 5 compat); lists (`manifest.txt`, `tus.txt`, `assets.txt`, `cflags_*.rsp`, `link.rsp`, `preflight.*`); docs; 11 licence files |
+| `SakuraWarsV-installer-windows-x86.zip` | 81.4 MB | 225 MB | `swv-install.exe` (i686, static CRT, 0.2 MB); `payload/runtime/sakurawars5.exe` (7.9 MB) + `webgpu_dawn.dll` (12.6 MB); `payload/toolchain` (`clang.exe` 113 MB, `lld-link.exe` 76 MB, 25 builtin headers; LLVM 23.1.5 official release); `payload/win` (`sakurawars5.lib`, `swvgame.def`, `game_stub.obj`, `swv_host_imports.h`); the same `payload/src`, lists, docs; 17 licence files |
+
+Neither contains game data, game art, a dol-derived file or compiled game code. `package.py` enforces it:
+file types (the list of `tools/package_common.sh` plus `.inc`, `.bin`, `.dat`, ...), no shipped object or
+archive may define a symbol that the game's TUs define (checked with `llvm-nm` against the reference build's
+about 18,900 symbols), and linked images are searched for the game's own log strings.
+
+End to end, each from the unpacked release archive into an empty folder, from the retail `.wbfs`:
+
+| | Linux | Windows installer under Wine 11.22 |
+|---|---|---|
+| total | **40 s** | **117 s** |
+| identify + checks | < 1 s | < 1 s |
+| extract 3,384 files, 6.24 GB | 11 s (image in the page cache) | 30 s |
+| compile 634 TUs (16 threads) | 12 s (system clang 23.1.5) | 64 s (bundled `clang.exe`) |
+| link | 1 s | 2 s (bundled `lld-link.exe`, no CRT/SDK library) |
+| test run `--null --frames 600` | 16 s | 20 s |
+| result | `sakurawars5` 24.4 MB | `swvgame.dll` 2.6 MB (imports: `sakurawars5.exe` only) next to the shipped exe + `webgpu_dawn.dll` |
+
+- The Linux extraction is byte-identical to the existing `dtk`/Dolphin extraction (`diff -r`), except that the
+  one Shift-JIS named file of the disc (a stray Windows shortcut) is stored with `_` for the non-ASCII bytes;
+  empty directories of the file table are created. The 9 generated asset includes are byte-identical to dtk's.
+- Windows: the game objects built by the bundled compiler under Wine are bit-identical to the reference
+  (SHA-256 `831059d0...`), also when installing into a path with a space.
+- Game run, `--autostart 600 --autobattle --sequence 2001 --frames 6000`, screenshot every 300 frames, the
+  Linux-installed build, the Wine-installed Windows build (Vulkan through winevulkan) and `build-g` side by
+  side: all three exit 0 and go through the same scenes (strap screen, logos, title, New Game, Liberty Island
+  intro, story scenes with portraits, into the battle tutorial with HUD); frames 300-1200 are pixel-identical
+  (`compare -metric RMSE` = 0) in all three, later frames differ by text-typing/animation phase (the three runs
+  were not frame-locked). The Windows autoplay working also shows that the function-pointer comparisons across
+  the exe/DLL boundary see real addresses.
+- Other paths exercised: re-run on a finished installation (27 s, nothing extracted again), `--data DIR`,
+  `--check-disc`, a non-image file, a missing image, a missing compiler (`--cc`), the undub image.
+- The undub image: accepted with the warning described above; same game objects as from the retail image. The
+  installed game then starts and plays the opening story scenes, and **segfaults at the start of the first
+  battle** in `SlgArmsSystem_CreateResourceInGarden` (called from `SlgMain_Phase2Pre`), after two log lines the
+  retail data never produces: `[Error][SLG][Garden] Fail _solveArmsN()` / `_solveArmsR()`. Reproduce:
+  install from `SakuraWarsV_Undub.iso`, then the autoplay command above. Open; not an installer problem.
+
+Developer paths in what ships: our own TUs are recompiled with `-ffile-prefix-map` and without debug info, the
+default data root is empty, the installer is built the same way. What remains are source file names inside
+prebuilt third-party code, which only a rebuild of Dawn in a neutral directory removes: 267 strings in
+`swv_platform.o` (265 Dawn/abseil `__FILE__`s under `.../build-g/_deps/dawn-src`, 2 generated Dawn files), 304
+in `webgpu_dawn.dll`, 3 in `sakurawars5.exe` (abseil headers).
+
+### Not done / not verified
+
+- **Real Windows**: everything Windows was run under Wine. Not verified: the installer's file and folder
+  dialogs (double-click path), console behaviour when double-clicked, non-ASCII and long paths, antivirus
+  reaction to a program that unpacks a compiler and builds a DLL, the exe/DLL circular import with the real
+  loader, and everything `docs/windows_build.md` lists for the game itself.
+- **Other Linux distributions**: built and tested on the Arch development machine only. `swv_platform.o` is
+  compiled against this machine's glibc/libstdc++ headers; a release should build it on the oldest distribution
+  to be supported. The preflight failure path (missing 32-bit packages) prints the package lists but was not
+  exercised on a machine that lacks them. Other clang versions than 23 were not tried.
+- Disk-full and unreadable-image paths have code and messages but were not provoked. `.ciso` and split
+  `.wbfs`/`.wbf1` are implemented from the format descriptions and untested (no such file at hand); the ISO
+  path was tested with the undub image, WBFS with the retail dump.
+- No cluster hash (H0-H3) verification of the image: a damaged dump is only caught by the dol SHA-1, by file
+  sizes, or later by the game. `nod` would give that and RVZ/WIA.
+- The licence collection is automatic (top-level licence files of the fetched dependencies and Dawn's main
+  third-party parts). A release needs a manual pass for completeness (e.g. the remaining Dawn third_party
+  directories, the decomp's own licence text, the port's licence file, which does not exist yet).
+- `dist/` also still holds the earlier `SakuraWarsV-linux-i686*` / `SakuraWarsV-windows-x86` packages of
+  `tools/package_*.sh`: those contain the compiled game and are not release artifacts under this requirement.
+
+### Policy questions for the user
+
+1. Shipping the decomp **source** in the artifact (section 1): acceptable, or fetch it at install time, or
+   move the plain numeric tables to dol extraction as well?
+2. The Wii **common key** (16 bytes) inside `swv-install`: every disc tool has it; the alternative is to accept
+   only decrypted input (an extracted `files` folder + `main.dol`), which defeats "give it the image".
+3. **Modified dols** (the undub): accept with a warning (now), or refuse.
+4. Bundling the official LLVM binaries (190 MB unpacked) versus asking Windows users to install LLVM
+   themselves (smaller artifact, loses the bit-identical check unless the version is enforced).
+
+## How to rebuild the artifacts
+
+```sh
+# Linux: needs build-g (or any configured build dir of the port with the game) and the decomp's build/SAKENS/include
+python3 installer/package.py linux   [--build build-g]
+# Windows: needs the clang-cl build dir, the xwin splat (for the installer exe and the host exe only) and an
+# unpacked official LLVM Windows release of the same version as the host clang (bin/clang.exe, bin/lld-link.exe,
+# lib/clang/N/include), e.g. clang+llvm-23.1.5-x86_64-pc-windows-msvc.tar.zst from the LLVM GitHub releases
+python3 installer/package.py windows --build /path/to/build-win32 --llvm-win /path/to/clang+llvm-...-windows-msvc
+```
+
+Work directories: `build-inst-linux/`, `build-inst-windows/` (gitignored; they contain the reference game
+objects). A Linux build of `swv-install` can install a Windows payload with cross tools for development:
+`swv-install --payload .../payload --cc clang-cl --ld lld-link --no-verify ...`.

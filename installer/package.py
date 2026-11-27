@@ -1,0 +1,972 @@
+#!/usr/bin/env python3
+"""Builds the release artifact: an installer that contains no game code and no game data (docs/installer.md).
+
+    installer/package.py linux   [--build build-g]     [--work DIR] [--out dist]
+    installer/package.py windows [--build build-win32] [--work DIR] [--out dist] [--llvm-win DIR]
+
+It does not configure or build aurora / Dawn: it reuses the archives of an existing build directory of the
+port (BUILD) and takes the compile and link commands from that directory's compile_commands.json and
+build.ninja. What it does itself:
+
+  1. compiles swv-install (installer/src) for the target;
+  2. recompiles the port's own translation units (platform/*, src/main) without debug information, with the
+     developer's paths mapped away and with no default data root;
+  3. stages the game sources the build needs (payload/src): the decomp's game TUs, the headers they include
+     (dependency closure, found with the preprocessor), the TUs rewritten by tools/pc_xform.py and the thunks
+     of tools/ldscript_aliases.py, the port's compat headers;
+  4. compiles the game once as a reference (never shipped) to learn which symbols cross the game/platform
+     boundary, and to prove that what is staged builds and links;
+  5. links the platform part: Linux, two relocatable objects (ld -r); Windows, sakurawars5.exe exporting what
+     the game needs + its import library;
+  6. writes the payload lists, documentation and licences, checks that no game code, data or art is in the
+     output, and packs dist/SakuraWarsV-installer-<target>.{tar.xz,zip}.
+
+The reference build needs the asset includes dtk extracted for the decomp (DECOMP/build/SAKENS/include); they
+are read at packaging time only and never copied.
+"""
+import argparse
+import concurrent.futures
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+PORT = Path(__file__).resolve().parent.parent
+INST = PORT / "installer"
+DOL_SHA1 = "bcac2ab28662d7cb7460a520d5e90cf8e5d4aa60"
+RETAIL_LIST_SHA1 = "204159b397f92ccaa93fa653711b5af590246007"  # swv-install --check-disc on the retail image
+DOL_SIZE = 4440800
+UNDUB_DOL_SHA1 = "5fd99ac89aaa6251d393436af581bdc585397eab"  # sakura-wars-v-wii-undub dolpatch.py applied to the retail dol
+GAME_TARGET = "swv_game"
+OUR_TARGETS = ("sakurawars5", "swv_gfx", "swv_snd", "swv_cri", "swv_rvl", "swv_rvl_mem", "swv_rvl_layout")
+
+
+def log(msg):
+    print(f"package: {msg}", flush=True)
+
+
+def die(msg):
+    sys.exit(f"package: ERROR: {msg}")
+
+
+def run(cmd, cwd=None, check=True, capture=False, env=None):
+    r = subprocess.run([str(c) for c in cmd], cwd=cwd, stdout=subprocess.PIPE if capture else None,
+                       stderr=subprocess.STDOUT if capture else None, text=True, env=env)
+    if check and r.returncode != 0:
+        if capture:
+            print(r.stdout[-6000:])
+        die(f"command failed ({r.returncode}): {' '.join(str(c) for c in cmd)[:400]}")
+    return r
+
+
+def parallel(jobs, fn, what):
+    t0 = time.time()
+    failed = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+        for job, (rc, out) in zip(jobs, ex.map(fn, jobs)):
+            if rc != 0:
+                failed.append((job, out))
+    if failed:
+        for job, out in failed[:3]:
+            print(out[-3000:])
+        die(f"{what}: {len(failed)} of {len(jobs)} failed")
+    log(f"{what}: {len(jobs)} in {time.time() - t0:.0f} s")
+
+
+def nm(paths, flags=()):
+    """[(file-or-member, type, name)] for the given objects / archives"""
+    out = []
+    paths = [str(p) for p in paths]
+    for i in range(0, len(paths), 200):
+        r = subprocess.run(["llvm-nm", "-A", *flags, *paths[i:i + 200]], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        for line in r.stdout.splitlines():
+            parts = line.rsplit(None, 2)
+            if len(parts) == 3 and len(parts[1]) == 1:
+                out.append((parts[0], parts[1], parts[2]))
+            elif len(parts) == 2 and len(parts[1]) > 0:  # "file: U name" splits into 3; "file:         U name" too
+                pass
+    return out
+
+
+def defined_undefined(paths):
+    defined, undefined, types = set(), set(), {}
+    for _f, t, name in nm(paths):
+        if t in "Uw":
+            undefined.add(name)
+        elif t.isupper() and t != "N":  # global definitions only (local labels are not link names)
+            defined.add(name)
+            types[name] = t
+    return defined, undefined - defined, types
+
+
+# ---------------------------------------------------------------------------------------------------------
+class Build:
+    """An existing build directory of the port: compile commands and the executable's link line."""
+
+    def __init__(self, path, windows):
+        self.dir = Path(path).resolve()
+        self.windows = windows
+        cc = self.dir / "compile_commands.json"
+        if not cc.exists():
+            die(f"{cc} not found: {self.dir} is not a configured build directory of the port")
+        self.entries = json.loads(cc.read_text())
+        for e in self.entries:
+            e["args"] = shlex.split(e["command"])
+            e["out"] = self._output(e["args"])
+        self.decomp = None
+        for e in self.entries:
+            m = re.search(r"(/[^\"]*?)/src/auto/text_", e["file"])
+            if m:
+                self.decomp = Path(os.path.realpath(m.group(1)))
+                break
+        if not self.decomp:
+            die("no game TU in compile_commands.json (was the build configured with SWV_WITH_GAME=OFF?)")
+
+    def _output(self, args):
+        for i, a in enumerate(args):
+            if a == "-o":
+                return args[i + 1]
+            if a.startswith("/Fo"):
+                return a[3:]
+        return ""
+
+    def target(self, name):
+        return [e for e in self.entries if f"CMakeFiles/{name}.dir/" in e["out"]]
+
+    def link_line(self):
+        """(objects, flags+libraries tokens) of the sakurawars5 link in build.ninja"""
+        text = (self.dir / "build.ninja").read_text()
+        exe = "sakurawars5.exe" if self.windows else "sakurawars5"
+        m = re.search(rf"^build {re.escape(exe)}: \S+ (.*?)(?: \|.*)?$\n((?:  .*\n)+)", text, re.M)
+        if not m:
+            die("sakurawars5 link statement not found in build.ninja")
+        objs = shlex.split(m.group(1).split(" | ")[0].split(" || ")[0])
+        vars_ = dict(re.findall(r"^  (\w+) = (.*)$", m.group(2), re.M))
+        return objs, shlex.split(vars_.get("LINK_FLAGS", "")), shlex.split(vars_.get("LINK_LIBRARIES", ""))
+
+
+def strip_compile_args(args, windows):
+    """the flags of a compile command without compiler, input, output, include dirs and debug info"""
+    out, skip = [], 0
+    for i, a in enumerate(args[1:], 1):
+        if skip:
+            skip -= 1
+            continue
+        if a in ("-o", "-MF", "-MT", "-MQ") and not windows:
+            skip = 1
+            continue
+        if a == "-MT" and windows:  # static CRT selection (clang-cl)
+            out.append(a)
+            continue
+        if a in ("-c", "--", "-g", "-MD", "/nologo") or a.startswith(("/Fo", "/Fd", "/imsvc", "/showIncludes")):
+            continue
+        if a == "-I" or a == "-include":
+            skip = 1
+            continue
+        if a.startswith(("-I", "/FI", "-include")):
+            continue
+        if i == len(args) - 1:  # the source file
+            continue
+        out.append(a)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------
+def build_installer(target, work, stage, xwin):
+    srcs = [INST / "src" / f for f in ("swv_install.c", "disc.c", "crypto.c", "plat.c")]
+    if target == "linux":
+        out = stage / "swv-install"
+        run(["clang", "-O2", "-Wall", "-Wextra", "-static", "-s", f"-ffile-prefix-map={PORT}=.", "-o", out, *srcs])
+    else:
+        out = stage / "swv-install.exe"
+        inc = [f"/imsvc{xwin}/crt/include", f"/imsvc{xwin}/sdk/include/ucrt", f"/imsvc{xwin}/sdk/include/um", f"/imsvc{xwin}/sdk/include/shared"]
+        lib = [f"/libpath:{xwin}/crt/lib/x86", f"/libpath:{xwin}/sdk/lib/um/x86", f"/libpath:{xwin}/sdk/lib/ucrt/x86"]
+        objdir = work / "installer-obj"
+        objdir.mkdir(parents=True, exist_ok=True)
+        run(["clang-cl", "--target=i686-pc-windows-msvc", "/nologo", "/O2", "/MT", "/W3", "/D_CRT_SECURE_NO_WARNINGS", "/DUNICODE", "/D_UNICODE",
+             f"/clang:-ffile-prefix-map={PORT}=.", *inc, f"/Fo{objdir}/", "/c", *srcs])
+        run(["lld-link", "/nologo", f"/out:{out}", "/subsystem:console", "/machine:x86", *lib, *sorted(objdir.glob("*.obj")),
+             "kernel32.lib", "user32.lib", "shell32.lib", "ole32.lib", "comdlg32.lib", "uuid.lib"])
+    log(f"installer program: {out.name} ({out.stat().st_size // 1024} kB)")
+    return out
+
+
+def recompile_ours(b, work, extra_flags, imports_header=None, tag="our"):
+    """Recompiles the port's own TUs with the build directory's flags, minus debug info, plus path mapping.
+    Returns {original object path (relative to the build dir): new object path}."""
+    outdir = work / f"{tag}-obj"
+    if outdir.exists():
+        shutil.rmtree(outdir)
+    jobs, mapping = [], {}
+    maps = [f"-ffile-prefix-map={PORT}=.", f"-ffile-prefix-map={b.decomp}=decomp", f"-ffile-prefix-map={b.dir}=build",
+            f"-ffile-prefix-map={os.path.realpath(PORT)}=."]
+    for t in OUR_TARGETS:
+        for e in b.target(t):
+            new = outdir / e["out"]
+            new.parent.mkdir(parents=True, exist_ok=True)
+            args = []
+            skip = 0
+            src = e["args"][-1]
+            for i, a in enumerate(e["args"]):
+                if skip:
+                    skip -= 1
+                    continue
+                if a == "-o":
+                    args += ["-o", str(new)]
+                    skip = 1
+                elif a.startswith("/Fo"):
+                    args.append(f"/Fo{new}")
+                elif a == "-g" or a.startswith("/Fd"):
+                    continue
+                elif a.startswith("-DSWV_DEFAULT_DATA_ROOT="):
+                    args.append('-DSWV_DEFAULT_DATA_ROOT=""')
+                else:
+                    args.append(a)
+            ins = [(f"/clang:{m}" if b.windows else m) for m in maps] + list(extra_flags)
+            if imports_header:
+                ins.append(f"/FI{imports_header}")
+            # insert before the "-c" / "--" tail so that the source stays last
+            cut = args.index("-c")
+            args = args[:cut] + ins + args[cut:]
+            jobs.append((args, e["directory"], src))
+            mapping[e["out"]] = new
+
+    def one(job):
+        r = subprocess.run(job[0], cwd=job[1], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return r.returncode, f"{job[2]}:\n{r.stdout}"
+
+    parallel(jobs, one, f"recompiled the port's own TUs ({tag})")
+    return mapping
+
+
+def rebuild_archives(b, mapping, objs, libs, work, tag="our"):
+    """Replaces, in the link inputs, our objects and our archives by the recompiled ones."""
+    ar = "llvm-lib" if b.windows else "llvm-ar"
+    new_objs = [str(mapping.get(o, b.dir / o)) for o in objs]
+    for o in objs:
+        if o not in mapping:
+            die(f"link input {o} is not one of the recompiled objects")
+    by_base = {}
+    for orig, new in mapping.items():
+        by_base.setdefault(os.path.basename(orig), []).append((orig, new))
+    new_libs = []
+    libdir = work / f"{tag}-lib"
+    libdir.mkdir(parents=True, exist_ok=True)
+    for tok in libs:
+        p = b.dir / tok
+        is_ours = re.fullmatch(r"platform/(gfx|snd|cri|rvl)/(lib)?swv_\w+\.(a|lib)", tok)
+        if not is_ours:
+            new_libs.append(str(p) if (tok.endswith((".a", ".lib")) and p.exists()) else tok)
+            continue
+        members = subprocess.run(["llvm-ar", "t", str(p)], stdout=subprocess.PIPE, text=True, check=True).stdout.split()
+        tdir = re.sub(r"^(lib)?(swv_\w+)\.(a|lib)$", r"\2", os.path.basename(tok))
+        new_members = []
+        for mname in members:
+            base = os.path.basename(mname)
+            cands = [n for o, n in by_base.get(base, []) if f"/{tdir}" in o or f"{tdir}_" in o]
+            if len(cands) != 1:
+                cands = [n for o, n in by_base.get(base, []) if o.endswith(mname)] or cands
+            if len(cands) != 1:
+                die(f"{tok}: member {mname} has {len(cands)} recompiled candidates")
+            new_members.append(str(cands[0]))
+        out = libdir / os.path.basename(tok)
+        if out.exists():
+            out.unlink()
+        if b.windows:
+            run(["llvm-lib", "/nologo", f"/out:{out}", *new_members])
+        else:
+            run(["llvm-ar", "rcs", out, *new_members])
+        new_libs.append(str(out))
+    return new_objs, new_libs
+
+
+# ---------------------------------------------------------------------------------------------------------
+def stage_sources(b, payload, work, windows):
+    """payload/src and the TU list. Returns [(lang, relpath)]."""
+    src = payload / "src"
+    decomp = b.decomp
+    game = b.target(GAME_TARGET)
+    gen_marker = "/swv_game_gen/"
+    # 1. everything that may be needed (pruned to the dependency closure below)
+    for sub in ("src/auto", "src/auto_data", "src/Izumi", "include"):
+        shutil.copytree(decomp / sub, src / "decomp" / sub)
+    shutil.copytree(PORT / "platform/compat", src / "compat")
+    # 2. generated sources: pc_xform.py rewrites, ldscript thunks (inputs: decomp sources only)
+    (src / "gen").mkdir()
+    tus = []
+    xform = PORT / "tools/pc_xform.py"
+    jobs = []
+    for e in game:
+        f = os.path.realpath(e["file"])
+        cxx = "-TP" in e["args"] or f.endswith((".cpp", ".cc")) or "-std=gnu++17" in e["args"] or "-std:c++17" in e["args"]
+        if gen_marker in f:
+            rel = f.split(gen_marker, 1)[1]
+            if rel == "swv_cxx_thunks.c":
+                out = src / "gen" / rel
+                run([sys.executable, PORT / "tools/ldscript_aliases.py", decomp, out, "--version", "SAKENS", "--report", work / "ldscript_aliases.txt"], capture=True)
+            else:
+                out = src / "gen" / rel
+                out.parent.mkdir(parents=True, exist_ok=True)
+                orig = decomp / "src" / (rel[:-2] if rel.endswith(".cpp") and not (decomp / "src" / rel).exists() else rel)
+                if not orig.exists():
+                    die(f"cannot find the decomp source of generated TU {rel}")
+                flag = ["--cxx"] if str(orig) != str(decomp / "src" / rel) else []
+                jobs.append([sys.executable, str(xform), str(orig), str(out), *flag])
+            tus.append(("cxx" if cxx else "c", f"src/gen/{rel}"))
+        elif f.startswith(str(decomp) + "/"):
+            tus.append(("cxx" if cxx else "c", "src/decomp/" + os.path.relpath(f, decomp)))
+        elif "/platform/compat/" in f:
+            tus.append(("cxx" if cxx else "c", "src/compat/" + f.split("/platform/compat/", 1)[1]))
+        else:
+            die(f"game TU from an unexpected place: {f}")
+
+    def one(cmd):
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return r.returncode, r.stdout
+
+    parallel(jobs, one, "pc_xform")
+    return tus
+
+
+def game_flags(b, windows):
+    game = b.target(GAME_TARGET)
+    c = [e for e in game if e["file"].endswith(".c") and "-TP" not in e["args"]]
+    cxx = [e for e in game if e not in c]
+    res = []
+    for group, name in ((c, "C"), (cxx, "C++")):
+        flagsets = {tuple(strip_compile_args(e["args"], windows)) for e in group}
+        if len(flagsets) != 1:
+            die(f"the {name} game TUs do not all have the same flags ({len(flagsets)} variants)")
+        res.append(list(flagsets.pop()))
+    return res
+
+
+def write_rsp(path, args):
+    with open(path, "w", newline="\n") as f:
+        for a in args:
+            if re.search(r'[\s"\\]', a):
+                a = '"' + a.replace("\\", "\\\\").replace('"', '\\"') + '"'
+            f.write(a + "\n")
+
+
+def compile_game(payload, tus, cc_cmd, windows, objdir, assets_inc, extra=(), deps=False):
+    objdir.mkdir(parents=True, exist_ok=True)
+    jobs = []
+    for i, (lang, rel) in enumerate(tus):
+        obj = objdir / f"{i:04d}_{os.path.basename(rel)}{'.obj' if windows else '.o'}"
+        rsp = "@cflags_cxx.rsp" if lang == "cxx" else "@cflags_c.rsp"
+        if windows:
+            cmd = [*cc_cmd, rsp, f"-I{assets_inc}", *extra, f"/Fo{obj}", "-c", "--", rel]
+        else:
+            cmd = [*cc_cmd, rsp, f"-I{assets_inc}", *extra, "-o", str(obj), "-c", rel]
+            if deps:
+                cmd += ["-MD", "-MF", str(obj) + ".d"]
+        jobs.append((cmd, obj))
+
+    def one(job):
+        r = subprocess.run(job[0], cwd=payload, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return r.returncode, " ".join(job[0][-3:]) + "\n" + r.stdout
+
+    parallel(jobs, one, "reference compile of the game")
+    return [j[1] for j in jobs]
+
+
+def prune_sources(payload, tus, cc_cmd, windows, assets_inc, work):
+    """Keeps only the files under payload/src that the preprocessor reads for some TU."""
+    depdir = work / "deps"
+    if depdir.exists():
+        shutil.rmtree(depdir)
+    depdir.mkdir(parents=True)
+    jobs = []
+    for i, (lang, rel) in enumerate(tus):
+        rsp = "@cflags_cxx.rsp" if lang == "cxx" else "@cflags_c.rsp"
+        d = depdir / f"{i:04d}.d"
+        if windows:
+            # the GNU-style dependency file through the clang-cl driver
+            cmd = [*cc_cmd, rsp, f"-I{assets_inc}", "/clang:-MM", f"/clang:-MF{d}", "/clang:-MG", "/Zs", "--", rel]
+        else:
+            cmd = [*cc_cmd, rsp, f"-I{assets_inc}", "-MM", "-MF", str(d), "-fsyntax-only", rel]
+        jobs.append((cmd, d))
+
+    def one(job):
+        r = subprocess.run(job[0], cwd=payload, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return (0 if job[1].exists() else r.returncode or 1), " ".join(job[0][-2:]) + "\n" + r.stdout
+
+    parallel(jobs, one, "dependency scan")
+    used = set()
+    for _cmd, d in jobs:
+        text = d.read_text().replace("\\\n", " ")
+        text = text.split(":", 1)[1] if ":" in text else text
+        for tok in shlex.split(text):
+            p = os.path.normpath(os.path.join(payload, tok)) if not os.path.isabs(tok) else os.path.normpath(tok)
+            used.add(p)
+    removed = kept = 0
+    src = payload / "src"
+    for root, _dirs, files in os.walk(src, topdown=False):
+        for f in files:
+            p = os.path.join(root, f)
+            if os.path.normpath(p) in used:
+                kept += 1
+            else:
+                os.unlink(p)
+                removed += 1
+        if not os.listdir(root):
+            os.rmdir(root)
+    log(f"source snapshot: {kept} files kept (dependency closure), {removed} unused files dropped")
+    outside = sorted(u for u in used if not u.startswith(str(payload)) and "/lib/clang/" not in u and not u.startswith(str(assets_inc)))
+    if outside:
+        die("game TUs read files outside the payload: " + ", ".join(outside[:10]))
+    builtin = sorted({os.path.basename(u) for u in used if "/lib/clang/" in u})
+    return builtin
+
+
+# ---------------------------------------------------------------------------------------------------------
+README_INSTALLER = """Sakura Wars V: So Long, My Love -- PC port installer ({target})
+======================================================================
+
+This is an unofficial PC port of the Wii game "Sakura Wars: So Long, My Love" (US release, game ID SAKENS).
+The installer contains NO game: no program code of the game in executable form, no graphics, no sound, no
+text. It builds the game on your computer from YOUR OWN disc image.
+
+What you need
+-------------
+  * your own dump of the US Wii disc as .wbfs, .iso or .ciso (RVZ/WIA/GCZ: convert to ISO with Dolphin first:
+    right-click the game > Convert File... > Format: ISO)
+  * about 6.5 GB of free disk space
+{needs}
+
+How to install
+--------------
+{how}
+
+    swv-install --disc PATH/TO/IMAGE --dest FOLDER
+
+The installer identifies the image (it must be the US release with the original program), extracts the game
+data from it, compiles the game's program for your computer, links it and test-runs it for a few seconds
+(the game's window may appear briefly).
+{time}
+Run "swv-install --help" for the options. Running it again continues or repairs an installation.
+To uninstall, delete the folder. Save games are kept elsewhere (README.txt in the installed folder).
+
+Modified images (for example an undub) are accepted as long as the game's program on the image is the
+original one. If a mod also patched the program (the undub adds a subtitle routine), the image is still
+accepted when the patch does not touch what the installer takes from the program, but the patch itself is NOT
+part of the PC build: the game is built from the source of the original program. The installer says what it
+found. Other regions' discs cannot be used.
+
+What is inside this package
+---------------------------
+  swv-install        the installer program
+  payload/src        source code: a reconstruction (decompilation) of the game's program logic and the port's
+                     compatibility headers; compiled on your machine
+  payload/platform   the port's own platform code and the open-source libraries it uses (rendering, input,
+                     audio, video decoding), prebuilt
+{inside}  licences/          licences of the bundled open-source components
+"""
+
+README_GAME_HEAD = """Sakura Wars V: So Long, My Love -- PC port ({target})
+======================================================================
+
+This folder was built by swv-install from your own disc image.
+
+  {exe}            the game (start this)
+  sakurawars5.ini        settings; data= is the folder with the game data
+  data/files             the game data extracted from your disc
+  install.log            what the installer did
+  CONTROLS.md, DEVIATIONS.md, licences/
+
+If you move this folder, edit the data= line in sakurawars5.ini (or run the installer again with the new
+--dest; it finds the data that is already there). To uninstall, delete the folder.
+{extra}
+"""
+
+
+def game_readme(target):
+    """The installed folder's README: the head above + the common sections of tools/package_common.sh."""
+    plat = "windows" if target == "windows" else "linux"
+    r = subprocess.run(["bash", "-c", f'. "{PORT}/tools/package_common.sh"; pkg_readme {plat}'], stdout=subprocess.PIPE, text=True, check=True)
+    text = r.stdout
+    # sections 1 and 2 (extracting the disc by hand, writing the ini) are what the installer did
+    m = re.search(r"^3\. Starting\n", text, re.M)
+    body = text[m.start():] if m else text
+    body = re.sub(r"^(\d)\. ", lambda mm: f"{int(mm.group(1)) - 2}. ", body, flags=re.M)
+    extra = ("\nDo not rename sakurawars5.exe: swvgame.dll (the game's program, built on your machine) is bound to that name.\n"
+             if target == "windows" else "")
+    head = README_GAME_HEAD.format(target="Windows, 32-bit x86" if target == "windows" else "Linux, 32-bit x86",
+                                   exe="sakurawars5.exe" if target == "windows" else "sakurawars5    ", extra=extra)
+    return head + "\n" + body
+
+
+def stage_docs(stage, payload, target, b):
+    docs = payload / "docs"
+    docs.mkdir()
+    lic = stage / "licences"
+    lic.mkdir()
+    shutil.copy(PORT / "docs/controls.md", docs / "CONTROLS.md")
+    dev = "\n".join(l for l in (PORT / "docs/deviations/README.md").read_text().splitlines() if not l.startswith("!["))
+    (docs / "DEVIATIONS.md").write_text(dev + "\n")
+    text = game_readme(target)
+    (docs / "README.txt").write_text(text.replace("\n", "\r\n") if target == "windows" else text)
+    # licences of what is linked into the platform part
+    found = []
+    cands = [(PORT / "extern/aurora/LICENSE", "aurora")]
+    for d in sorted((b.dir / "_deps").glob("*-src")):
+        for name in ("LICENSE", "LICENSE.txt", "LICENSE.md", "COPYING", "LICENSE.TXT", "LICENSE.rst", "license.txt"):
+            if (d / name).is_file():
+                cands.append((d / name, d.name[:-4]))
+                break
+    for extra in ("third_party/abseil-cpp/LICENSE", "third_party/spirv-tools/src/LICENSE", "third_party/spirv-headers/src/LICENSE",
+                  "third_party/vulkan-headers/src/LICENSE.md", "third_party/vulkan-utility-libraries/src/LICENSE.md"):
+        p = b.dir / "_deps/dawn-src" / extra
+        if p.is_file():
+            cands.append((p, "dawn-" + extra.split("/")[1]))
+    for p, name in cands:
+        if p.is_file():
+            shutil.copy(p, lic / f"LICENSE-{name}.txt")
+            found.append(name)
+    (lic / "README.txt").write_text(
+        "Licences of the open-source components built into the platform part of this port.\n"
+        "The port's own code and the game source reconstruction: see the project page.\n"
+        "Also used: stb_image_write (public domain), SQLite (public domain), Dear ImGui (MIT).\n")
+    shutil.copytree(lic, docs / "licences")
+    log("licences: " + ", ".join(found))
+
+
+GAME_DATA_PATTERNS = (".iso", ".wbfs", ".rvz", ".ciso", ".wia", ".gcz", ".dol", ".png", ".jpg", ".jpeg", ".bmp", ".tpl", ".brsar", ".sfd", ".adx",
+                      ".afs", ".bin", ".dat", ".thp", ".brstm", ".arc", ".szs", ".inc", ".elf", ".rel", ".htx", ".tga")
+
+
+def check_no_game_content(stage, game_defined, windows):
+    """Refuses to finish when game data / art, dol-derived includes or compiled game code are in the artifact."""
+    bad = []
+    binaries = []
+    for root, _d, files in os.walk(stage):
+        for f in files:
+            p = Path(root) / f
+            rel = p.relative_to(stage)
+            ext = p.suffix.lower()
+            if ext in GAME_DATA_PATTERNS and not (ext == ".inc" and "payload/src/compat" in str(rel)):
+                bad.append(f"{rel} (game data / image / dol-derived file type)")
+            if ext in (".o", ".obj", ".a", ".lib", ".so", ".dll", ".exe") or (os.access(p, os.X_OK) and ext == ""):
+                binaries.append(p)
+    # object code: nothing shipped may define a symbol that the game's translation units define
+    hits = {}
+    for f, t, name in nm([p for p in binaries if p.suffix.lower() in (".o", ".obj", ".a", ".lib")]):
+        if t.isupper() and t not in "UN" and name in game_defined:
+            hits.setdefault(f, []).append(name)
+    for f, names in hits.items():
+        bad.append(f"{os.path.relpath(f, stage)} defines {len(names)} game symbol(s), e.g. {names[0]}")
+    # linked images cannot be listed by symbol; they are made by this script from non-game inputs. As a second
+    # line of defence look for the game's own log strings in them.
+    markers = (b"GnkMsPlayBGM", b"(CMLS)/GameFileCreate", b"slgUnitDamageInstantDeath")
+    for p in binaries:
+        if p.suffix.lower() in (".exe", ".dll", ".so") or p.suffix == "":
+            data = p.read_bytes()
+            for m in markers:
+                if m in data and not p.name.startswith("swv-install"):
+                    bad.append(f"{p.relative_to(stage)} contains the game string {m.decode()}")
+    if bad:
+        die("the artifact must not contain game content:\n  " + "\n  ".join(bad))
+    log(f"content check: {len(binaries)} binaries, no game data, art, dol-derived file or game object code found")
+    return binaries
+
+
+def report_paths(binaries, stage):
+    home = str(Path.home()).encode()
+    rows = []
+    for p in binaries:
+        n = p.read_bytes().count(home)
+        if n:
+            rows.append((n, str(p.relative_to(stage))))
+    if rows:
+        log("developer paths remaining in shipped binaries (source file names in diagnostics of prebuilt third-party code):")
+        for n, name in sorted(rows, reverse=True):
+            log(f"    {n:5d}  {name}")
+    else:
+        log("no developer home path in the shipped binaries")
+    return rows
+
+
+def tree_listing(stage):
+    rows = {}
+    total = 0
+    for root, _d, files in os.walk(stage):
+        for f in files:
+            p = Path(root) / f
+            parts = p.relative_to(stage).parts
+            depth = 2 if parts[0] == "payload" else 1
+            key = "/".join(parts[:depth]) + ("/" if len(parts) > depth else "")
+            rows.setdefault(key, [0, 0])
+            rows[key][0] += p.stat().st_size
+            rows[key][1] += 1
+            total += p.stat().st_size
+    log(f"artifact contents ({total / 1e6:.1f} MB unpacked):")
+    for k in sorted(rows):
+        log(f"    {rows[k][0] / 1e6:8.2f} MB  {rows[k][1]:5d} file(s)  {k}")
+
+
+def assets_table(decomp):
+    """(header name, address, size) of the dtk 'extract' entries of the decomp configuration"""
+    cfg = (decomp / "config/SAKENS/config.yml").read_text()
+    syms = (decomp / "config/SAKENS/symbols.txt").read_text()
+    out = []
+    for m in re.finditer(r"- symbol: (\w+)\n\s+binary: \S+\n\s+header: (\S+)", cfg):
+        sym, header = m.group(1), m.group(2)
+        s = re.search(rf"^{re.escape(sym)} = \.\w+:0x([0-9A-Fa-f]+); // .*size:0x([0-9A-Fa-f]+)", syms, re.M)
+        if not s:
+            die(f"symbol {sym} of the extract list not found in symbols.txt")
+        out.append((header, int(s.group(1), 16), int(s.group(2), 16)))
+    return out
+
+
+def assets_sha1(assets_inc, table):
+    """SHA-1 over the dol byte ranges of the asset includes, in assets.txt order (from dtk's includes)"""
+    h = hashlib.sha1()
+    for header, _addr, size in table:
+        data = bytes(int(x, 16) for x in re.findall(r"0x([0-9A-Fa-f]{2})", (assets_inc / header).read_text()))
+        if len(data) != size:
+            die(f"{header}: {len(data)} bytes, expected {size}")
+        h.update(data)
+    return h.hexdigest()
+
+
+def git_rev(path):
+    r = subprocess.run(["git", "-C", str(path), "rev-parse", "--short", "HEAD"], stdout=subprocess.PIPE, text=True)
+    d = subprocess.run(["git", "-C", str(path), "status", "--porcelain", "--untracked-files=no"], stdout=subprocess.PIPE, text=True)
+    return r.stdout.strip() + ("+modified" if d.stdout.strip() else "")
+
+
+# ---------------------------------------------------------------------------------------------------------
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("target", choices=("linux", "windows"))
+    ap.add_argument("--build", help="existing build directory of the port for the target")
+    ap.add_argument("--work", help="scratch directory (default: build-inst-<target> in the port root)")
+    ap.add_argument("--out", default=str(PORT / "dist"))
+    ap.add_argument("--llvm-win", help="unpacked official LLVM Windows release (bin/clang.exe, bin/lld-link.exe, lib/clang/N/include)")
+    ap.add_argument("--xwin", default=os.environ.get("XWIN_DIR", str(Path.home() / ".cache/xwin-x86")))
+    ap.add_argument("--objects-sha256", default="", help="windows: SHA-256 of the game objects as built by the bundled compiler (from install.log)")
+    ap.add_argument("--no-archive", action="store_true")
+    a = ap.parse_args()
+
+    windows = a.target == "windows"
+    b = Build(a.build or (PORT / ("build-win32" if windows else "build-g")), windows)
+    work = Path(a.work or PORT / f"build-inst-{a.target}").resolve()
+    name = f"SakuraWarsV-installer-{'windows-x86' if windows else 'linux-i686'}"
+    stage = work / name
+    if stage.exists():
+        shutil.rmtree(stage)
+    payload = stage / "payload"
+    (payload / "platform").mkdir(parents=True)
+    log(f"target {a.target}; build dir {b.dir}; decomp {b.decomp} ({git_rev(b.decomp)}); port {git_rev(PORT)}")
+    assets_inc = b.decomp / "build/SAKENS/include"
+    if not (assets_inc / "assets").is_dir():
+        die(f"{assets_inc}/assets missing (run the decomp's ninja once): needed for the reference build only")
+
+    build_installer(a.target, work, stage, a.xwin)
+    stage_docs(stage, payload, a.target, b)
+
+    # ---- game sources and flags
+    tus = stage_sources(b, payload, work, windows)
+    cflags_c, cflags_cxx = game_flags(b, windows)
+    incs = ["-Isrc/compat/include", "-Isrc/decomp/include", "-Isrc/decomp/src"]
+    if windows:
+        # /GS-, /Zc:threadSafeInit-: no CRT in swvgame.dll. -fno-ident, /Brepro: no compiler build string and no time stamp in the objects, so
+        # that they are the same bytes whoever built the compiler (the object hash is checked at install time).
+        common = ["/FIsrc/compat/pc_compat.h", "/FIwin/swv_host_imports.h", "/GS-", "/Zc:threadSafeInit-", "/clang:-fno-ident", "/Brepro", "-w"]
+        # game code never sees a system header: no SDK / CRT include directory is passed, and none exists here
+        cflags_c = [f for f in cflags_c] + incs + common
+        cflags_cxx = [f for f in cflags_cxx] + incs + common
+        cc_cmd = ["clang-cl"]
+    else:
+        common = ["-include", "src/compat/pc_compat.h", "-w"]
+        cflags_c += incs + common
+        cflags_cxx += incs + common
+        cc_cmd = ["clang"]
+    write_rsp(payload / "cflags_c.rsp", cflags_c)
+    write_rsp(payload / "cflags_cxx.rsp", cflags_cxx)
+    with open(payload / "tus.txt", "w") as f:
+        f.write("# game translation units, in link order: <c|cxx> <path relative to payload/>\n")
+        for lang, rel in tus:
+            f.write(f"{lang} {rel}\n")
+    with open(payload / "assets.txt", "w") as f:
+        f.write("# byte ranges of main.dol written as include files: <header> <address> <size> (hex)\n")
+        for header, addr, size in assets_table(b.decomp):
+            f.write(f"{header} {addr:08X} {size:X}\n")
+    if windows:
+        (payload / "win").mkdir()
+        (payload / "win/swv_host_imports.h").write_text("/* placeholder until the reference build */\n")
+
+    builtin = prune_sources(payload, tus, cc_cmd, windows, assets_inc, work)
+    log(f"compiler builtin headers used by the game TUs: {', '.join(builtin)}")
+
+    # ---- reference build of the game (not shipped)
+    refdir = work / "ref-obj"
+    if refdir.exists():
+        shutil.rmtree(refdir)
+
+    if not windows:
+        ref_objs = compile_game(payload, tus, cc_cmd, False, refdir, assets_inc)
+        game_def, game_und, _types = defined_undefined(ref_objs)
+        mapping = recompile_ours(b, work, [])
+        objs, lflags, libs = b.link_line()
+        new_objs, new_libs = rebuild_archives(b, mapping, objs, libs, work)
+        main_def, main_und, _ = defined_undefined(new_objs)
+        # the platform part: two relocatable objects, so that the final link has the same input order as the
+        # developer build (src/main, game, platform libraries) and with it the same static-initialiser order
+        plat = payload / "platform"
+        run(["ld.lld", "-m", "elf_i386", "-r", "--strip-debug", "-o", plat / "swv_main.o", *new_objs])
+        roots = sorted((game_und | main_und) - game_def - main_def)
+        write_rsp(work / "roots.rsp", [x for r in roots for x in ("-u", r)])
+        static_libs, shared = [], []
+        for tok in new_libs:
+            if tok in ("-Xlinker", "--push-state", "--pop-state", "--whole-archive", "--no-whole-archive"):
+                continue
+            if tok.endswith("libswv_game.a"):
+                continue
+            if tok in ("--start-group", "--end-group") or tok.endswith(".a"):
+                static_libs.append(tok)
+            elif ".so" in tok:
+                real = os.path.realpath(tok)
+                r = subprocess.run(["llvm-readelf", "-d", real], stdout=subprocess.PIPE, text=True)
+                m = re.search(r"SONAME\).*\[(.+?)\]", r.stdout)
+                shared.append("-l:" + (m.group(1) if m else os.path.basename(real)))
+            elif tok.startswith("-l"):
+                if tok not in shared:
+                    shared.append(tok)
+            else:
+                die(f"unexpected token on the link line: {tok}")
+        run(["ld.lld", "-m", "elf_i386", "-r", "--strip-debug", "-o", plat / "swv_platform.o", f"@{work / 'roots.rsp'}", *static_libs])
+        for o in ("swv_main.o", "swv_platform.o"):  # lld keeps debug sections in -r output
+            run(["llvm-objcopy", "--strip-debug", plat / o])
+        shared += ["-l:libstdc++.so.6", "-lm", "-lpthread"]
+        link = ["-m32", "-no-pie", "-Wl,--no-undefined", "-o", "@OUT@", "platform/swv_main.o", "@OBJS@", "platform/swv_platform.o", *shared]
+        with open(payload / "link.rsp", "w") as f:
+            f.write("\n".join(link) + "\n")
+        with open(payload / "preflight.rsp", "w") as f:
+            f.write("\n".join(["-m32", "-no-pie", *shared]) + "\n")
+        (payload / "preflight_help.txt").write_text(
+            "       Building needs clang and the 32-bit C/C++ link environment; running needs the 32-bit\n"
+            "       libraries of SDL 3, zlib, zstd, libpng, FreeType and a 32-bit Vulkan driver. Install:\n"
+            "         Arch:           clang lib32-glibc lib32-gcc-libs lib32-sdl3 lib32-zlib lib32-zstd lib32-libpng\n"
+            "                         lib32-freetype2 lib32-vulkan-icd-loader + lib32-vulkan-radeon|-intel|lib32-nvidia-utils\n"
+            "         Debian/Ubuntu:  dpkg --add-architecture i386; apt install clang gcc-multilib g++-multilib\n"
+            "                         libsdl3-0:i386 zlib1g:i386 libzstd1:i386 libpng16-16:i386 libfreetype6:i386\n"
+            "                         libvulkan1:i386 mesa-vulkan-drivers:i386\n"
+            "         Fedora:         clang glibc-devel.i686 libstdc++-devel.i686 libgcc.i686 SDL3.i686 zlib-ng-compat.i686\n"
+            "                         libzstd.i686 libpng.i686 freetype.i686 vulkan-loader.i686 mesa-vulkan-drivers.i686\n"
+            "       The complete compiler/linker output is in DEST/.swv-install/build/preflight.log.\n")
+        # prove the link with exactly the shipped inputs
+        ref_exe = work / "ref-sakurawars5"
+        write_rsp(work / "ref-objs.rsp", [str(o) for o in ref_objs])
+        ref_link = [x.replace("@OUT@", str(ref_exe)).replace("@OBJS@", f"@{work / 'ref-objs.rsp'}") for x in link]
+        run(["clang", *ref_link], cwd=payload)
+        log(f"reference link ok ({ref_exe.stat().st_size / 1e6:.1f} MB); swv_platform.o {(plat / 'swv_platform.o').stat().st_size / 1e6:.1f} MB")
+        manifest = {
+            "target": "linux-i686", "cc": "clang", "cc_mode": "gnu", "link_cmd": "cc", "game_out": "sakurawars5", "exe_name": "sakurawars5",
+            "toolchain_help": "Install clang (Arch: clang; Debian/Ubuntu: clang; Fedora: clang).",
+        }
+        needs = ("  * clang, the 32-bit C/C++ link environment, and the 32-bit libraries the game uses (SDL 3, zlib, zstd,\n"
+                 "    libpng, FreeType, a 32-bit Vulkan driver). The installer checks this first and prints the package\n"
+                 "    names for Arch, Debian/Ubuntu and Fedora if something is missing.")
+        how = "Unpack this archive and run, in a terminal:"
+        inside = ""
+    else:
+        llvm = Path(a.llvm_win) if a.llvm_win else None
+        if not llvm or not (llvm / "bin/clang.exe").exists():
+            die("--llvm-win DIR (unpacked official LLVM Windows release with bin/clang.exe) is required")
+        # pass 1: our TUs as they are, to learn which game symbols the host refers to
+        ref_objs = compile_game(payload, tus, cc_cmd, True, work / "ref-obj-pass1", assets_inc)
+        game_def, game_und, game_types = defined_undefined(ref_objs)
+        mapping1 = recompile_ours(b, work, [], tag="pass1")
+        host_def, host_und, host_types = defined_undefined(list(mapping1.values()))
+        host_needs = sorted(s for s in host_und if s in game_def)
+        game_data_from_host = sorted(s for s in game_und if s in host_def and host_types.get(s, "T") not in "Tt")
+        log(f"host -> game symbols: {len(host_needs)}; game -> host data symbols: {game_data_from_host}")
+        strip_ = lambda s: s[1:] if s.startswith("_") else s
+        # the game takes these data symbols of the host through the import table (no source change)
+        ptmf_null = [s for s in game_data_from_host if strip_(s) == "lbl_803C9750"]
+        game_data_from_host = [s for s in game_data_from_host if s not in ptmf_null]
+        with open(payload / "win/swv_host_imports.h", "w", newline="\n") as f:
+            f.write("/* Generated by installer/package.py. Data objects the game takes from sakurawars5.exe: each use goes\n"
+                    "   through the import address table (the declaration `extern T X;` declares the table slot). */\n")
+            for s in game_data_from_host:
+                f.write(f"#define {strip_(s)} (*_imp__{strip_(s)})\n")
+        # host side: the same for every game symbol; function declarations in copies of our sources get `extern`
+        hdr = work / "swv_game_imports.h"
+        with open(hdr, "w") as f:
+            f.write("/* Generated by installer/package.py: game symbols the host takes from swvgame.dll. */\n")
+            for s in host_needs:
+                f.write(f"#define {strip_(s)} (*_imp__{strip_(s)})\n")
+        names = "|".join(re.escape(strip_(s)) for s in host_needs if game_types.get(s, "T") in "Tt")
+        decl = re.compile(rf"^(\s*)((?!extern\b|return\b|else\b|case\b|typedef\b|using\b|static\b)[A-Za-z_][\w \t\*&:<>,]*?[\s\*&])({names})\s*\(", re.M)
+        srcdir = work / "host-src"
+        if srcdir.exists():
+            shutil.rmtree(srcdir)
+        for t in OUR_TARGETS:
+            for e in b.target(t):
+                text = Path(e["file"]).read_text()
+                new = decl.sub(lambda m: f"{m.group(1)}extern {m.group(2)}{m.group(3)}(", text) if names else text
+                if new != text:
+                    rel = os.path.relpath(os.path.realpath(e["file"]), os.path.realpath(PORT))
+                    out = srcdir / rel
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    # the copy keeps resolving the file's own relative includes
+                    out.write_text(f'#line 1 "{rel}"\n' + new)
+                    e["args"] = e["args"][:-1] + [f"-I{os.path.dirname(os.path.realpath(e['file']))}", str(out)]
+                    # keep "-c -- src" ordering: move the -I before -c
+                    args = e["args"]
+                    inc = args.pop(-2)
+                    args.insert(args.index("-c"), inc)
+                    log(f"  host source rewritten for the split build (extern on game function declarations): {rel}")
+        mapping = recompile_ours(b, work, [], imports_header=hdr, tag="our")
+        host_def, host_und, host_types = defined_undefined(list(mapping.values()))
+        bad_defs = sorted(s for s in host_def if s.startswith("__imp__"))
+        direct = sorted(s for s in host_und if s in game_def)
+        if bad_defs or direct:
+            die(f"split build: host objects define import slots {bad_defs[:5]} or still refer to game symbols directly {direct[:5]}; "
+                "declare game functions with `extern` in the port's sources")
+        # game stub + host glue (ours)
+        winobj = work / "win-obj"
+        winobj.mkdir(exist_ok=True)
+        stub_flags = ["clang-cl", "--target=i686-pc-windows-msvc", "/nologo", "/O2", "/GS-", "/Zl", "/c", f"/clang:-ffile-prefix-map={PORT}=."]
+        run([*stub_flags, f"/Fo{payload / 'win/game_stub.obj'}", INST / "win/game_stub.c"])
+        run([*stub_flags, f"/Fo{winobj / 'host_glue.obj'}", INST / "win/host_glue.c"])
+        # import library of the game DLL for the host (made from a list of names: the DLL does not exist yet)
+        game_exports = [strip_(s) for s in host_needs] + ["swv_game_run_ctors"]
+        with open(work / "swvgame_for_host.def", "w") as f:
+            f.write("LIBRARY swvgame.dll\nEXPORTS\n" + "".join(f"  {n} DATA\n" for n in game_exports))
+        run(["llvm-dlltool", "-m", "i386", "-d", work / "swvgame_for_host.def", "-l", work / "swvgame_imp.lib", "-D", "swvgame.dll"])
+        with open(payload / "win/swvgame.def", "w", newline="\n") as f:
+            f.write("LIBRARY swvgame.dll\nEXPORTS\n" + "".join(f"  {n}\n" for n in game_exports))
+        # pass 2 of the game with the final flags
+        ref_objs = compile_game(payload, tus, cc_cmd, True, refdir, assets_inc)
+        game_def, game_und, game_types = defined_undefined(ref_objs)
+        stub_def, _su, _st = defined_undefined([payload / "win/game_stub.obj"])
+        special = {"__fltused"} | stub_def
+        from_host = sorted(s for s in game_und if s not in special)
+        with open(work / "host.def", "w") as f:
+            f.write("EXPORTS\n")
+            for s in from_host:
+                if s.startswith("__imp__"):
+                    f.write(f"  {s[len('__imp__'):]} DATA\n")
+                elif s.startswith("_"):
+                    f.write(f"  {s[1:]}\n")
+                else:
+                    die(f"game needs a symbol with an unexpected decoration: {s}")
+        log(f"game -> host symbols: {len(from_host)} (exported by sakurawars5.exe)")
+        exported_names = {s[len("__imp__"):] if s.startswith("__imp__") else s[1:] for s in from_host}
+        # the host exe
+        objs, lflags, libs = b.link_line()
+        new_objs, new_libs = rebuild_archives(b, mapping, objs, libs, work)
+        new_libs = [l for l in new_libs if "swv_game.lib" not in l]
+        rt = payload / "runtime"
+        rt.mkdir()
+        cmd = ["lld-link", "/nologo", *new_objs, str(winobj / "host_glue.obj"), f"/out:{rt / 'sakurawars5.exe'}", f"/implib:{payload / 'win/sakurawars5.lib'}",
+               f"/def:{work / 'host.def'}", "/version:0.0", *lflags, *new_libs, str(work / "swvgame_imp.lib"), "/Brepro",
+               # named explicitly so that their symbols are known before the export names are matched: otherwise
+               # lld-link binds the export `floor` to the C++ overload ?floor@@YAOO@Z it has already seen
+               "libucrt.lib", "libcmt.lib", "libvcruntime.lib"]
+        run(cmd, cwd=b.dir)
+        r = subprocess.run(["llvm-nm", str(payload / "win/sakurawars5.lib")], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        implib_syms = {l.split()[-1] for l in r.stdout.splitlines() if l.strip()}
+        wrong = sorted(n for n in exported_names if f"_{n}" not in implib_syms and f"__imp__{n}" not in implib_syms)
+        if wrong:
+            die(f"sakurawars5.exe does not export these under their C names: {wrong[:10]}")
+        shutil.copy(b.dir / "webgpu_dawn.dll", rt / "webgpu_dawn.dll")
+        for junk in (payload / "win").glob("*.exp"):
+            junk.unlink()
+        # game link, proven here with the cross lld-link and exactly the shipped inputs
+        link = ["/nologo", "/dll", "/noentry", "/nodefaultlib", "/machine:x86", "/out:@OUT@", "/implib:@BUILD@/swvgame.lib", "/def:win/swvgame.def",
+                "/base:0x10000000", "/dynamicbase:no", "/Brepro", "@OBJS@", "win/game_stub.obj", "win/sakurawars5.lib"]
+        with open(payload / "link.rsp", "w", newline="\n") as f:
+            f.write("\n".join(link) + "\n")
+        write_rsp(work / "ref-objs.rsp", [str(o) for o in ref_objs])
+        ref_dll = work / "ref-swvgame.dll"
+        ref_link = [x.replace("@OUT@", str(ref_dll)).replace("@BUILD@", str(work)).replace("@OBJS@", f"@{work / 'ref-objs.rsp'}") for x in link]
+        run(["lld-link", *ref_link], cwd=payload)
+        log(f"reference link ok: swvgame.dll {ref_dll.stat().st_size / 1e6:.1f} MB, sakurawars5.exe {(rt / 'sakurawars5.exe').stat().st_size / 1e6:.1f} MB")
+        h = hashlib.sha256()
+        for o in ref_objs:
+            h.update(Path(o).read_bytes())
+        log(f"game objects SHA-256 with the cross compiler: {h.hexdigest()}")
+        cross_hash = h.hexdigest()
+        # bundled toolchain: clang.exe (also the clang-cl driver), lld-link.exe, the builtin headers the game uses
+        tc = payload / "toolchain"
+        (tc / "bin").mkdir(parents=True)
+        shutil.copy(llvm / "bin/clang.exe", tc / "bin/clang.exe")
+        shutil.copy(llvm / "bin/lld-link.exe", tc / "bin/lld-link.exe")
+        resdirs = sorted((llvm / "lib/clang").iterdir())
+        res = tc / "lib/clang" / resdirs[-1].name / "include"
+        res.mkdir(parents=True)
+        for hname in sorted(set(builtin) | {"stddef.h", "stdarg.h", "__stdarg_va_list.h", "__stdarg_va_arg.h", "__stdarg___gnuc_va_list.h",
+                                            "__stdarg___va_copy.h", "__stdarg_va_copy.h", "__stdarg_header_macro.h", "stdint.h", "stdbool.h", "limits.h", "float.h",
+                                            "vadefs.h", "iso646.h"} | {p.name for p in (resdirs[-1] / "include").glob("__stddef_*.h")}):
+            if (resdirs[-1] / "include" / hname).exists():
+                shutil.copy(resdirs[-1] / "include" / hname, res / hname)
+        for cand in (llvm / "LICENSE.TXT", Path("/usr/share/licenses/llvm-libs/LICENSE.TXT"), Path("/usr/share/licenses/llvm/LICENSE.TXT"),
+                     Path("/usr/share/licenses/clang/LICENSE.TXT"), Path("/usr/share/licenses/llvm-libs/LICENSE")):
+            if cand.exists():
+                shutil.copy(cand, stage / "licences/LICENSE-LLVM.txt")
+                break
+        else:
+            die("no LLVM licence text found to ship with the bundled compiler")
+        ver = subprocess.run(["strings", "-a", str(llvm / "bin/clang.exe")], stdout=subprocess.PIPE, text=True).stdout
+        m = re.search(r"clang version (\d+\.\d+\.\d+)", ver)
+        manifest = {
+            "target": "windows-x86", "cc": "toolchain/bin/clang.exe", "cc_mode": "cl", "ld": "toolchain/bin/lld-link.exe", "link_cmd": "ld",
+            "game_out": "swvgame.dll", "exe_name": "sakurawars5.exe", "clang_version": m.group(1) if m else "?",
+            "objects_sha256": a.objects_sha256 or cross_hash,
+        }
+        needs = ("  * 64-bit Windows 10 or 11 (the bundled compiler is a 64-bit program; the game itself is 32-bit)\n"
+                 "  * a GPU with Direct3D 12, Direct3D 11 or Vulkan drivers")
+        how = ("Unpack this archive, then either double-click swv-install.exe (it asks for the image and the folder),\n"
+               "or run in a command prompt:")
+        inside = ("  payload/runtime    sakurawars5.exe (the platform part; it loads swvgame.dll, the game's program, which is\n"
+                  "                     built on your machine) and webgpu_dawn.dll\n"
+                  "  payload/toolchain  clang and lld-link from the LLVM project (Apache-2.0 with LLVM exception)\n")
+
+    # ---- common payload files
+    manifest.update({
+        "format": "1", "version": f"port {git_rev(PORT)} / decomp {git_rev(b.decomp)} / {time.strftime('%Y-%m-%d')}",
+        "game_id": "SAKENS", "dol_sha1": DOL_SHA1, "retail_list_sha1": RETAIL_LIST_SHA1,
+        "dol_size": str(DOL_SIZE), "assets_sha1": assets_sha1(assets_inc, assets_table(b.decomp)), "allow_modified_dol": "1",
+        "known_dol." + UNDUB_DOL_SHA1: "the undub's movie-subtitle patch (a draw routine added to the program)",
+        "verify_args": "--null --frames 600", "verify_marker": "Sound Group [0] is loaded.", "verify_timeout": "300",
+    })
+    with open(payload / "manifest.txt", "w", newline="\n") as f:
+        for k, v in manifest.items():
+            f.write(f"{k}={v}\n")
+    readme = README_INSTALLER.format(target="Windows" if windows else "Linux", needs=needs, how=how, inside=inside,
+                                     time=("Measured on the development machine (16 threads, NVMe): " +
+                                           ("2 minutes in total under Wine (extraction 30 s, compiling\n64 s, test run 20 s)." if windows else
+                                            "40 s in total (extraction 11 s, compiling 12 s, test run\n16 s).") + " Expect several minutes on a slower disk or CPU."))
+    (stage / "README.txt").write_text(readme.replace("\n", "\r\n") if windows else readme)
+
+    binaries = check_no_game_content(stage, game_def, windows)
+    report_paths(binaries, stage)
+    tree_listing(stage)
+
+    if not a.no_archive:
+        out = Path(a.out)
+        out.mkdir(parents=True, exist_ok=True)
+        if windows:
+            arc = out / f"{name}.zip"
+            if arc.exists():
+                arc.unlink()
+            run(["7z", "a", "-tzip", "-mx=9", "-bso0", "-bsp0", arc, name], cwd=work)
+        else:
+            arc = out / f"{name}.tar.xz"
+            run(["tar", "-C", work, "--owner=0", "--group=0", "--numeric-owner", "-cJf", arc, name], env={**os.environ, "XZ_OPT": "-9 -T0"})
+        log(f"artifact: {arc} ({arc.stat().st_size / 1e6:.1f} MB)")
+    log(f"staged tree: {stage}")
+
+
+if __name__ == "__main__":
+    main()
