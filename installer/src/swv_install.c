@@ -285,11 +285,16 @@ static disc* identify_disc(const char* path) {
     char key[64];
     snprintf(key, sizeof key, "known_dol.%s", hex);
     const char* known = mf(key, "");
-    say("  WARNING:  the program on this image (main.dol) is MODIFIED%s%s.\n"
-        "            The parts of it the build uses are the original ones, so the image is accepted. But the PC\n"
-        "            game is built from the source of the ORIGINAL program: code changes made by the mod are NOT\n"
-        "            part of it. The mod's data files are used as they are.",
-        *known ? ": " : "", known);
+    if (*known)
+      // a patch the port knows and covers itself (manifest: known_dol.<sha1>=description)
+      say("  note:     the program on this image (main.dol) is modified: %s.\n"
+          "            The parts of it the build uses are the original ones, so the image is accepted. The PC\n"
+          "            game is built from the source of the original program, which covers this patch.", known);
+    else
+      say("  WARNING:  the program on this image (main.dol) is MODIFIED.\n"
+          "            The parts of it the build uses are the original ones, so the image is accepted. But the PC\n"
+          "            game is built from the source of the ORIGINAL program: code changes made by the mod are NOT\n"
+          "            part of it. The mod's data files are used as they are.");
   }
   char lh[41];
   list_hash(d, lh);

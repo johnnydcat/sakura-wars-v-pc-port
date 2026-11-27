@@ -182,12 +182,28 @@ The reader contains the Wii common key (16 bytes), as nod, dtk, Dolphin and wit 
   This rule exists because of a finding: **the undub image is not a data-only mod.** Its `main.dol` (SHA-1
   `5fd99ac8...`) differs from the original in 100 bytes: `dolpatch.py` of the undub kit adds a 116-byte draw
   routine for movie subtitles in `.init` padding and points one vtable slot at it. The installer knows that hash
-  and names the patch (`known_dol.<sha1>=` in the manifest). Policy question for the user: accept such images
-  (current behaviour), or refuse until the port has the subtitle routine under `TARGET_PC`.
+  and names the patch (`known_dol.<sha1>=` in the manifest; a known patch gets a note instead of the warning).
+  The port has that routine under `TARGET_PC` since session 10 (`GnuMovie_Phase3Pre`, enabled when the movie
+  text table of `firstread.bin` has text), so the undub image is supported: see "The undub image" below.
 - Tested: the installer builds from the undub image the same game objects as from the retail image (same
-  SHA-256), and its extraction is byte-identical to `dtk disc extract` of the same image. **The installed game
-  then crashes with the undub's data at the start of the first battle** (see Results); with the retail data
-  the same binary plays on. That is a port/data issue, not an installer one, and it is open.
+  SHA-256), and its extraction is byte-identical to `dtk disc extract` of the same image. The crash of the
+  installed game at the start of the first battle with that data was a defect of the undub image (the Wii
+  program crashes at the same instruction); the port now repairs the data when reading it, see below.
+
+### The undub image (sakura-wars-v-wii-undub, ISO SHA-1 `6b6a95e9...`)
+
+Supported. What differs from the retail image and what the port does about it (details: `docs/bringup.md`,
+"Session 10 — undub"):
+
+- 328 data files differ (113 movies, `vl0.afs` / `vl1.afs`, 213 script / text / battle files) and `main.dol`.
+  Same formats as retail (Sofdec with 48 kHz stereo ADX, ADX v4 voices); nothing for the installer to do.
+- The dol patch (movie subtitles) is covered by the port's own code, switched on by the data (subtitle text
+  present in `firstread.bin`), not by the installer: the same binary draws no subtitles with retail data.
+- 42 of the image's files (24 `slg_garden_*.gdr`, 15 `slg_infomation_*.arm`, 3 LONGDAY `*.bf1`) have chunks off
+  the 16-byte grid the game requires, a defect of the undub's rename pass. On the Wii this crashes at the start
+  of every battle. The PC game repairs these files in memory when it reads them (`platform/cri/src/
+  chunk_repair.cpp`, `docs/deviations/README.md` entry 5); the installed data stays as it is on the image. An
+  undub image built after the fix in the undub's `namefix.py` needs no repair and works the same way.
 
 ## 4. User interface
 
@@ -283,11 +299,11 @@ End to end, each from the unpacked release archive into an empty folder, from th
   the exe/DLL boundary see real addresses.
 - Other paths exercised: re-run on a finished installation (27 s, nothing extracted again), `--data DIR`,
   `--check-disc`, a non-image file, a missing image, a missing compiler (`--cc`), the undub image.
-- The undub image: accepted with the warning described above; same game objects as from the retail image. The
-  installed game then starts and plays the opening story scenes, and **segfaults at the start of the first
-  battle** in `SlgArmsSystem_CreateResourceInGarden` (called from `SlgMain_Phase2Pre`), after two log lines the
-  retail data never produces: `[Error][SLG][Garden] Fail _solveArmsN()` / `_solveArmsR()`. Reproduce:
-  install from `SakuraWarsV_Undub.iso`, then the autoplay command above. Open; not an installer problem.
+- The undub image: accepted with the note described above; same game objects as from the retail image. At
+  the time of these measurements the installed game segfaulted at the start of the first battle in
+  `SlgArmsSystem_CreateResourceInGarden` after `[Error][SLG][Garden] Fail _solveArmsR()` / `_solveArmsN()`.
+  Resolved in session 10 (undub): defective data on the image, repaired by the port at read time (section 3,
+  "The undub image"). The artifacts in `dist/` predate that and have to be rebuilt with `package.py`.
 
 Developer paths in what ships: our own TUs are recompiled with `-ffile-prefix-map` and without debug info, the
 default data root is empty, the installer is built the same way. What remains are source file names inside
@@ -322,7 +338,7 @@ in `webgpu_dawn.dll`, 3 in `sakurawars5.exe` (abseil headers).
    move the plain numeric tables to dol extraction as well?
 2. The Wii **common key** (16 bytes) inside `swv-install`: every disc tool has it; the alternative is to accept
    only decrypted input (an extracted `files` folder + `main.dol`), which defeats "give it the image".
-3. **Modified dols** (the undub): accept with a warning (now), or refuse.
+3. **Modified dols**: accept with a warning (now), or refuse. (The undub's patch is known and covered.)
 4. Bundling the official LLVM binaries (190 MB unpacked) versus asking Windows users to install LLVM
    themselves (smaller artifact, loses the bit-identical check unless the version is enforced).
 

@@ -1768,3 +1768,90 @@ What each one checks was read with `g_scr.gdb` (script instruction calls) and th
 - Not compared with the Wii: every picture of this section. Screens seen for the first time on PC and looking
   right at contact-sheet size: Continue screen, Discontinue windows, Friendship chart, Stratagem window,
   Situation screen, password pad, gallery menu, staff credits.
+
+## Session 10 — undub (the fan undub image: battle crash, movie subtitles)
+
+Run dir `<scratchpad>/runs_undub` (`keep/`: comparison frames and Dolphin logs; `scripts/`: the checks named
+below). Decomp `main.dol` SHA-1 unchanged (`bcac2ab2…`), build-g builds. The image tested is
+`SakuraWarsV_Undub.iso`, SHA-1 `6b6a95e9…`, which is the reference build of the undub repo's current `patcher/`.
+
+### What the undub image changes
+Every file of the image was compared with the retail tree (byte compare; `changed.tsv`): **328 data files +
+`main.dol`** differ, none is added or removed. 113 movies (`DISK1/MOVIE`, same Sofdec format: MPEG-1 640x448 +
+ADX 48 kHz stereo), `VOICE/vl0.afs` and `vl1.afs` (same entry counts, all ADX v4 / type 3; a few more 22.05 and
+44.1 kHz mono entries), `firstread.bin` (the movie subtitle text: 437 entries, empty strings in retail), 156
+files under `SLG` (event scripts, gardens, info panels, units), 43 under `MARS`, 8 `IF`, 4 `LONGDAY`, 2 `ADV`.
+(The undub's recipe lists 522 files; 193 of its "merged" outputs are byte-identical to the retail files.)
+
+### The battle crash: defective data on the image, the Wii crashes the same way
+- **Root cause.** The undub's rename pass (`namefix.py`, its build step 1b) rewrites text tables (GTPA chunks)
+  in 42 files — all 24 `SLG/Sxx/slg_garden_*.gdr`, 15 `SLG/ARMS/slg_infomation_*.arm`, 3 LONGDAY `*.bf1` — and
+  stored the rebuilt chunk padded to 4 bytes. The game needs every chunk on a multiple of 16: `GnuChunk_Next`
+  steps to the sibling with `(end + 15) & ~15`, and several loaders sum 16-rounded sizes. In
+  `slg_garden_00_00.gdr` the GTPA grows from 0x9D10 to 0xA1B4 bytes, the next chunk (`ARMS`) sits at 0x35564,
+  `GnuChunk_Next` lands on 0x35570 inside it, `SlgGarden_solveArmsR` does not find the `ARMS` tag, the garden's
+  ARMS `GnuGro3` stays NULL and `SlgArmsSystem_CreateResourceInGarden` reads `->g3enCount` (offset 0x68) from it.
+- **Wii side (Dolphin 2609b, undub ISO, GDB-stub jump to sequence 2001 as in session 9 dref):** the same two
+  log lines `Fail _solveArmsR()` / `Fail _solveArmsN()`, then with `Core.MMU = True`: `Unhandled Exception 2`,
+  SRR0 `0x80165AA0` (`lwz r0,0x68(r4)`, r4 = 0, `SlgArmsSystem_CreateResourceInGarden`+0xC), DAR `0x68`, LR
+  `0x8019BFE4` (`SlgMain_Phase2Pre`), back chain `fn_801C55D4`, `IzTask_WalkPhase2`. With Dolphin's default
+  (MMU off) the NULL read returns memory contents, the game logs `CreateResourceInGarden() The number of
+  resources is different.(Gro3=0. Define=11` and goes on without those resources ("Invalid read from
+  0x00000068, PC = 0x80165aa0" is Dolphin's warning for it). Retail image, same jump, MMU on: no error. So the
+  PC segfault was the faithful result; nothing in the port was wrong. Logs: `keep/dolphin_*_2001.log`.
+- **Fix at the source (undub repo, uncommitted there):** `namefix.fix_file` pads the rebuilt GTPA body to 16
+  when the original chunk ended on 16; `chunks.misaligned()` + a check in `tests/check_build.py`; NOTES §9.
+  The fixed `fix_file` gives 42 of 42 fully aligned files. Proof with one corrected file
+  (`slg_garden_00_00.gdr` = the image's file with its GTPA padded, what the fixed build produces): Dolphin with
+  MMU on, booted from an extracted tree, starts battle 2001 with no error (`keep/dolphin_undub_fixedgdr_*`);
+  the PC game too, without its repair triggering. The patcher kit (`patcher/`, recipe hashes, reference ISO
+  SHA-1) has to be regenerated with the PS2 discs; that was not possible here.
+- **Port: workaround for the existing image** (`platform/cri/src/chunk_repair.cpp`, used by `File::open` in
+  `cri_core.cpp`; the game reads all data files through ADXF, the DVD API is not used for them). A file whose
+  size is not a multiple of 16 and that starts with a chunk header is parsed (directory chunks by their offset
+  table, chunk sequences), zero padding is inserted behind each GTPA chunk that starts aligned and ends
+  unaligned, sizes and offset tables of the enclosing chunks are adjusted, and the result is used only if every
+  chunk of it is aligned. One log line per file (`[cri] …: chunk alignment repaired`). Retail: an offline run
+  over the whole retail tree changes 0 of 3,100 chunk files (46 files have a size that is not a multiple of 16;
+  12 of them are chunk files, the unaligned `MARS/GR/dummy/*.GRD`, which have no GTPA and stay as they are); the
+  C++ and the Python prototype (`scripts/repair.py`, `crcmp.py`) agree on every file of both trees. Listed as
+  deviation 5. A first version in `platform/rvl/src/dvd.cpp` was dropped: that path is never taken.
+
+### Movie subtitles (the undub's dol patch)
+- **Wii.** The program keeps the PS2 subtitle runner: `GnuMovie` (vtable `0x803EC7C0`, one per playing movie),
+  `GnuMovie_AddMovie` finds the movie's track in the GHSL script of `firstread.bin` child GSTR by `movieId`,
+  `GnuMovie_Phase2Pre` picks the `Text` entry for the current movie frame, fills the text buffer `f108`
+  (`GnuTextGtpaInitParam` / `GnuTextGtpaPrint`: position, colours, outline come from the entry's 19 parameters)
+  and sets flag 0x2000, clears it at the entry's end frame. The draw slot (7, `GnuMovie_Phase3Pre`) is an empty
+  function, and retail text is empty. `dolpatch.py` writes 29 instructions into zero padding at `0x80005AB4`
+  and points slot 7 there; disassembled, it is
+  `if ((f4 & 0x2000) && f108) { GnuEnvChange e(3, 0x64, 1, 1); IzMtx_Identity(HyEnv_GetMatrix(gHyCurrentEnv));
+  GnuTextBuf_Draw(f108); }` — the body of `LdPhotoViewer_Phase3Pre` with this object's flag and buffer. All
+  movies with a track in the script get subtitles (435 text lines).
+- **PC.** The same body in `GnuMovie_Phase3Pre` under `TARGET_PC` (decomp `src/auto/text_800BC65C.cpp`), enabled
+  by a flag that `GnuMovie_SetHsl` sets when the movie text table has at least one non-empty string (a read-only
+  scan; log line `[GnuMovie] the movie text table has subtitle text`). One binary: retail data draws nothing.
+- **Verified.** New Game, movie mv1000: subtitle lines appear and change with the movie, same position and
+  style as Dolphin running the undub image (`keep/subtitles_dolphin_vs_pc.png`). Retail data, same frames: no
+  subtitle; frames without a subtitle are pixel-identical between retail and undub data, frames with one differ
+  only inside the subtitle box (315x39 pixels at 159,361).
+
+### Audio and play checks with undub data
+- Movie audio: the game's output captured with `SDL_AUDIODRIVER=disk` correlates 1.0000 with FFmpeg's decode of
+  the undub's mv1000 audio track (0.12 with the retail track), gain 0.794, the same gain as retail data against
+  the retail track; no clipped samples.
+- Voices: breakpoints on the ADXT start calls give the AFS entries (opening scene vl0 509–517, sequence 1013
+  vl0 498–504); the capture matches FFmpeg's decode of the undub entries (0.82–0.95 over the speech, music
+  playing under it; 0.00 against the retail entries), gain 0.7.
+- `--autostart 600 --autobattle --god --attack 10 --sequence 2001 --frames 40000`: undub and retail data go
+  through the same tutorial steps and fights, exit 0, no error line besides the one both have
+  (`ROFS work is not enough`); sequence 2002 (another repaired garden) starts and plays; sequence 1013 plays.
+- Not verified: the LONGDAY viewers and the battle info panels in play (their files repair to aligned files
+  offline), the 25 largest changed movies (not extracted, disk quota), anything past episode 1 with undub data.
+- Seen, not followed up: in battle 2001 some tutorial prompts show a PlayStation controller with undub data
+  where retail shows the Wii Remote (`keep/battle2001_undub_top_retail_bottom.png`): the undub took that
+  picture from the PS2 disc. Data of the image, the same on the Wii presumably; not checked in Dolphin.
+
+### Installer
+`installer/src/swv_install.c`: a known dol patch gets a note instead of the warning; `installer/package.py`:
+manifest text for the undub dol and a README paragraph; `docs/installer.md` updated. `dist/` was not rebuilt.

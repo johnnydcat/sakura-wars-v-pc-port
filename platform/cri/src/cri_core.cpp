@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
@@ -150,6 +151,32 @@ bool File::open(const std::string& host_path) {
     size_ = (int64_t)ftello(fp_);
 #endif
     pos_ = -1;
+    // A chunk file whose chunk alignment a data mod has broken is served repaired (chunk_repair.cpp). Only
+    // files whose size is not a multiple of 16 are looked at; no intact chunk file of the game is one.
+    if (size_ % 16 != 0 && size_ >= 32 && size_ <= (64 << 20)) {
+        uint8_t head[16];
+        rewind(fp_);
+        if (fread(head, 1, sizeof head, fp_) == sizeof head && chunk_repair_candidate(head, sizeof head, (uint64_t)size_)) {
+            std::vector<uint8_t> raw((size_t)size_), fixed;
+            unsigned pads = 0;
+            rewind(fp_);
+            if (fread(raw.data(), 1, raw.size(), fp_) == raw.size() && chunk_repair(raw.data(), raw.size(), fixed, &pads)) {
+                static std::mutex logM;
+                static std::vector<std::string> logged;
+                {
+                    std::lock_guard<std::mutex> lk(logM);
+                    if (std::find(logged.begin(), logged.end(), host_path) == logged.end()) {
+                        logged.push_back(host_path);
+                        log("%s: chunk alignment repaired (%u unpadded text table%s, 0x%zx -> 0x%zx bytes)",
+                            host_path.c_str(), pads, pads == 1 ? "" : "s", raw.size(), fixed.size());
+                    }
+                }
+                mem_.swap(fixed);
+                repaired_ = true;
+                size_ = (int64_t)mem_.size();
+            }
+        }
+    }
     return true;
 }
 
@@ -157,11 +184,18 @@ void File::close() {
     if (fp_) fclose(fp_);
     fp_ = nullptr;
     size_ = 0;
+    repaired_ = false;
+    std::vector<uint8_t>().swap(mem_);
 }
 
 size_t File::read_at(int64_t off, void* buf, size_t n) {
     std::lock_guard<std::mutex> lk(m_);
     if (!fp_ || off < 0 || off >= size_) return 0;
+    if (repaired_) {
+        size_t r = (size_t)std::min<int64_t>((int64_t)n, size_ - off);
+        memcpy(buf, mem_.data() + off, r);
+        return r;
+    }
     if (pos_ != off) {
 #if defined(_WIN32)
         if (_fseeki64(fp_, off, SEEK_SET) != 0) return 0;

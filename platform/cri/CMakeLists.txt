@@ -11,6 +11,7 @@ endif()
 
 add_library(swv_cri STATIC
   src/cri_core.cpp
+  src/chunk_repair.cpp
   src/mixer.cpp
   src/adx.cpp
   src/afs.cpp

@@ -454,11 +454,15 @@ data from it, compiles the game's program for your computer, links it and test-r
 Run "swv-install --help" for the options. Running it again continues or repairs an installation.
 To uninstall, delete the folder. Save games are kept elsewhere (README.txt in the installed folder).
 
-Modified images (for example an undub) are accepted as long as the game's program on the image is the
-original one. If a mod also patched the program (the undub adds a subtitle routine), the image is still
-accepted when the patch does not touch what the installer takes from the program, but the patch itself is NOT
-part of the PC build: the game is built from the source of the original program. The installer says what it
-found. Other regions' discs cannot be used.
+Modified images are accepted as long as the game's program on the image is the original one. If a mod also
+patched the program, the image is still accepted when the patch does not touch what the installer takes from
+the program, but the patch itself is NOT part of the PC build: the game is built from the source of the
+original program. The installer says what it found. Other regions' discs cannot be used.
+
+The fan undub (sakura-wars-v-wii-undub, Japanese voices) is supported: its one program patch, the movie
+subtitles, is built into the PC game and switches itself on when the data has subtitle text, and the 42 data
+files that image stores with misplaced chunks (they crash the Wii game at the start of every battle) are
+repaired when the PC game reads them.
 
 What is inside this package
 ---------------------------
@@ -937,7 +941,7 @@ def main():
         "format": "1", "version": f"port {git_rev(PORT)} / decomp {git_rev(b.decomp)} / {time.strftime('%Y-%m-%d')}",
         "game_id": "SAKENS", "dol_sha1": DOL_SHA1, "retail_list_sha1": RETAIL_LIST_SHA1,
         "dol_size": str(DOL_SIZE), "assets_sha1": assets_sha1(assets_inc, assets_table(b.decomp)), "allow_modified_dol": "1",
-        "known_dol." + UNDUB_DOL_SHA1: "the undub's movie-subtitle patch (a draw routine added to the program)",
+        "known_dol." + UNDUB_DOL_SHA1: "the undub's movie-subtitle patch (the PC game has the same routine and draws the subtitles when the data has them)",
         "verify_args": "--null --frames 600", "verify_marker": "Sound Group [0] is loaded.", "verify_timeout": "300",
     })
     with open(payload / "manifest.txt", "w", newline="\n") as f:

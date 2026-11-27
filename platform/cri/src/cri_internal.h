@@ -53,7 +53,13 @@ private:
     int64_t size_ = 0;
     int64_t pos_ = -1;
     std::mutex m_;
+    bool repaired_ = false;        // chunk_repair.cpp: the file is served from mem_
+    std::vector<uint8_t> mem_;
 };
+
+// chunk_repair.cpp: chunk files whose chunk alignment a data mod has broken (the undub's renamed text tables)
+bool chunk_repair_candidate(const uint8_t* head, size_t headLen, uint64_t fileSize);
+bool chunk_repair(const uint8_t* data, size_t n, std::vector<uint8_t>& out, unsigned* pads);
 
 // A byte range of a host file (a whole file, or one AFS entry). Shared so that ADXF/ADXT/mwPly handles
 // can reference the same opened AFS archive.

@@ -10,6 +10,7 @@ Development aids that are off unless asked for (cheats, autoplay, tracing) are i
 | 2 | Internal resolution above 640x480 | on | `SWV_RENDER_SCALE=1` |
 | 3 | Event-CG tile sampling inset above native resolution | on | automatic at 640x480 |
 | 4 | Keyboard, mouse and gamepad as one Wii Remote + Nunchuk | on | n/a |
+| 5 | Mod data only: movie subtitles and chunk-alignment repair for the fan undub | automatic, never with retail data | the Wii crashes on that data |
 
 ## 1. Soft edges on additive glows (`SWV_SOFT_ADDITIVE`)
 
@@ -65,3 +66,25 @@ the inset is zero. Implemented in the decomp (`src/auto/text_800AC25C.c`, `TARGE
 
 **Port:** the game always sees a Wii Remote + Nunchuk; keyboard, mouse and any gamepad all feed it at the same
 time (bindings in `docs/controls.md`). `SWV_WPAD_DEVICE=classic` forces a Classic Controller.
+
+## 5. Fan undub data: movie subtitles and chunk-alignment repair
+
+Neither applies to retail data; both are decided by the data that is read, not by a build or run option.
+
+**Movie subtitles.** The Wii program still runs the PS2 movie-subtitle logic but its draw function is empty,
+and the retail subtitle table has no text. The undub adds the text and patches a draw routine into `main.dol`.
+The port has the same routine (`GnuMovie_Phase3Pre` in the decomp's `src/auto/text_800BC65C.cpp`, `TARGET_PC`)
+and uses it only when the movie text table loaded from `firstread.bin` contains text. This is the patched
+Wii's behaviour (compared with Dolphin running the undub image), so it is a deviation only from the
+*unpatched* program, which would show nothing.
+
+**Chunk-alignment repair (workaround for defective mod data).** The undub image (ISO SHA-1 `6b6a95e9...`)
+contains 42 files in which a rewritten text table (GTPA chunk) is not padded to 16 bytes, so every later chunk
+is misplaced. The original program cannot read them: on the Wii, every battle logs
+`[Error][SLG][Garden] Fail _solveArmsR()` and then reads through a NULL pointer in
+`SlgArmsSystem_CreateResourceInGarden` (exception on hardware and in Dolphin with MMU emulation). The port puts
+the missing padding back when such a file is opened (`platform/cri/src/chunk_repair.cpp`, one log line per
+file). The repair acts only on a chunk file whose size is not a multiple of 16 and that has an unpadded GTPA
+chunk; run over the whole retail tree it changes no file (3,100 chunk files; the 12 retail files with an odd
+size have no such chunk). Original behaviour: with that data, the crash. The defect is fixed at its source in
+the undub's `namefix.py`; data built with the fix is not touched by the repair.
