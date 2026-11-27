@@ -1457,3 +1457,71 @@ the gesture records (+0xE4 stick, +0x150 D-pad). LIPS inside battle events are h
   pair was scored); with the D-pad a 337.5° arc only completes on the full turn (8 directions).
 - Not compared with the Wii: all pictures of this section. At contact-sheet size nothing looked broken in the
   ADV scenes, maps, battles 2003-2014 and the ending CGs.
+
+## Session 9 — dref (PC against Dolphin, like for like; results-screen question)
+
+Run dir `<scratchpad>/runs_dref` (own weston displays, two private Dolphin user dirs, stub ports 24177 / 24178);
+pairs kept in `runs_dref/keep/` (PC | Dolphin | abs diff x4, PC run with `SWV_SOFT_ADDITIVE=0 SWV_RENDER_SCALE=1`).
+Decomp `main.dol` SHA-1 unchanged (`bcac2ab2…`), build-g builds.
+
+### Is there a results screen after a battle? No (battle 2001 finished in Dolphin)
+From the last blow to the next ADV scene the Wii shows: white flash, the boss falling into the bay, the bridge
+monitor (CONDITION RED → GREEN), the night scene with Ratchet on the roof, the victory-pose CG, fade to black,
+then sequence 1013 (Little Lip Theater, daytime). No score, rank, trust or bonus screen anywhere in between. The
+PC shows the same scenes in the same order (`keep/b2001_battle_end_dolphin_vs_pc.png`; single pairs
+`b2001_end_*.png`, `adv1013_theater_day.png`, mean abs difference 0.5–1.1 levels).
+Code side: there is no result class in the SLG code; a battle ends when its event script (`slg_ev0104` here) runs
+the `slgSysEndSlg(next)` instruction, which is `GnkSetNextSequence(next)` + `GnkChangeSequence()`
+(slg_event_scr_inst_sys.cpp); the sequence table has no entry between the SLG and ADV ids.
+Not done: battle 2002 was not finished in Dolphin (the same mechanism, `slg_ev0203` → 1025, by the code only).
+Caveat: the Dolphin battle was shortened by injected kills (below), the events after them are the game's own.
+
+### How the Dolphin battle was driven (scripts in `runs_dref/dscripts`)
+- `gdbd.py` keeps the one stub connection and executes `cmds.py` (re-read for every command, so commands can be
+  added while Dolphin runs). `drive.py SEQ` plays: A through text, LIPS panels found in the screenshot (third
+  choice for the tutorial question), End Turn from the Minus menu (menu state/cursor from RAM as the autoplay
+  reads them).
+- Kills: breakpoint at `SlgUnitSys_Phase1Pre` (0x801C20F4), set pc = `SlgUnitSys_AddKill` (0x801AF86C), r3 = the
+  unit system, r4 = attacker, r5 = target, lr = the breakpoint address, continue; then write
+  `gSlgWork->f10 = 2`, which makes `SlgUnitSys_Phase2Post` run the game's own damage review (`fn_801B05AC`):
+  camera on each unit, DESTROY, pull-out, and the stage events that depend on it. Without the review the kills
+  stay queued (`unit->fA4 & 0x8000`) and the turn order stalls in END_TURN.
+- Do it during the player's turn only and not while the flight tutorial runs. Several boss parts in DESTROY at
+  once hung the game twice (pc in `IzPose_ApplyNodeLinks`); killing only the boss body (char 1000, unit 3; it is
+  not on the enemy side until its parts are gone, `AddKill` does not care) at the third player turn of the
+  flight phase ends the battle cleanly. Emulation speed 2.0 and `CPUThread = False` (dual core crashed once in
+  an exception handler after a sequence jump). Jump only after the save's ADV sequence (>= 1010) is running.
+- PC twin: `runs_dref/killall.gdb` (SIGUSR2 → at the next `SlgUnitSys_Phase1Pre` call `SlgUnitSys_AddKill` for
+  every enemy-side unit and set `f10 = 2`); battle 2001 ends at f100200 that way.
+
+### Fixed (decomp, `TARGET_PC`): NULL read in the DESTROY Abk callback
+`fn_80193834` (text_80192BB8.cpp) reads `gSlgUnitStateDestroy->f4`; the global is the one "current DESTROY
+state" and is cleared when any DESTROY state ends. With several units in DESTROY in the same frames (only seen
+with the kill-all hook above) the callback of the others read address 4 → SIGSEGV. PC: NULL check. The game's
+own review destroys one unit at a time, so normal play does not get there; what the Wii does was not established.
+
+### Comparisons
+| Scene | Result |
+|---|---|
+| Title, main menu, intermission menu | same layers and colours (animated stars / ring colour / cursor differ in time) |
+| ADV day (1023 room + standing sprite, 1013 theatre), ADV night (1021 street, event CG), message text | same, 0.4–0.9 levels |
+| Battle 2001 ground phase, event camera, flight phase (HUD, lock-on rings, thruster glow), ending | same, 0.2–0.5 levels |
+| Battle 2002 opening (lightning flash = whole screen light blue), field with message window, LINK panel | same, 0.3–0.6 levels |
+| 2002 (a) translucent STAR with afterimages | Wii draws the same swirl of translucent copies on Subaru's turn cut-in and attack; it is her effect, not an occlusion fade. Same unit and state, not the same frame |
+| 2002 (b) camera looking at a blue rectangle | the thundercloud's turn: its camera looks straight up at the sky between the walls. Yard field like for like: same. The roofed field of b2's frame was not reproduced in Dolphin |
+| 2002 (c) black frames with only "AreaMove" | same on the Wii (a run of black frames with the label between take-off and landing) |
+| 2002 (d) dark boss phase | not compared (boss phase not reached in Dolphin) |
+| Turn-start portrait cut-in after ~16 s without input | same |
+| Free-movement map (1023, "Shinjiro's Place") | **different, open**: static parts differ by 2.9 levels (battles: 0.2); the Wii picture is slightly softer |
+
+### Open: free-movement map is slightly sharper than on the Wii
+The map's glow pass (AMV) copies the frame to a 640x448 texture, builds a 64x64 blurred glow, then **redraws
+the whole frame from that texture** and adds the glow. The best fit of the Dolphin frame is the PC frame sampled
+0.10–0.15 pixel to the right/down (2.85 → 2.03); battle frames fit best at 0.05. That is what a GX pixel centre
+of 7/12 instead of 1/2 gives (1/12 pixel for the scene, another 1/12 for the 1:1 linear-filtered redraw):
+Dolphin applies that offset, aurora does not. Not changed: it is a rasteriser-wide change in aurora, and the
+remaining 2.0 levels are not explained by the fit (edge coverage, or a glow difference of about -0.8 levels that
+shows in the block means), so this is a hypothesis, not a root cause.
+`GXSetCopyFilter` is a no-op in aurora and the game sets the mode's vfilter for every copy. Dolphin was run with
+its default settings (as far as I know the copy filter is off by default there; not checked), so these
+comparisons say nothing about the deflicker blur of a real console.
