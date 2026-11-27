@@ -18,8 +18,9 @@ build.ninja. What it does itself:
      boundary, and to prove that what is staged builds and links;
   5. links the platform part: Linux, two relocatable objects (ld -r); Windows, sakurawars5.exe exporting what
      the game needs + its import library;
-  6. writes the payload lists, documentation and licences, checks that no game code, data or art is in the
-     output, and packs dist/SakuraWarsV-installer-<target>.{tar.xz,zip}.
+  6. writes the payload lists, documentation and licences, checks that no game code, data or art and no Wii
+     common key is in the output (the key is never in the repository either: the user supplies it to
+     swv-install; installer/keyscan.py), and packs dist/SakuraWarsV-installer-<target>.{tar.xz,zip}.
 
 The reference build needs the asset includes dtk extracted for the decomp (DECOMP/build/SAKENS/include); they
 are read at packaging time only and never copied.
@@ -36,6 +37,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import keyscan  # noqa: E402  (installer/keyscan.py: the scan that proves the Wii common key is not in what ships)
 
 PORT = Path(__file__).resolve().parent.parent
 INST = PORT / "installer"
@@ -439,6 +443,7 @@ What you need
   * your own dump of the US Wii disc as .wbfs, .iso or .ciso (RVZ/WIA/GCZ: convert to ISO with Dolphin first:
     right-click the game > Convert File... > Format: ISO)
   * about 6.5 GB of free disk space
+  * the Wii common key (see "The Wii common key" below): it is NOT included, the installer asks for it
 {needs}
 
 How to install
@@ -447,10 +452,27 @@ How to install
 
     swv-install --disc PATH/TO/IMAGE --dest FOLDER
 
-The installer identifies the image (it must be the US release with the original program), extracts the game
+The installer identifies the image (it must be the US release), extracts the game
 data from it, compiles the game's program for your computer, links it and test-runs it for a few seconds
 (the game's window may appear briefly).
 {time}
+
+The Wii common key
+------------------
+A Wii disc image is encrypted. To read it, every Wii disc tool needs the Wii "common key": 16 bytes (32 hex
+digits) that every Wii console has. The key is NOT part of this package and the installer cannot supply or
+download it: you provide it yourself (for example from a key dump of your own console). Any one of:
+
+    swv-install ... --common-key 0123456789abcdef0123456789abcdef      (your 32 hex digits)
+    swv-install ... --common-key-file PATH      (a file of exactly 16 bytes, or a text file with 32 hex digits)
+    the environment variable WII_COMMON_KEY     (32 hex digits)
+    a file common-key.bin (16 bytes) or common-key.txt (32 hex digits) in the folder of the installer program
+    or type / paste it when the installer asks (what you type is not displayed); "b" there opens a file dialog
+
+The installer checks what you give against a fingerprint of the key and says at once if it is not the right
+key. The key is only used to read the image. It is not stored, not shown and not written to any log, so a
+later run asks again unless you use one of the file or environment forms.
+
 Run "swv-install --help" for the options. Running it again continues or repairs an installation.
 To uninstall, delete the folder. Save games are kept elsewhere (README.txt in the installed folder).
 
@@ -460,9 +482,12 @@ the program, but the patch itself is NOT part of the PC build: the game is built
 original program. The installer says what it found. Other regions' discs cannot be used.
 
 The fan undub (sakura-wars-v-wii-undub, Japanese voices) is supported: its one program patch, the movie
-subtitles, is built into the PC game and switches itself on when the data has subtitle text, and the 42 data
-files that image stores with misplaced chunks (they crash the Wii game at the start of every battle) are
-repaired when the PC game reads them.
+subtitles, is built into the PC game and switches itself on when the data has subtitle text. The first build
+of that undub image stores 42 data files with misplaced chunks (they crash the Wii game at the start of every
+battle); the PC game repairs them when it reads them. The corrected undub image needs no repair.
+
+Status: work in progress, expect bugs (README.txt in the installed folder says how far the game has been
+tested).{status}
 
 What is inside this package
 ---------------------------
@@ -579,6 +604,20 @@ def check_no_game_content(stage, game_defined, windows):
         die("the artifact must not contain game content:\n  " + "\n  ".join(bad))
     log(f"content check: {len(binaries)} binaries, no game data, art, dol-derived file or game object code found")
     return binaries
+
+
+def check_no_common_key(paths, work):
+    """Refuses to finish when a shipped file contains the Wii common key, in binary or as text. The key itself
+    is not known here: every 16-byte window (and every text spelling of 16 bytes) is hashed and compared with
+    the key's fingerprint, installer/keyscan.py."""
+    exe = keyscan.build(work / "keyscan")
+    forms = keyscan.self_test(exe, work / "keyscan")
+    files = keyscan.walk(paths)
+    hits = keyscan.scan(exe, files)
+    if hits:
+        die("the artifact must not contain the Wii common key:\n  " + "\n  ".join(hits))
+    log(f"key check: {len(files)} files, {sum(f.stat().st_size for f in files) / 1e6:.1f} MB scanned window by window against the key's "
+        f"fingerprint (scanner self test: {forms} forms detected): the Wii common key is not in the artifact")
 
 
 def report_paths(binaries, stage):
@@ -930,7 +969,7 @@ def main():
         }
         needs = ("  * 64-bit Windows 10 or 11 (the bundled compiler is a 64-bit program; the game itself is 32-bit)\n"
                  "  * a GPU with Direct3D 12, Direct3D 11 or Vulkan drivers")
-        how = ("Unpack this archive, then either double-click swv-install.exe (it asks for the image and the folder),\n"
+        how = ("Unpack this archive, then either double-click swv-install.exe (it asks for the image, the key and the folder),\n"
                "or run in a command prompt:")
         inside = ("  payload/runtime    sakurawars5.exe (the platform part; it loads swvgame.dll, the game's program, which is\n"
                   "                     built on your machine) and webgpu_dawn.dll\n"
@@ -948,12 +987,15 @@ def main():
         for k, v in manifest.items():
             f.write(f"{k}={v}\n")
     readme = README_INSTALLER.format(target="Windows" if windows else "Linux", needs=needs, how=how, inside=inside,
+                                     status=(" The Windows installer and game have so far only been run under Wine on\nLinux, "
+                                             "never on a real Windows PC." if windows else ""),
                                      time=("Measured on the development machine (16 threads, NVMe): " +
                                            ("2 minutes in total under Wine (extraction 30 s, compiling\n64 s, test run 20 s)." if windows else
                                             "40 s in total (extraction 11 s, compiling 12 s, test run\n16 s).") + " Expect several minutes on a slower disk or CPU."))
     (stage / "README.txt").write_text(readme.replace("\n", "\r\n") if windows else readme)
 
     binaries = check_no_game_content(stage, game_def, windows)
+    check_no_common_key([stage], work)
     report_paths(binaries, stage)
     tree_listing(stage)
 
@@ -968,6 +1010,7 @@ def main():
         else:
             arc = out / f"{name}.tar.xz"
             run(["tar", "-C", work, "--owner=0", "--group=0", "--numeric-owner", "-cJf", arc, name], env={**os.environ, "XZ_OPT": "-9 -T0"})
+        check_no_common_key([arc], work)  # the packed file as well (the scan above is what sees inside it)
         log(f"artifact: {arc} ({arc.stat().st_size / 1e6:.1f} MB)")
     log(f"staged tree: {stage}")
 

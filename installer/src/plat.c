@@ -233,13 +233,13 @@ void plat_kill(plat_proc p) {
   CloseHandle((HANDLE)p);
 }
 
-int plat_pick_file(const char* title, char* out, size_t n) {
+int plat_pick_file(const char* title, int any_file, char* out, size_t n) {
   wchar_t file[2048] = L"";
   wchar_t* wt = widen(title);
   OPENFILENAMEW ofn;
   memset(&ofn, 0, sizeof ofn);
   ofn.lStructSize = sizeof ofn;
-  ofn.lpstrFilter = L"Wii disc images (*.wbfs;*.iso;*.ciso)\0*.wbfs;*.iso;*.ciso\0All files\0*.*\0";
+  ofn.lpstrFilter = any_file ? L"All files\0*.*\0" : L"Wii disc images (*.wbfs;*.iso;*.ciso)\0*.wbfs;*.iso;*.ciso\0All files\0*.*\0";
   ofn.lpstrFile = file;
   ofn.nMaxFile = 2048;
   ofn.lpstrTitle = wt;
@@ -276,6 +276,23 @@ void plat_default_dest(char* out, size_t n) {
   }
   snprintf(out, n, "%s\\SakuraWarsV", base);
 }
+int plat_stdin_is_terminal(void) {
+  // a console, not merely a character device: _isatty is also true for NUL
+  DWORD mode;
+  return GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) != 0;
+}
+void plat_stdin_echo(int on) {
+  HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+  DWORD mode;
+  if (!GetConsoleMode(h, &mode)) return;
+  SetConsoleMode(h, on ? mode | ENABLE_ECHO_INPUT : mode & ~(DWORD)ENABLE_ECHO_INPUT);
+}
+void plat_unsetenv(const char* name) {
+  wchar_t* w = widen(name);
+  SetEnvironmentVariableW(w, NULL);
+  _wputenv_s(w, L"");
+  free(w);
+}
 int plat_started_from_gui(void) {
   DWORD list[2];
   return GetConsoleProcessList(list, 2) <= 1;
@@ -290,6 +307,7 @@ int plat_started_from_gui(void) {
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -436,15 +454,17 @@ static int run_capture(const char* cmd, char* out, size_t n) {
   return rc == 0 && out[0];
 }
 static int have_display(void) { return getenv("DISPLAY") || getenv("WAYLAND_DISPLAY"); }
-int plat_pick_file(const char* title, char* out, size_t n) {
+int plat_pick_file(const char* title, int any_file, char* out, size_t n) {
   char prog[PATH_MAX_LEN], cmd[1024];
   if (!have_display()) return 0;
   if (plat_find_program("zenity", prog, sizeof prog)) {
-    snprintf(cmd, sizeof cmd, "zenity --file-selection --title='%s' --file-filter='Wii disc images | *.wbfs *.iso *.ciso' 2>/dev/null", title);
+    snprintf(cmd, sizeof cmd, "zenity --file-selection --title='%s'%s 2>/dev/null", title,
+             any_file ? "" : " --file-filter='Wii disc images | *.wbfs *.iso *.ciso'");
     return run_capture(cmd, out, n);
   }
   if (plat_find_program("kdialog", prog, sizeof prog)) {
-    snprintf(cmd, sizeof cmd, "kdialog --title '%s' --getopenfilename . 'Wii disc images (*.wbfs *.iso *.ciso)' 2>/dev/null", title);
+    snprintf(cmd, sizeof cmd, "kdialog --title '%s' --getopenfilename .%s 2>/dev/null", title,
+             any_file ? "" : " 'Wii disc images (*.wbfs *.iso *.ciso)'");
     return run_capture(cmd, out, n);
   }
   return 0;
@@ -466,6 +486,15 @@ void plat_default_dest(char* out, size_t n) {
   const char* home = getenv("HOME");
   snprintf(out, n, "%s/Games/SakuraWarsV", home ? home : ".");
 }
+int plat_stdin_is_terminal(void) { return isatty(0); }
+void plat_stdin_echo(int on) {
+  struct termios tio;
+  if (tcgetattr(0, &tio) != 0) return;
+  if (on) tio.c_lflag |= ECHO;
+  else tio.c_lflag &= ~(tcflag_t)ECHO;
+  tcsetattr(0, TCSANOW, &tio);
+}
+void plat_unsetenv(const char* name) { unsetenv(name); }
 int plat_started_from_gui(void) { return 0; }
 #endif
 

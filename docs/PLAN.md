@@ -4,6 +4,33 @@ Source: the matching decompilation in `../sakura-wars-so-long-my-love-sakens`
 (16,498/16,498 functions, ~400k lines of game code in `src/auto`).
 Targets: Windows and Linux.
 
+## Status (2026-11-27)
+
+This file is the plan as written at the start of the project and is kept as that. Where things stand now:
+
+| # | Workstream | State | Where it is documented |
+|---|---|---|---|
+| A | game code for i686 | done: every game TU compiles, clean link with `--no-undefined` | `docs/compat_notes.md` |
+| B | aurora + Dawn i686 | done | `docs/aurora_build.md` |
+| C | CRI replacement | done (ADX, AFS, Sofdec video with `pl_mpeg`) | `docs/cri.md` |
+| D | SDK surface inventory | done (a snapshot from before the first link) | `docs/sdk_surface.md`, `docs/unresolved_symbols.txt` |
+| E | RVL platform layer | done | `docs/rvl_platform.md`, `docs/sound.md` |
+| F | GX specifics | done | `docs/gfx_bridge.md` |
+| G | boot and bring-up | every game sequence from the title to the credits has been run on Linux, the battles mostly by autoplay with the win cheat; episode 1 was played by hand. Open: battle 2009 was not won by the autoplay, the gallery viewers were not reached, most later scenes were not compared with the Wii | `docs/bringup.md` (log; the coverage table is in "Session 10 — cov") |
+| H | Windows build, packaging | builds with clang-cl (cross-compiled from Linux) and runs under Wine; **never run on real Windows**. The release artifact is an installer that builds the game from the user's disc image | `docs/windows_build.md`, `docs/installer.md` |
+| I | polish | internal resolution is done and a gamepad works (checked with a virtual pad, not a real controller); widescreen, input remapping in the game and a HOME menu are not | `docs/deviations/README.md`, `docs/controls.md` |
+
+What turned out differently from the decisions below:
+
+- Decision 3: aurora's DVD module (nod) is not used (`AURORA_ENABLE_DVD=OFF`). The game reads an extracted
+  `files` tree through `platform/rvl` and `platform/cri`; disc images are read only by the installer, with its
+  own reader (`installer/src/disc.c`).
+- Decision 5: the HOME Button Menu is stubbed, there is no pause overlay. The twelve nw4r::snd TUs of the game
+  are replaced by `platform/snd`; the nw4r math/ut TUs are compiled as they are.
+- Workstream H: MinGW was ruled out (Dawn does not support it); the Windows build is clang-cl with the MSVC ABI.
+- The fan undub image is supported (movie subtitles, read-time repair of the first undub build's misaligned
+  files): `docs/deviations/README.md` entry 5.
+
 ## Architecture decisions (2026-11-25)
 
 1. **32-bit x86 (i686) build on both platforms.**

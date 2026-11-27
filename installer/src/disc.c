@@ -11,10 +11,8 @@
 #define CLUSTER_DATA 0x7C00u
 #define MAX_PARTS 10
 
-// The Wii common key (retail), needed to decrypt a partition's title key. The same 16 bytes are part of every
-// program that reads Wii discs (Dolphin, nod/dtk, wit).
-static const uint8_t k_common_key[16] = {0}; /* key removed from the repository history; later versions ask the user */
-
+// The Wii common key is NOT in this program. It is needed to decrypt a partition's title key and has to come
+// from the user (disc_unlock); swv_install.c asks for it and checks it against a fingerprint.
 enum { FMT_ISO, FMT_WBFS, FMT_CISO };
 
 struct disc {
@@ -35,6 +33,8 @@ struct disc {
   char title[65];
   int disc_no, revision;
   int encrypted;
+  int unlocked;
+  uint8_t tk_iv[16], tk_enc[16]; // the partition's encrypted title key and its IV (title ID), from the ticket
 
   uint64_t data_off; // disc offset of the partition's cluster data
   uint64_t data_size;
@@ -267,8 +267,7 @@ disc* disc_open(const char* path, char* err, size_t errn) {
   d->cache_idx = (uint64_t)-1;
   d->cache_raw = (uint8_t*)malloc(CLUSTER);
   d->cache = (uint8_t*)malloc(CLUSTER_DATA);
-  uint8_t h[0x440];
-  uint8_t* fst = NULL;
+  uint8_t h[0x100];
   if (open_container(d, path) != 0) goto fail;
   if (raw_read(d, 0, h, 0x100) != 0) goto fail;
   if (be32(h + 0x18) != 0x5D1C9EA3) {
@@ -311,17 +310,38 @@ disc* disc_open(const char* path, char* err, size_t errn) {
       set_err(d, "the partition uses common key %d (a Korean or vWii disc); only the US retail disc is supported", ph[0x1F1]);
       goto fail;
     }
-    uint8_t iv[16] = {0}, title_key[16];
-    memcpy(iv, ph + 0x1DC, 8);
+    memcpy(d->tk_iv, ph + 0x1DC, 8);
+    memcpy(d->tk_enc, ph + 0x1BF, 16);
+  }
+  return d;
+fail:
+  if (err && errn) snprintf(err, errn, "%s", d->err);
+  disc_close(d);
+  return NULL;
+}
+
+int disc_needs_key(const disc* d) { return d->encrypted; }
+
+int disc_unlock(disc* d, const uint8_t* common_key) {
+  uint8_t h[0x440];
+  uint8_t* fst = NULL;
+  if (d->unlocked) return 0;
+  if (d->encrypted) {
+    if (!common_key) { set_err(d, "the image is encrypted and no common key was given"); return -1; }
+    uint8_t title_key[16];
     aes128_dec_key ck;
-    aes128_set_decrypt_key(&ck, k_common_key);
-    aes128_cbc_decrypt(&ck, iv, ph + 0x1BF, title_key, 16);
+    aes128_set_decrypt_key(&ck, common_key);
+    aes128_cbc_decrypt(&ck, d->tk_iv, d->tk_enc, title_key, 16);
     aes128_set_decrypt_key(&d->key, title_key);
+    memset(&ck, 0, sizeof ck);
+    memset(title_key, 0, sizeof title_key);
   }
 
+  d->cache_idx = (uint64_t)-1;
   if (disc_part_read(d, 0, h, 0x440) != 0) goto fail;
-  if (be32(h + 0x18) != 0x5D1C9EA3) {
-    set_err(d, "the data partition could not be decrypted (damaged image or unsupported key)");
+  if (be32(h + 0x18) != 0x5D1C9EA3 || memcmp(h, d->game_id, 6) != 0) {
+    set_err(d, d->encrypted ? "the data partition does not decrypt (wrong common key, or a damaged image)"
+                            : "the data partition is not readable (damaged image)");
     goto fail;
   }
   uint64_t fst_off = (uint64_t)be32(h + 0x424) << 2;
@@ -331,12 +351,11 @@ disc* disc_open(const char* path, char* err, size_t errn) {
   if (disc_part_read(d, fst_off, fst, (size_t)fst_size) != 0) goto fail;
   if (parse_fst(d, fst, (size_t)fst_size) != 0) goto fail;
   free(fst);
-  return d;
+  d->unlocked = 1;
+  return 0;
 fail:
   free(fst);
-  if (err && errn) snprintf(err, errn, "%s", d->err);
-  disc_close(d);
-  return NULL;
+  return -1;
 }
 
 void disc_close(disc* d) {

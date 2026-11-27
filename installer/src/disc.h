@@ -13,8 +13,15 @@ typedef struct {
   uint64_t size;
 } disc_file;
 
-// Returns NULL and fills err on failure.
+// Opens the container and reads the unencrypted headers (game ID, title, partition table, ticket). Returns
+// NULL and fills err on failure. The file system is not readable before disc_unlock.
 disc* disc_open(const char* path, char* err, size_t errn);
+// 1 if the data partition is encrypted, i.e. disc_unlock needs the Wii common key (every normal dump).
+int disc_needs_key(const disc* d);
+// Decrypts the title key with the 16-byte Wii common key supplied by the caller (NULL for an unencrypted
+// image), checks that the partition's boot header decrypts to the disc's game ID and reads the file table.
+// 0 on success; on failure disc_error says why (a wrong key ends here). The key is not kept.
+int disc_unlock(disc* d, const uint8_t* common_key);
 void disc_close(disc* d);
 
 const char* disc_format(const disc* d);       // "ISO", "WBFS", "CISO"

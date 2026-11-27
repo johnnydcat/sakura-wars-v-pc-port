@@ -1,5 +1,14 @@
 # Workstream H: CI builds of the 32-bit PC targets. Neither job needs game data.
 #
+# UNTESTED: this workflow has never run. It was written with the
+# first Windows build and reviewed against the tree on 2026-11-27 without running it: the options and targets it
+# names still exist (SWV_WITH_GAME, swv_gfx / swv_snd / swv_cri / webgpu_dawn, tools/aurora_smoke, the Linux
+# toolchain file). Known differences from the builds that are used: developers cross-compile the Windows target
+# from Linux with cmake/toolchain-i686-windows-clangcl.cmake and an xwin splat, here it is a native clang-cl
+# build in an x86 developer prompt, which has not been tried anywhere (docs/windows_build.md); SDL3 is built
+# from source and linked statically on Windows now (first configure fetches it); the installer
+# (installer/package.py) and the game itself are not built or tested here. Expect to fix things on the first run.
+#
 # The game library (swv_game) and the executable cannot be built here: the game TUs come from the decomp
 # checkout and #include assets that its build extracts from the disc. Both jobs therefore build with
 # SWV_WITH_GAME=OFF: aurora + Dawn (from source, 32-bit), the renamed aurora archives and the GX bridge (swv_gfx),

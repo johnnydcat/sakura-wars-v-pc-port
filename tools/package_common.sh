@@ -95,6 +95,9 @@ a command prompt to pass options. Needs 32-bit capable Windows 10 or 11 and a GP
 Direct3D 11 or Vulkan drivers. Keep webgpu_dawn.dll (and any other .dll in this folder) next to the exe.
 No Visual C++ redistributable is needed.
 
+Note: the Windows build has so far only been run under Wine on Linux, never on a real Windows PC. If it does
+not start or draw there, please report it with the console output.
+
 If the picture is wrong or the program stops at start-up with a graphics error, try another graphics backend:
 add a line to sakurawars5.ini
 
@@ -153,19 +156,21 @@ The game sees a Wii Remote + Nunchuk. Keyboard, mouse and a gamepad all work at 
   --save DIR        save folder
   --window WxH      initial window size (default 640x480; the 4:3 picture is letterboxed)
   --lang N          system language reported to the game
-  --help            lists the remaining (development) options
+  --help            prints the names of all options; the development ones are explained in CONTROLS.md
 Environment variables: SWV_DATA, SWV_SAVE_DIR, SWV_BACKEND (d3d11|d3d12|vulkan), SWV_RENDER_SCALE=N (internal
 resolution N x 640x480; default: fitted to the window), SWV_SOFT_ADDITIVE=0, SWV_WPAD_DEVICE=core|nunchuk|classic.
 
 7. Differences from the Wii version
 -----------------------------------
 The port aims to look and behave like the Wii release. The deliberate differences (higher internal resolution,
-soft glow edges, combined input devices) and how to switch each one off are listed in DEVIATIONS.md
+soft glow edges, combined input devices, no HOME Button Menu, support for the fan undub's data) and how to get
+the original behaviour where that is possible are listed in DEVIATIONS.md
 (docs/deviations/README.md in the source tree, which also has the comparison pictures).
 
 8. Status
 ---------
-Early bring-up: the game boots, plays story scenes and battles, but it has not been played through.
-Expect bugs. Keep the console output when reporting one.
+Work in progress. Every chapter of the game has been run from the title to the credits on Linux, the battles
+mostly by an automatic player with cheats; only the first chapter has been played by hand, and most scenes
+have not been compared with the Wii. Expect bugs. Keep the console output when reporting one.
 TXT
 }

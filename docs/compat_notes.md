@@ -8,6 +8,17 @@ A2 (C++ ABI, 2026-11-25): the game's C++ classes use mwcc's object model on the 
 pointers to member functions are mwcc's 12-byte PTMF; the ldscript.tpl aliases resolve; unresolved symbols: 459,
 all platform/library/CW-runtime (the "other" groups are empty).
 
+Later state (2026-11-27): this is the workstream's report from before the first link; counts and "open" items
+are of that date. Since then the decomp edits were committed on `pc-port`, the game links with no undefined
+symbol against `platform/{rvl,gfx,snd,cri}` (`docs/unresolved_symbols.txt` is a snapshot from before those
+existed), and many more `TARGET_PC` fixes were made during bring-up (`docs/bringup.md`). `include/common.h` in
+the decomp gained further helper macros of the same "identical tokens for mwcc" kind: `SWV_U16PAIR`,
+`SWV_DATA_CONST`, `SWV_U64_LO` / `SWV_U64_HI` / `SWV_U64_HALVES`, `SWV_W64LO` / `SWV_W64HI`. The normal
+build directory is now `build-g` (with aurora); `build` in the commands below stands for whichever build
+directory is used. Scan tools written later (`indirect_call_scan.py`, `narrow_return_scan.py`,
+`localsize_scan.py`, `bitfield_scan.py`, `fcscan.py`, `be_tables.py`, ...) are described in `tools/`'s README and
+in `bringup.md`.
+
 Build: `cmake -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-i686-linux.cmake -DSWV_WITH_AURORA=OFF`
 then `ninja -C build swv_game`. The decomp's `ninja` must have run once (dtk extracts
 `build/SAKENS/include/assets/*.inc`, which some TUs `#include`).
@@ -74,7 +85,7 @@ the original files.
   those files must also be valid C++ (most of the decomp edits in them are `PC_CAST`s).
 - **`.ctors` entries** (static-initialiser pointers, 73 sites) -> `.init_array`.
 
-## 4. Decomp edits (branch `pc-port`, not committed)
+## 4. Decomp edits (branch `pc-port`; not committed at the time, committed since)
 
 516 files: 506 in `src/auto`, 8 in `src/Izumi`, `include/common.h`, `include/nw4r_math_inl.h`
 (+16.6k/-1.8k lines; `.decomp.wtf.json` and `progress/` were already modified/untracked and are untouched).
@@ -289,7 +300,7 @@ in the appendix. Categories and counts:
 - Arena range check `text_8004C920.cpp:211` (MEM1/MEM2 bounds): unchanged (decision 2b).
 - `HyDebugViewer_SetBgColor((void *)0x80202020)` (text_80017464.cpp:160) is a colour, not an address.
 
-## 7. Open problems (not solved here)
+## 7. Open problems (not solved here; 5 was solved by workstream E, `platform/rvl/src/runtime.c`)
 1. *(solved by A2, section 9)* **C++ object layout and vtables differ from mwcc.** mwcc puts the vptr after the data of the class that
    introduces the first virtual (`GnkTaskV`: f0..fC, vptr at 0x10); Itanium/clang put it at offset 0 (verified:
    `offsetof(f0)` = 4). Sizes stay equal, offsets of the leading members shift by 4. The game's vtables are C arrays
@@ -480,7 +491,7 @@ list, kept in `build-a2/a2/scan_pre_conversion.json` with its probe) and `pcprob
   were seen.
 - The PC dispatch casts slots to cdecl function pointers; the game's vtable entries are C functions (cdecl). nw4r
   classes (include/sdk) are not converted: they belong to the library replacement.
-- Remaining unresolved CW runtime: `__construct_array`, `__destroy_arr`, `__construct_new_array`,
+- Remaining unresolved CW runtime (provided since by `platform/rvl/src/runtime.c`): `__construct_array`, `__destroy_arr`, `__construct_new_array`,
   `__destroy_new_array`, `__ptmf_test`, `lbl_803C9750` (`__ptmf_null`), `__register_global_object`,
   `__cvt_fp2unsigned` (workstream E).
 - `__stack_chk_fail` / `_GLOBAL_OFFSET_TABLE_` references: the toolchain builds PIE with the stack protector by

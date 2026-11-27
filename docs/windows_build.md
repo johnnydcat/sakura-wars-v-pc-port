@@ -196,7 +196,8 @@ tools/package_windows.sh [BUILD_DIR [OUT_DIR]]   # default build-win32 -> dist/S
 tools/package_linux.sh   [BUILD_DIR [OUT_DIR]]   # default build       -> dist/SakuraWarsV-linux-i686/ (+ .tar.gz)
 ```
 
-`dist/` is gitignored. Both write `README.txt` (how to extract your own disc and point the program at it, where
+`dist/` is gitignored. These folders contain the compiled game and are for testing; what gets released is the installer
+(`docs/installer.md`). Both write `README.txt` (how to extract your own disc and point the program at it, where
 saves go, controls summary, options, pointer to the deviations list), `CONTROLS.md`, `DEVIATIONS.md` (text of
 `docs/deviations/README.md` without its picture), aurora's licence and `sakurawars5.ini.example`. No game data
 and no game art: the scripts refuse to finish if a disc image, picture, save file or game asset is in the
@@ -209,7 +210,7 @@ contain the builder's home directory.
 The packaged Windows folder was run under wine from its own directory with only a `sakurawars5.ini`
 (`data=`, `backend=vulkan`): boots and renders.
 
-## CI (`.github/workflows/build.yml`, untested until pushed)
+## CI (`.github/workflows/build.yml`, untested: it has never run)
 
 The game TUs cannot be built in CI: they come from the decomp checkout and `#include` assets its build extracts
 from the disc. Both jobs configure with `-DSWV_WITH_GAME=OFF` (aurora + Dawn from source, the renamed aurora
@@ -237,7 +238,8 @@ In an x86 developer prompt: `cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release 
   (`d3dcompiler_47.dll`, part of Windows) since aurora builds with `DAWN_USE_BUILT_DXC=OFF`. Vulkan needs a 32-bit
   loader/ICD, which desktop drivers install. The 32-bit Vulkan patch
   (`dawn-0001-vulkan-32bit-null-handle.patch`) applies on Windows too.
-- **Other dependencies:** SDL3 comes from `encounter/sdl3-build`'s `SDL3-windows-x86.tar.gz`; zlib-ng, libpng,
+- **Other dependencies:** SDL3 came from `encounter/sdl3-build`'s `SDL3-windows-x86.tar.gz` at first (since
+  2026-11-26 it is built from source and linked statically, see above); zlib-ng, libpng,
   freetype, sqlite, zstd, fmt, xxhash, abseil and imgui are built from source. `wbemuuid.lib`, `comsuppw.lib`,
   `ntdll.lib` and `DXGI.lib` (aurora's `system_info.cpp`) are all in the xwin splat.
 - xwin's x86 support is "not fully tested" upstream; with the toolchain fixes above it worked as is.

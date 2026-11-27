@@ -4,6 +4,15 @@ This is what the game code calls in the Wii platform libraries, where aurora alr
 and what the platform layer (workstreams E, F, G) has to provide. The design decisions behind the
 statuses are in [platform_spec.md](platform_spec.md).
 
+**Later state (2026-11-27).** This inventory was made before the platform layer existed and is kept as
+written; "implement" and "stub" are plans of that date. Everything listed is provided now and the game links
+with no undefined symbol. Where the tables say `platform/rvl/`: OS, DVD, NAND, SC, MEM, the runtime and the HBM
+stubs are there ([rvl_platform.md](rvl_platform.md)); GX, VI, WPAD/KPAD, TPL and MTX are in `platform/gfx/`
+([gfx_bridge.md](gfx_bridge.md)); AX/AI/MIX and the nw4r::snd replacement (audio option B) are in
+`platform/snd/` ([sound.md](sound.md)); CRI is `platform/cri/` ([cri.md](cri.md)). Two details differ from the
+tables: `HBMGetSelectBtnNum` returns `HBM_SELECT_HOMEBTN` (0), not -1, and `GXEurgb60Hz480IntDf` is defined in
+`platform/gfx/src/gx_bridge.cpp`.
+
 ## How this was built
 
 - **Symbols.** Every function in `config/SAKENS/symbols.txt` was mapped to its translation unit

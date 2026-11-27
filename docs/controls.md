@@ -96,11 +96,11 @@ Hotkeys while playing:
 | F8 | save a screenshot (`sakurawars5_NNN.png` in the current directory: the game picture at the internal render resolution, on every platform) |
 | F9 | win the battle on/off: while a player unit is in control, the enemy units of the current area are destroyed one by one (see below) |
 
-Command line: `--god`, `--attack MULT` (same cheats from the start), `--sequence N` (New Game jumps to game
-sequence N, e.g. 2001 = first battle), `--autobattle` (plays battles and clicks through text), `--fast`,
-`--save DIR` (separate save folder), `--frames N`, `--screenshot F:PATH`. `SWV_TRACE=input` prints every change of
-the emulated remote (buttons, Nunchuk stick, pointer), whichever device it came from. `sakurawars5 --help` and the header of
-`src/main/main.cpp` list all of them. `SWV_TRACE=gx,input,audio` prints trace channels to the terminal.
+Command line: `--god`, `--attack MULT` (the same cheats from the start), `--win-battle [TURN]`, `--sequence N`
+(New Game jumps to game sequence N, e.g. 2001 = first battle), `--autobattle` (plays battles and clicks through
+text), `--fast`, `--save DIR` (separate save folder), `--frames N`, `--screenshot F:PATH`. Every option, hotkey
+and environment variable is in the [reference](#reference-options-hotkeys-environment-variables) at the end of
+this file; `sakurawars5 --help` prints the option names and the header of `src/main/main.cpp` has the same list.
 
 The cheats hook the battle damage queue (`swv_dev_damage`, `src/main/dev_cheats.cpp`); each changed hit is
 printed as a `[cheat]` line. Damage that does not go through that queue is not covered.
@@ -128,3 +128,91 @@ menu; `SWV_AUTO_CHOICE=N` shifts which row the autoplay takes in story choices; 
 area are gone, and push them to a point (2006: `SWV_AUTO_OBJECT=20003 SWV_AUTO_GOAL=0,452`; 2011:
 `SWV_AUTO_OBJECT=20046`, barriers, attacked like enemies). `SWV_SCRIPT_LOG=1` turns on the
 game's own script log channel (it prints the instructions of the outermost script level only).
+
+## Reference: options, hotkeys, environment variables
+
+Everything the program reads, in one place. "dev" marks development and testing aids; they are off unless
+asked for. Sources: `src/main/main.cpp` (options, hotkeys), `src/main/dev_cheats.cpp`,
+`src/main/dev_autobattle.cpp`, `platform/*/src` (environment). A change there needs a change here.
+
+### Command-line options
+
+| Option | Effect |
+|---|---|
+| `--data DIR` | data root: the disc's `files` directory (the one that contains `DISK1`). Order: `--data`, `SWV_DATA`, `data=` in `sakurawars5.ini` (working directory, then next to the executable), the build's default |
+| `--save DIR` | save folder (default: `%APPDATA%\SakuraWarsV` on Windows; `$XDG_DATA_HOME/SakuraWarsV`, else `~/.local/share/SakuraWarsV` on Linux) |
+| `--window WxH` | initial window size (default 640x480); the 4:3 picture is letterboxed / pillarboxed |
+| `--lang N` | system language the game is told (the Wii's setting; default 1 = English) |
+| `-h`, `--help` | print the option summary |
+| `--null` | dev: Dawn's Null backend, nothing is drawn (a window system is still needed; no hotkeys, no screenshots) |
+| `--fast` | dev: no frame limiter |
+| `--fast-from F[:HZ]` | dev: from frame F on, run at HZ frames per second (omitted or 0: no limiter) |
+| `--frames N` | dev: exit after N presented frames (waits for pending screenshots) |
+| `--screenshot F:PATH` | dev: save presented frame F as a PNG; repeatable |
+| `--screenshot-every N:DIR[:FROM]` | dev: save `DIR/frame_NNNNN.png` every N frames, from frame FROM on |
+| `--input F:BUTTONS[:LEN]` | dev: hold Wii Remote buttons from frame F for LEN frames (default 6). BUTTONS: names `a b 1 2 plus minus home up down left right z c` joined with `+`, or a hex mask (`0x...`); repeatable |
+| `--input-every F:N:BUTTONS[:LEN]` | dev: from frame F, hold BUTTONS for LEN frames every N frames; repeatable |
+| `--key F:NAME[:LEN]` | dev: press keyboard key NAME (SDL scancode name) from frame F for LEN frames (default 6); repeatable. Cannot drive X (= B), which is read from the keyboard state: use `--input F:b` |
+| `--sequence N` | dev: New Game starts game sequence N (2001.. = battles) instead of 1010 |
+| `--autostart [HZ]` | dev: goes through the title without scheduled input (New Game; with a save present, Load Game slot 1), then runs at HZ frames per second if given |
+| `--autobattle` | dev: plays battles and presses A through story text, choices, maps and the other input screens (input only) |
+| `--autobattle-until F` | dev: `--autobattle` stops feeding input from frame F |
+| `--autobattle-quiet F:N` | dev: no automatic A presses in frames F to F+N |
+| `--autobattle-until-myturn` | dev: `--autobattle` stops when a player unit is first in control. Frame numbers of 1000000 and more in `--input`, `--key`, `--frames` and the FROM of `--screenshot-every` then count from that frame |
+| `--god` | dev cheat: player units take no damage (F5) |
+| `--attack MULT` | dev cheat: damage dealt by player units is multiplied by MULT (F6: x10) |
+| `--win-battle [TURN]` | dev cheat: destroys the enemy units of the current area one by one, with TURN only from that turn of the stage on (F9; see above) |
+
+`sakurawars5.ini` (working directory, then next to the executable) takes two lines: `data=DIR` and
+`backend=d3d11|d3d12|vulkan`.
+
+### Hotkeys
+
+| Key | Effect |
+|---|---|
+| F5 | dev cheat: god mode on/off |
+| F6 | dev cheat: attack x10 on/off |
+| F7 | fast-forward (4x) on/off |
+| F8 | screenshot `sakurawars5_NNN.png` in the current directory |
+| F9 | dev cheat: win the battle on/off |
+
+Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next two presented frames (as
+`SWV_DUMP_PRIMS`), with their pictures as `dump_NNNNN.png` in the `--screenshot-every` directory.
+
+### Environment variables
+
+| Variable | Effect |
+|---|---|
+| `SWV_DATA=DIR` | data root (see `--data`) |
+| `SWV_SAVE_DIR=DIR` | save folder (see `--save`) |
+| `SWV_BACKEND=d3d11\|d3d12\|vulkan\|null` | graphics backend (default: aurora's choice; on Windows D3D12 first). Also `backend=` in `sakurawars5.ini` |
+| `SWV_RENDER_SCALE=N` | internal resolution N x 640x480 (1 = native; 0 = the window's own size). Default: the smallest multiple that covers the picture in the window, at most 6. `docs/deviations/README.md` entry 2 |
+| `SWV_SOFT_ADDITIVE=0` | glow edges as on the Wii (default: soft). `docs/deviations/README.md` entry 1 |
+| `SWV_WPAD_DEVICE=core\|nunchuk\|classic` | force the emulated device (default: Wii Remote + Nunchuk) |
+| `SWV_LANGUAGE=N` | system language the game is told (default 1 = English); `--lang N` is the same |
+| `SWV_SOUND_MODE=N` | system sound setting the game is told (0 mono, 1 stereo, 2 surround; default 1) |
+| `SWV_ASPECT=N` | system aspect setting (0 = 4:3, 1 = 16:9; default 1). The game never asks for it; no effect |
+| `SWV_NO_DIALOG=1` | Windows: no message box when the game data is not found (scripted runs) |
+| `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` | SDL's own: gamepad input also while the window has no focus |
+| `SWV_TRACE=gx,input,audio` | dev: trace channels on the terminal (`all` = every channel): `gx` a draw summary every 120 frames, `input` every change of the emulated remote, `audio` the output peak level per second |
+| `SWV_OSREPORT=0` | dev: drop the game's own log output (`OSReport`) |
+| `SWV_OS_VERBOSE=1` | dev: also log the SDK library version strings the game registers |
+| `SWV_DVD_LOG=1` | dev: log every file access through the DVD API |
+| `SWV_SND_LOG=0` | dev: drop the sound layer's log lines |
+| `SWV_SCRIPT_LOG=1` | dev: the game's own script log channel (outermost script level only) |
+| `SWV_DUMP_PRIMS=N` or `N-M` | dev: log every GX primitive, texture and state call of presented frame N (frames N to M) |
+| `SWV_DUMP_TEX=DIR` | dev: with a frame dump, also write the raw texel and palette data of the textures used to DIR |
+| `SWV_DUMP_STATE=NAME:K[:CHARA[:TIMES[:FROM]]]` | dev, with `--autobattle`: when a unit has been in battle state NAME for K frames, dump two frames as `SWV_DUMP_PRIMS` does |
+| `SWV_MEM_NO_EARLY_MAP=1` | dev: do not reserve the Wii address ranges before the C++ initialisers (they are then mapped at the start of `main`) |
+| `SWV_AUTO_TITLE=N` | dev, with `--autostart`: main menu item N (0 New Game, 1 Load Game, 2 Continue, 3 Option, 4 The Free & Easy Day) |
+| `SWV_AUTO_SAVE=1` | dev, with `--autobattle`: save at every intermission menu |
+| `SWV_AUTO_CHOICE=N` | dev, with `--autobattle`: story choices start at row N |
+| `SWV_AUTO_OBJECT=CHAR`, `SWV_AUTO_GOAL=X,Z` | dev, with `--autobattle`: objective missions (see above) |
+| `SWV_AUTO_CAM=X,Y,Z` | dev, with `--autobattle`: where the Cameratron viewfinder is aimed (default -900,500) |
+| `SWV_AUTO_CAM_DUMP=N` | dev: frame dump of the N frames after each automatic Cameratron shot |
+| `SWV_AUTO_AMV_SHOTS=N[:EVERY]` | dev: screenshots of the first N frames of each automatic walk on the free-movement map |
+| `SWV_AUTO_GRID=1`, `SWV_AUTO_VERBOSE=1`, `SWV_AUTO_ADV_DEBUG=1` | dev: more autoplay output (path grid as text; unit state every 6 frames; waiting story units) |
+
+`SWV_DATA_ROOT` and `SWV_DISC_ROOT` are read by the platform libraries only when nothing set their data root,
+which is the case in the test programs under `tools/`; the game sets both from the data root above.
+The installer has one of its own, `SWV_INSTALL_DUMP_DOL=FILE` (`docs/installer.md`).

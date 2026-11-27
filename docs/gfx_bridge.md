@@ -8,6 +8,18 @@ indexed arrays, a runtime-built display list, an EFB copy used as a texture and 
 every frame. A whole-game IR check finds 13 remaining call sites whose arguments do not match the SDK ABI;
 they need decomp fixes (see "Open problems").
 
+**Later state (2026-11-27).** The text below is the workstream's report from before the game ran; the design
+still holds. What changed since, with the details in `bringup.md`: the game links and runs through this bridge
+(top-level build `build-g`); the 13 mismatched call sites and the HTX converter byte order are fixed in the
+decomp (`sdk_abi_check.py`: 0 mismatches); the decomp edits are committed on `pc-port`; the input device policy
+changed (always Wii Remote + Nunchuk, see "Input"); EFB copies can be read back by the CPU
+(`swv_gfx_copy_readback`, Cameratron photos); the picture is fitted 4:3 and rendered at an integer multiple of
+640x480 (`SWV_RENDER_SCALE`, `vi.cpp`); `screenshot.cpp` saves the game picture by GPU readback
+(`swv_gfx_screenshot`). Environment switches read here: `SWV_RENDER_SCALE`, `SWV_SOFT_ADDITIVE`
+(`docs/deviations/README.md`), `SWV_WPAD_DEVICE`, `SWV_TRACE=gx|input`, `SWV_DUMP_PRIMS=N[-M]`,
+`SWV_DUMP_TEX=DIR` (with a dump frame: raw texel data of each loaded texture); the full list is in
+`docs/controls.md`.
+
 ![gfx_test, synthetic textures, fixed converter](img/gfx_test_synthetic.png)
 
 `tools/gfx_test --synthetic` (generated textures only, so no game art in the repo). Top row: a generated
@@ -30,7 +42,8 @@ with disc textures (wrist-strap TPL, a bromide HTX) are not kept in the repo.
 | `platform/gfx/src/gx_vertex.cpp` | auto-`GXEnd`, the write-gather pipe (`swv_wgp_*`), VCD/VAT shadow, deferred `GXSetArray`, display lists |
 | `platform/gfx/src/gx_texobj.cpp` | 32-byte `GXTexObj` / 12-byte `GXTlutObj` + side table, texture invalidation |
 | `platform/gfx/src/gx_bridge.cpp` | the other GX entry points, `GXSetFog`, `GXGetDither`, render-mode data |
-| `platform/gfx/src/vi.cpp` | VI, `swv_frame_present`, 59.94 Hz pacing, retrace callbacks, window events |
+| `platform/gfx/src/vi.cpp` | VI, `swv_frame_present`, 59.94 Hz pacing, retrace callbacks, window events, 4:3 fit and render scale |
+| `platform/gfx/src/screenshot.cpp` | `swv_gfx_screenshot`: EFB readback at `GXCopyDisp`, PNG through vendored `stb_image_write` (`third_party/stb`) |
 | `platform/gfx/src/tpl.cpp` | `TPLBind` / `TPLGet` / `TPLGetGXTexObjFromPalette` |
 | `platform/gfx/src/mtx.cpp` | `PSMTX*`/`PSVEC*`/`PSQUAT*`/`C_MTX*` wrappers, `C_MTX44Inverse`, `PSMTX44Scale` |
 | `platform/gfx/src/input.cpp` | KPAD/WPAD (0xB0 `KPADStatus`), WENC/WUD/PAD stubs |
@@ -146,7 +159,9 @@ gfx_test's in-place texture animates (stripe phase differs between frames 120 an
 EFB copies work in aurora on the GPU, keyed by the destination pointer: a `GXLoadTexObj` whose data pointer
 equals a `GXCopyTex` destination samples the copy. Verified with an RGBA8 copy of a 320×240 region drawn as a
 texture. `GX_CTF_A8` is supported by aurora (`lib/gfx/tex_copy_conv.cpp`), not exercised by the test. No game
-code reads copy destinations on the CPU (workstream D's inference).
+code reads copy destinations on the CPU (workstream D's inference; later found wrong for the Cameratron photos:
+`HyTexCapture` copies a `GXCopyTex` destination, which now goes through `swv_gfx_copy_readback(dest)` in
+`gx_texobj.cpp`, aurora's asynchronous readback; see `bringup.md`, Session 8 — ep2).
 
 aurora never forgets a copy: its table is keyed by the destination pointer only. When the game frees a copy
 buffer and its heap later gives the same address to a texture built on the CPU, every load of that texture
@@ -198,13 +213,15 @@ move the present before `swv_sched_leave`.
   with Nunchuk (Z 0x2000, C 0x4000), and the **Classic Controller** fully (16 buttons + both sticks). The IR
   pointer is off except in contexts that enable it (`IzKPadSetDPD`); accelerometer data is copied but not
   used for gestures (D's inference). Rumble: `WPADControlMotor` → aurora (SDL rumble).
-* Device policy (channel 0): with an SDL gamepad connected the remote reports a **Classic Controller** (aurora's
-  default gamepad bindings cover the whole classic layout: face buttons by position, ZL/ZR on the shoulders,
-  L/R on the triggers, both sticks, Start/Back/Guide = +/−/HOME). Keyboard only: **Wii Remote + Nunchuk**
-  (aurora: arrows = D-pad, Space = A, WASD = stick, LShift = Z, E = C, Enter = +, Tab = −, Backspace = HOME,
-  1/2; the bridge adds X = B, which aurora binds only to the right mouse button). `SWV_WPAD_DEVICE=core|
-  nunchuk|classic` forces a device. Verified: `KPADReadEx` returns samples with `dev_type` 1 (keyboard, no
-  gamepad attached here); no gamepad was available to test the classic mapping.
+* Device policy (channel 0): always **Wii Remote + Nunchuk**; keyboard, mouse and an SDL gamepad feed it at
+  the same time (aurora: arrows = D-pad, Space = A, WASD = stick, LShift = Z, E = C, Enter = +, Tab = −,
+  Backspace = HOME, 1/2; the bridge adds X = B, which aurora binds only to the right mouse button; gamepad
+  bindings and `cmake/patches/aurora-0004-gamepad-b-on-east.patch` in `docs/controls.md`). The first version
+  reported a Classic Controller whenever a gamepad was connected; that disabled keyboard and mouse, because the
+  game's classic mapping reads only the classic buttons. `SWV_WPAD_DEVICE=core|nunchuk|classic` forces a
+  device (`classic`: aurora's gamepad bindings cover the whole classic layout; not tested). The gamepad path
+  was verified with a virtual Xbox 360 pad (`/dev/uinput`), not with a real controller (`bringup.md`,
+  Session 8 — inp).
 
 ### MTX
 
@@ -244,7 +261,8 @@ arrays, whose endianness is a parameter.
 | Movie frames (CRI) | `platform/cri` writes GX RGBA8 tile bytes | bytes | ok (and invalidation, see above) |
 | EFB copies | GPU-side in aurora | — | ok |
 
-**Proposed converter fix** (`text_80398158.c`, not one of F's files; for workstream A2):
+**Proposed converter fix** (`text_80398158.c`, not one of F's files; for workstream A2; since applied in the
+decomp under `TARGET_PC`):
 `tools/gfx_test/patch_converter.py` applies it to a copy, `gfx_test_fixed` is built from that copy.
 
 ```c
@@ -280,7 +298,7 @@ image size and leaves gaps; and `IzTexInfo_InitFromPs2`/`IzTexInfo_SetGxFormat` 
 4 (RGB565) although the texels are RGB5A3. No HTX on the disc takes this path (PVRT `0x60EE`/low byte 8 RGB),
 so it is probably dead; if model textures use it, it renders garbage on the Wii too.
 
-## Decomp edits (branch `pc-port`, uncommitted)
+## Decomp edits (branch `pc-port`; committed since)
 
 * New `include/revolution/gx_wgpipe.h` (TARGET_PC only): `swv_wgp_u8/u16/u32/f32` declarations (C linkage)
   and the `SWV_WGP_U8/S8/U16/S16/U32/F32/U32_MEM` macros.
@@ -322,6 +340,12 @@ the game's flags; `stubs.c` provides the scheduler/IRQ contract and the few game
 It also runs clean under AddressSanitizer (i686).
 
 ## Open problems
+
+State as of 2026-11-27: 1 and 2 are fixed in the decomp (`sdk_abi_check.py build-g build-g`: 0 mismatched
+calls); 5: the top-level build is the normal build now, and the Windows build (clang-cl, `docs/windows_build.md`)
+links and runs under Wine; of 4, models, fog, lighting, fades, retrace callbacks, the exit path and the
+gamepad mapping (virtual pad) have been seen working in the game, while a real controller, rumble and the
+classic mapping remain untested. 3 and 6 stand.
 
 1. **Call sites that need decomp fixes** (`sdk_abi_check.py`; the bridge has the SDK signature, the game
    passes something else; not F's lines, so left for A2):

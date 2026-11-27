@@ -162,7 +162,43 @@ container). The game objects depend on the user's clang version; they are verifi
 Formats: `.iso` (plain), `.wbfs` (single file or split `.wbfs` + `.wbf1`...), `.ciso`. **Not** `.rvz`/`.wia`/`.gcz`/
 `.nkit`: the installer names Dolphin's "Convert File... → ISO" as the way to convert them.
 
-The reader contains the Wii common key (16 bytes), as nod, dtk, Dolphin and wit do. Flagged as a policy item.
+### The Wii common key: asked from the user, not included
+
+A Wii disc image is encrypted: the data partition's title key is stored encrypted with the Wii common key (16
+bytes), so no image can be read without it. Decision (user): **the installer does not contain the key and asks
+for it**, as `fix_alignment.py` of the undub kit does. The key is in no file of this repository, of the
+artifacts, of the logs or of the test scripts: not as bytes, not as text, not in a derivable form.
+
+- Sources, first one that is given: `--common-key HEX32`; `--common-key-file PATH` (a file of exactly 16 bytes,
+  or text with 32 hex digits); the environment variable `WII_COMMON_KEY` (32 hex digits; the same name the
+  undub kit uses); a file `common-key.bin` (16 bytes) or `common-key.txt` (32 hex digits) in the folder of the
+  installer program; otherwise, when the input is a terminal or console, a prompt (hex digits, a file path, or
+  `b` for a file dialog; the terminal's echo is switched off for it). Hex text may carry blanks, `, : ; -` and
+  `0x` prefixes. Without any of these and without a terminal the installer stops with exit code 1 and the list
+  of ways to give the key. There is no established file convention among Wii tools (they embed the key or use
+  their own `keys.bin` / `key.bin`); the two names were chosen to say what the file is.
+- A source that is given but wrong ends the run with a message that names the source, never the value.
+- Check before any work: `installer/src/key_fingerprint.h` holds the SHA-256 of the key, and what the user gives
+  is compared with it. A hash of a 128-bit secret is not the key and the key cannot be computed from it; it
+  only answers "is this the key?". The proof stays the disc: `disc_unlock` requires the partition's boot
+  header to decrypt to the disc's game ID, and `main.dol` must have the expected SHA-1.
+- The key is used to decrypt the title key and then cleared. It is not stored (a later run needs it again; the
+  file next to the installer is the way not to be asked), not printed, not written to `install.log` or
+  `DEST/.swv-install`. `--common-key` is blanked in the argument vector and `WII_COMMON_KEY` is removed from
+  the installer's environment before the compiler and the game are started. The key on a command line can
+  still end up in the shell's history: the file and prompt forms avoid that.
+- What does not need the key: reporting a wrong game or a non-Wii file (the disc header is not encrypted), and
+  an image whose partition is stored unencrypted (header byte 0x61 set; no normal dump). Every supported
+  normal input (`.iso`, `.wbfs`, `.ciso`) needs it, `--check-disc` and `--data DIR` included, because
+  `main.dol` is read from the image in every case. Input without an image (an extracted `files` folder plus
+  `main.dol`) is not implemented.
+- `installer/keyscan.py` proves the absence without knowing the key: `installer/src/keyscan.c` hashes every
+  16-byte window of every file, and every text spelling of 16 bytes (hex with the usual separators and
+  prefixes also as UTF-16, decimal lists, base64), and compares with the fingerprint. `keyscan.py tree` scans
+  the tracked and untracked-not-ignored files, `keyscan.py history` every object of the git object store and
+  names the commits, `keyscan.py paths ...` any files. Each run first tests the scanner on a random 16-byte
+  value in 15 spellings. `package.py` runs the scan over the staged tree and the packed archive and refuses
+  to finish on a hit.
 
 ### Which discs are accepted
 
@@ -213,6 +249,10 @@ Linux binary is statically linked).
 - Without arguments it asks: on Windows with the standard file-open and folder dialogs, on Linux with
   `zenity`/`kdialog` when present, else by prompt in the terminal. Progress is text (step n/7, per cent, MB/s,
   TU counter).
+- The Wii common key is asked for after the image has been identified (section 3, "The Wii common key"): from
+  an option, a file, the environment, or by prompt in the terminal; on Windows by prompt in the installer's
+  console window, also when it was started by double-click (`b` there opens the file dialog), or without any
+  prompt from `common-key.txt` / `common-key.bin` next to `swv-install.exe`.
 - Errors say what to do: not a Wii image / unsupported container; wrong game, region or revision; modified dol;
   not enough free space (needs about 6.5 GB: data 5.9 GB + build 0.3 GB); toolchain missing (Linux: which
   packages); a TU failing to compile (log kept in `DEST/install.log`).
@@ -222,7 +262,10 @@ Linux binary is statically linked).
   link, the settings file and the test run are always redone. After a successful run the build folder
   (`DEST/.swv-install/build`) is deleted, so a later re-run recompiles (10 s to 1 min).
   `--force` redoes everything; `--data DIR` uses an already extracted `files` tree instead of extracting;
-  `--keep-build` keeps the objects; `--jobs N`; `--no-verify`; `--check-disc` only identifies the image.
+  `--keep-build` keeps the objects; `--jobs N`; `--no-verify`; `--check-disc` only identifies the image;
+  `--yes` does not ask for confirmation. For development: `--payload DIR`, `--cc PROGRAM`, `--ld PROGRAM`.
+  `swv-install --help` lists them all. A support aid: with the environment variable
+  `SWV_INSTALL_DUMP_DOL=FILE` set, the image's `main.dol` is also written to FILE.
 - Uninstall: delete the folder. Saves live outside it (`docs/windows_build.md`, "Where the Windows build keeps
   things"), and the installer says where.
 - `sakurawars5.ini` is written with the absolute path of the data folder (`main.cpp` resolves a relative
@@ -240,7 +283,7 @@ Linux binary is statically linked).
   The game needs a window system even with the null backend (aurora creates an SDL window; SDL's dummy video
   driver is rejected), so its window can appear for a few seconds, and on Linux without `DISPLAY` /
   `WAYLAND_DISPLAY` (ssh) the test run is skipped with a note instead of failing. A hidden-window option in
-  `main.cpp` would make the check invisible; not done (another agent's file).
+  `main.cpp` would make the check invisible; not done.
 - Windows (pinned compiler): the SHA-256 over all game objects is compared with the value recorded at packaging
   time. The game TUs are compiled with `-fno-ident` and `/Brepro`, which makes the objects independent of who
   built the compiler and when: the official LLVM 23.1.5 `clang.exe` under Wine and Arch's `clang-cl` 23.1.5
@@ -256,7 +299,8 @@ not configure or build aurora/Dawn; it reuses their archives): compiles `swv-ins
 platform TUs without debug info and with `-ffile-prefix-map`, prelinks/links the platform part, snapshots the
 decomp dependency closure, runs the xform tools, writes the payload lists, and refuses to finish if game data,
 game art or game objects are found in the output (the checks of `tools/package_common.sh` plus a scan for
-object files that define game symbols).
+object files that define game symbols), or if any shipped file contains the Wii common key (the scan of
+`installer/keyscan.py`, section 3).
 
 ## Results (2026-11-26)
 
@@ -311,10 +355,36 @@ prebuilt third-party code, which only a rebuild of Dawn in a neutral directory r
 `swv_platform.o` (265 Dawn/abseil `__FILE__`s under `.../build-g/_deps/dawn-src`, 2 generated Dawn files), 304
 in `webgpu_dawn.dll`, 3 in `sakurawars5.exe` (abseil headers).
 
+### Session 11: the common key is asked from the user (2026-11-27)
+
+Both artifacts were rebuilt without the key (sizes unchanged: 7.3 MB and 81.4 MB) and tested from the unpacked
+archives; the tables above are the measurements of 2026-11-26 and still describe the rest.
+
+- Linux, retail `.wbfs` and the undub `.iso`, `--check-disc`: accepted with the key from `--common-key` (plain
+  hex and `0x..,` list), `--common-key-file` (16-byte file, hex text file), `WII_COMMON_KEY`, `common-key.bin`
+  and `common-key.txt` next to the program, and typed at the prompt (pseudo-terminal; nothing typed is echoed).
+  A key with one wrong digit from the option, the environment and a file, a file that is not a key file, a
+  missing file, and no key without a terminal each end with exit code 1 and their own message before anything
+  is read or written (no destination folder is created). No output and no `install.log` contained the key.
+- Linux end to end: retail `.wbfs`, key from the environment, into an empty folder, 26 s, test run passed
+  (headless display); the undub `.iso` with `--data` and `--common-key-file`, 17 s, test run passed.
+- Windows installer under Wine 11.22 (fresh prefix, headless display): the same sources and failures with
+  `--check-disc`; end to end from the retail `.wbfs`, game objects bit-identical to the reference
+  (SHA-256 `677f32ea...`), test run passed. In the first run one of 634 compiler processes ended with exit
+  code 1 and no output (a fresh Wine prefix starting 16 `clang.exe` at once); the re-run compiled the rest,
+  and a later `--force` run did everything in one go (38 s). The prompt was driven through a pseudo-terminal
+  (Wine's console): input hidden, wrong input rejected, key accepted.
+- `keyscan.py tree`: 0 hits in the working tree. `package.py`: 0 hits in the 904 / 944 staged files and in both
+  archives. `keyscan.py history` finds the key in the commits that contain the earlier `installer/src/disc.c`;
+  that history has to be rewritten before the repository is first pushed.
+- The Windows build directory has to be current before `package.py windows` (it takes the member lists of the
+  port's own libraries from it): after a source file is added, `cmake .` and
+  `ninja swv_gfx swv_snd swv_cri swv_rvl swv_rvl_mem swv_rvl_layout` there.
+
 ### Not done / not verified
 
 - **Real Windows**: everything Windows was run under Wine. Not verified: the installer's file and folder
-  dialogs (double-click path), console behaviour when double-clicked, non-ASCII and long paths, antivirus
+  dialogs (double-click path), the key prompt in a real console window (hidden input, pasting), console behaviour when double-clicked, non-ASCII and long paths, antivirus
   reaction to a program that unpacks a compiler and builds a DLL, the exe/DLL circular import with the real
   loader, and everything `docs/windows_build.md` lists for the game itself.
 - **Other Linux distributions**: built and tested on the Arch development machine only. `swv_platform.o` is
@@ -336,8 +406,8 @@ in `webgpu_dawn.dll`, 3 in `sakurawars5.exe` (abseil headers).
 
 1. Shipping the decomp **source** in the artifact (section 1): acceptable, or fetch it at install time, or
    move the plain numeric tables to dol extraction as well?
-2. The Wii **common key** (16 bytes) inside `swv-install`: every disc tool has it; the alternative is to accept
-   only decrypted input (an extracted `files` folder + `main.dol`), which defeats "give it the image".
+2. The Wii **common key**: decided, session 11. It is not included; the installer asks the user for it
+   (section 3, "The Wii common key").
 3. **Modified dols**: accept with a warning (now), or refuse. (The undub's patch is known and covered.)
 4. Bundling the official LLVM binaries (190 MB unpacked) versus asking Windows users to install LLVM
    themselves (smaller artifact, loses the bit-identical check unless the version is enforced).

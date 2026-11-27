@@ -14,6 +14,11 @@
 // GnkCheckShutdown -> OSShutdownSystem -> our exit handler -> swv_cri_server_stop, swv_audio_shutdown,
 // aurora_shutdown, exit.
 //
+// Options (docs/controls.md has the same list with the environment variables in one table):
+//   --data DIR            data root: the disc's files/ directory (the one that contains DISK1/)
+//   --save DIR            save folder (as SWV_SAVE_DIR)
+//   --lang N              system language the game is told (Wii SC code; default 1 = English, as SWV_LANGUAGE)
+//   -h, --help            print the option summary
 // Options for automated runs:
 //   --frames N            exit after N presented frames
 //   --screenshot F:PATH   save presented frame F as a PNG (repeatable). Screenshots are the game picture at the
@@ -21,7 +26,7 @@
 //                         same on Linux and Windows), written a few frames later by a helper thread
 //   --screenshot-every N:DIR[:FROM]  save DIR/frame_NNNNN.png every N frames (from frame FROM on)
 //   --input F:BUTTONS[:LEN]  hold Wii Remote buttons (hex KPAD mask or names a,b,1,2,plus,minus,home,up,down,
-//                         left,right) from frame F for LEN frames (default 6); repeatable
+//                         left,right,z,c joined with +) from frame F for LEN frames (default 6); repeatable
 //   --input-every F:N:BUTTONS[:LEN]  from frame F, hold BUTTONS for LEN frames every N frames; repeatable
 //   --key F:NAME[:LEN]    press keyboard key NAME (SDL scancode name, e.g. W, A, S, D = Nunchuk stick) from frame F
 //                         for LEN frames (default 6), sent as SDL key events through aurora's bindings; repeatable
@@ -55,13 +60,17 @@
 //                         (0 New Game, 1 Load Game, 2 Continue, 3 Option, 4 The Free & Easy Day).
 //                         SWV_AUTO_SAVE=1 (with --autobattle) saves to the slot under the cursor at every
 //                         intermission menu before Resume
-// Environment: SWV_DATA (data root), SWV_TRACE (comma list of trace channels, see swv_trace.h), SWV_BACKEND
-// (d3d11|d3d12|vulkan|null), SWV_SAVE_DIR (save folder, as --save), SWV_NO_DIALOG (Windows: no error dialog).
+// Environment: SWV_DATA (data root), SWV_TRACE (comma list of trace channels: gx, input, audio, or all; read in
+// platform/gfx and platform/snd), SWV_BACKEND (d3d11|d3d12|vulkan|null), SWV_SAVE_DIR (save folder, as --save),
+// SWV_NO_DIALOG (Windows: no error dialog). The platform layers read more (SWV_RENDER_SCALE, SWV_SOFT_ADDITIVE,
+// SWV_WPAD_DEVICE, SWV_LANGUAGE, logging and dump switches): the full table is in docs/controls.md.
 // DEV: SWV_SCRIPT_LOG=1 prints the game's own script log (ADV / SLG event script instructions with arguments and
 // result; seen to print the call text only for the outermost script level, nested calls show the result only).
 // DEV autoplay switches (src/main/dev_autobattle.cpp): SWV_AUTO_CHOICE=N (story choices start at row N),
 // SWV_AUTO_OBJECT=CHAR / SWV_AUTO_GOAL=X,Z (battle: go for map objects of that character id once the area has
-// no enemy left, move them to the point; battle 2006).
+// no enemy left, move them to the point; battle 2006), SWV_AUTO_CAM=X,Y,Z (Cameratron target), and the debug
+// output switches SWV_AUTO_VERBOSE, SWV_AUTO_ADV_DEBUG, SWV_AUTO_GRID, SWV_AUTO_AMV_SHOTS=N[:EVERY],
+// SWV_AUTO_CAM_DUMP=N, SWV_DUMP_STATE=NAME:K[:CHARA[:TIMES[:FROM]]] (docs/controls.md).
 // DEV (not Windows): SIGUSR1 dumps the GX state of the next two presented frames (as SWV_DUMP_PRIMS does).
 #include <aurora/aurora.h>
 #include <SDL3/SDL_events.h>
@@ -487,8 +496,9 @@ void on_present(unsigned frame) {
 void usage() {
   std::fprintf(stderr,
                "usage: sakurawars5 [--data DIR] [--frames N] [--screenshot F:PATH]... [--screenshot-every N:DIR[:FROM]]\n"
-               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--autobattle] [--autobattle-until-myturn] [--sequence N] [--god] [--attack MULT] [--win-battle [TURN]] [--window WxH] [--null] [--fast] [--fast-from F[:HZ]] [--lang N] [--save DIR]\n"
-               "  DIR is the disc's files/ directory (the one that contains DISK1/).\n");
+               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--autobattle] [--autobattle-until F] [--autobattle-quiet F:N] [--autobattle-until-myturn] [--autostart [HZ]] [--sequence N] [--god] [--attack MULT] [--win-battle [TURN]] [--window WxH] [--null] [--fast] [--fast-from F[:HZ]] [--lang N] [--save DIR] [-h|--help]\n"
+               "  DIR is the disc's files/ directory (the one that contains DISK1/).\n"
+               "  What each option does: docs/controls.md (CONTROLS.md in a package), section \"Testing aids\".\n");
 }
 } // namespace
 

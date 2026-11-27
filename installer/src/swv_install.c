@@ -8,6 +8,9 @@
 // compiler named in payload/manifest.txt, links them with the prebuilt platform part and checks the result
 // by running it headless.
 //
+// One thing the user has to bring besides the image: the Wii common key, without which an (encrypted) disc
+// image cannot be read. It is not in this program in any form; see "the Wii common key" below.
+//
 // The payload directory (next to the program, or --payload DIR) describes the target, so the same source
 // serves Linux and Windows; a Linux build of the installer can also drive a Windows payload with cross tools
 // (--cc/--ld), which is how the Windows link is developed without Windows.
@@ -132,9 +135,15 @@ static const char* mf(const char* key, const char* def) {
 
 // ---------------------------------------------------------------- options
 static struct {
-  const char *disc, *dest, *payload, *data, *cc, *ld;
+  const char *disc, *dest, *payload, *data, *cc, *ld, *key_file;
+  char key_text[128]; // --common-key (copied, the argument itself is blanked)
+  int have_key_text;
   int jobs, force, keep_build, no_verify, check_only, yes;
 } opt;
+
+#define KEY_ENV "WII_COMMON_KEY"
+#define KEY_FILE_BIN "common-key.bin"
+#define KEY_FILE_TXT "common-key.txt"
 
 static void usage(void) {
   printf(
@@ -142,6 +151,8 @@ static void usage(void) {
     "  swv-install --disc IMAGE --dest DIR [options]\n\n"
     "  --disc IMAGE     your dump of the US Wii disc \"Sakura Wars: So Long, My Love\" (.wbfs, .iso or .ciso)\n"
     "  --dest DIR       folder to install into (created; about 6.5 GB)\n"
+    "  --common-key HEX32      the Wii common key as 32 hex digits (see below)\n"
+    "  --common-key-file PATH  a file with the key: 16 raw bytes, or 32 hex digits as text\n"
     "  --data DIR       do not extract the disc's files; use this already extracted 'files' folder\n"
     "                   (the one that contains DISK1). The disc image is still needed for main.dol\n"
     "  --check-disc     only identify the image and say whether it is supported\n"
@@ -154,7 +165,13 @@ static void usage(void) {
     "  --ld PROGRAM     linker to use instead of the one the payload names\n"
     "  --payload DIR    payload folder (default: 'payload' next to this program)\n\n"
     "Run without --disc to be asked for the image. Re-running continues an interrupted installation.\n"
-    "To uninstall, delete the folder; save games are stored elsewhere (see README.txt in the folder).\n");
+    "To uninstall, delete the folder; save games are stored elsewhere (see README.txt in the folder).\n\n"
+    "The Wii common key: a disc image is encrypted, and reading it needs the 16-byte key that every Wii console\n"
+    "and every Wii disc tool has. It is NOT included in this installer and the installer cannot supply it; you\n"
+    "provide it. In this order: --common-key, --common-key-file, the environment variable " KEY_ENV " (32 hex\n"
+    "digits), a file " KEY_FILE_BIN " (16 bytes) or " KEY_FILE_TXT " (32 hex digits) next to this program;\n"
+    "otherwise the installer asks for it. The key is checked against a fingerprint before anything is done, is\n"
+    "used to read the image, and is never stored, printed or logged.\n");
 }
 
 static void parse_args(int argc, char** argv) {
@@ -164,6 +181,13 @@ static void parse_args(int argc, char** argv) {
     if (!strcmp(a, "--disc")) opt.disc = VAL();
     else if (!strcmp(a, "--dest")) opt.dest = VAL();
     else if (!strcmp(a, "--data")) opt.data = VAL();
+    else if (!strcmp(a, "--common-key")) {
+      char* v = (char*)VAL();
+      snprintf(opt.key_text, sizeof opt.key_text, "%s", v);
+      opt.have_key_text = 1;
+      memset(v, ' ', strlen(v)); // not left in the argument vector (on Linux that is what `ps` shows)
+    }
+    else if (!strcmp(a, "--common-key-file")) opt.key_file = VAL();
     else if (!strcmp(a, "--payload")) opt.payload = VAL();
     else if (!strcmp(a, "--cc")) opt.cc = VAL();
     else if (!strcmp(a, "--ld")) opt.ld = VAL();
@@ -191,6 +215,171 @@ static void prompt_line(const char* question, char* out, size_t n) {
     memmove(out, out + 1, l - 2);
     out[l - 2] = 0;
   }
+}
+
+// ---------------------------------------------------------------- the Wii common key
+// A Wii disc image is encrypted: each partition's title key is stored encrypted with the console family's
+// "common key". This program does not contain that key, in any form. The user supplies it (option, file,
+// environment or prompt), it is used to decrypt the title key, and it is never written anywhere: not to the
+// screen, not to install.log, not to DEST/.swv-install.
+//
+// So that a typing mistake gives a clear message before any work starts (instead of a partition that does not
+// decrypt), the supplied key is compared with this fingerprint: the SHA-256 of the 16 key bytes. A hash of a
+// 128-bit secret is not the key and the key cannot be computed from it; it only answers "is this the key?"
+// for a candidate somebody already has. The real proof remains the disc itself: the partition header must
+// decrypt to the disc's game ID (disc_unlock) and main.dol must have the expected SHA-1.
+#include "key_fingerprint.h" // k_common_key_sha256
+
+static const char k_key_explain[] =
+  "  This disc image is encrypted. Reading it needs the Wii \"common key\": 16 bytes (32 hex digits) that\n"
+  "  every Wii console has and every Wii disc tool uses. The key is NOT part of this installer and the\n"
+  "  installer cannot supply or download it: you have to provide it yourself (for example from a key dump\n"
+  "  of your own console). It is only used to read the image; it is not stored, shown or logged.";
+static const char k_key_ways[] =
+  "       Ways to give it:\n"
+  "         --common-key HEX32          32 hex digits on the command line\n"
+  "         --common-key-file PATH      a file with 16 raw bytes, or with 32 hex digits as text\n"
+  "         " KEY_ENV "=HEX32        environment variable\n"
+  "         " KEY_FILE_BIN " (16 bytes) or " KEY_FILE_TXT " (32 hex digits) next to the installer program\n"
+  "         or start the installer from a terminal / by double-click and type or paste it when asked.";
+
+static int key_matches(const uint8_t key[16]) {
+  sha256_ctx c;
+  uint8_t h[32];
+  sha256_init(&c);
+  sha256_update(&c, key, 16);
+  sha256_final(&c, h);
+  return !memcmp(h, k_common_key_sha256, 32);
+}
+
+// 32 hex digits; blanks and , : - ; between them and 0x prefixes are allowed (so "0xAB, 0xCD, ..." works too).
+// Returns 1 and fills out, or 0 if the text is anything else.
+static int parse_key_text(const char* s, size_t len, uint8_t out[16]) {
+  int n = 0;
+  uint8_t nib[32];
+  for (size_t i = 0; i < len; i++) {
+    unsigned char ch = (unsigned char)s[i];
+    int v;
+    if (ch == '0' && i + 1 < len && (s[i + 1] == 'x' || s[i + 1] == 'X')) { i++; continue; }
+    if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == ',' || ch == ':' || ch == '-' || ch == ';' || ch == '"' || ch == '\'') continue;
+    if (ch >= '0' && ch <= '9') v = ch - '0';
+    else if (ch >= 'a' && ch <= 'f') v = ch - 'a' + 10;
+    else if (ch >= 'A' && ch <= 'F') v = ch - 'A' + 10;
+    else return 0;
+    if (n == 32) return 0;
+    nib[n++] = (uint8_t)v;
+  }
+  if (n != 32) return 0;
+  for (int i = 0; i < 16; i++) out[i] = (uint8_t)(nib[2 * i] << 4 | nib[2 * i + 1]);
+  memset(nib, 0, sizeof nib);
+  return 1;
+}
+
+// A key file: exactly 16 bytes (raw), or text with 32 hex digits. -1: cannot be read, 0: neither form, 1: ok.
+static int read_key_file(const char* path, uint8_t out[16]) {
+  FILE* f = plat_fopen(path, "rb");
+  if (!f) return -1;
+  char buf[1024];
+  size_t n = fread(buf, 1, sizeof buf, f);
+  fclose(f);
+  int ok = 0;
+  if (n == 16) { memcpy(out, buf, 16); ok = 1; }
+  else if (n < sizeof buf) {
+    size_t skip = n >= 3 && !memcmp(buf, "\xEF\xBB\xBF", 3) ? 3 : 0; // UTF-8 byte order mark (Notepad)
+    ok = parse_key_text(buf + skip, n - skip, out);
+  }
+  memset(buf, 0, sizeof buf);
+  return ok;
+}
+
+static void prompt_line(const char* question, char* out, size_t n);
+
+// Fills key from the first source that is given. A source that is given but wrong ends the program with a
+// message naming the source (never the value). Returns a description of the source for the log.
+static const char* get_common_key(uint8_t key[16]) {
+  static char src[PATH_MAX_LEN + 64];
+  char p[PATH_MAX_LEN], dir[PATH_MAX_LEN];
+  const char* wrong = "is not the Wii common key (it has the right form, but its fingerprint does not match).\n"
+                      "       Check it for a wrong or swapped digit. The key is the same for every retail Wii console.";
+  if (opt.have_key_text) {
+    int ok = parse_key_text(opt.key_text, strlen(opt.key_text), key);
+    memset(opt.key_text, 0, sizeof opt.key_text);
+    if (!ok) die("--common-key needs the key as 32 hex digits (16 bytes)");
+    if (!key_matches(key)) die("the value given with --common-key %s", wrong);
+    return "the --common-key option";
+  }
+  if (opt.key_file) {
+    plat_abspath(opt.key_file, p, sizeof p);
+    int r = read_key_file(p, key);
+    if (r < 0) die("--common-key-file: cannot read %s", p);
+    if (r == 0) die("--common-key-file: %s is not a key file.\n       Expected: exactly 16 bytes, or a text file with 32 hex digits.", p);
+    if (!key_matches(key)) die("the content of %s %s", p, wrong);
+    snprintf(src, sizeof src, "the file %s", p);
+    return src;
+  }
+  const char* env = getenv(KEY_ENV);
+  if (env && *env) {
+    int ok = parse_key_text(env, strlen(env), key);
+    plat_unsetenv(KEY_ENV); // the compiler and the game started later do not need to inherit it
+    if (!ok) die("the environment variable " KEY_ENV " must hold the key as 32 hex digits (16 bytes)");
+    if (!key_matches(key)) die("the value of the environment variable " KEY_ENV " %s", wrong);
+    return "the environment variable " KEY_ENV;
+  }
+  plat_exe_dir(dir, sizeof dir);
+  static const char* const names[] = {KEY_FILE_BIN, KEY_FILE_TXT};
+  for (int i = 0; i < 2; i++) {
+    join(p, sizeof p, dir, names[i]);
+    if (plat_file_size(p) < 0) continue;
+    int r = read_key_file(p, key);
+    if (r < 0) die("cannot read the key file %s", p);
+    if (r == 0) die("%s is not a key file.\n       Expected: exactly 16 bytes, or a text file with 32 hex digits.", p);
+    if (!key_matches(key)) die("the content of %s %s", p, wrong);
+    snprintf(src, sizeof src, "the file %s", p);
+    return src;
+  }
+  if (!plat_stdin_is_terminal())
+    die("this disc image is encrypted and the Wii common key was not given.\n"
+        "       The key (16 bytes, 32 hex digits; every Wii console and every Wii disc tool has it) is NOT part of\n"
+        "       this installer, and the installer cannot supply it: you have to provide it.\n%s", k_key_ways);
+
+  // ask. printf, not say(): nothing typed here goes to a log, the input is never repeated, and the terminal
+  // does not echo it (so it is not left in a scrollback buffer or a recorded session either).
+  end_progress();
+  printf("\n%s\n\n  Type or paste the 32 hex digits, or the path of a key file (16 bytes, or 32 hex digits as text);\n"
+         "  b = browse for a key file. What you type here is not displayed. Put a file " KEY_FILE_TXT " next to the\n"
+         "  installer to not be asked again.\n", k_key_explain);
+  for (int attempt = 0; attempt < 5; attempt++) {
+    char in[PATH_MAX_LEN];
+    plat_stdin_echo(0);
+    prompt_line("Wii common key (input hidden): ", in, sizeof in);
+    plat_stdin_echo(1);
+    printf("\n");
+    const char* from = "what you typed";
+    int ok = 0;
+    if (!in[0]) {
+      if (feof(stdin)) break;
+      continue;
+    }
+    if (!strcmp(in, "b") || !strcmp(in, "B")) {
+      if (!plat_pick_file("Choose the file with the Wii common key", 1, in, sizeof in)) {
+        printf("  (no file chosen, or no file dialog available here)\n");
+        continue;
+      }
+    }
+    if (parse_key_text(in, strlen(in), key)) ok = 1;
+    else {
+      plat_abspath(in, p, sizeof p);
+      int r = plat_file_size(p) >= 0 ? read_key_file(p, key) : -2;
+      if (r == 1) { ok = 1; snprintf(src, sizeof src, "the file %s", p); from = src; }
+      else if (r == -2) printf("  That is neither 32 hex digits nor an existing file.\n");
+      else printf("  That file is not a key file (expected exactly 16 bytes, or 32 hex digits as text).\n");
+    }
+    memset(in, 0, sizeof in);
+    if (ok && key_matches(key)) return from;
+    if (ok) printf("  That is not the Wii common key: right form, but the fingerprint does not match (a wrong digit?).\n");
+  }
+  die("no valid Wii common key was entered.\n%s", k_key_ways);
+  return "";
 }
 
 // ---------------------------------------------------------------- step 1: the disc
@@ -246,7 +435,7 @@ static disc* identify_disc(const char* path) {
   const char* want_id = mf("game_id", "SAKENS");
   say("  image:    %s (%s)", path, disc_format(d));
   say("  disc:     %s  \"%s\"  disc %d, revision %d", disc_game_id(d), disc_title(d), disc_number(d), disc_revision(d));
-  if (strcmp(disc_game_id(d), want_id) != 0) {
+  if (strcmp(disc_game_id(d), want_id) != 0) { // the disc header is not encrypted: no key needed to say this
     const char* id = disc_game_id(d);
     const char* what = "a different game";
     if (!strncmp(id, "SAK", 3)) what = "another region's release of this game";
@@ -254,6 +443,17 @@ static disc* identify_disc(const char* path) {
         "       Supported: the US Wii release \"Sakura Wars: So Long, My Love\", game ID %s.\n"
         "       Other regions and other games contain a different program and cannot be used.",
         what, id, want_id);
+  }
+  if (disc_needs_key(d)) {
+    uint8_t key[16];
+    const char* from = get_common_key(key);
+    int rc = disc_unlock(d, key);
+    memset(key, 0, sizeof key);
+    if (rc != 0) die("%s\n       file: %s", disc_error(d), path);
+    say("  key:      the Wii common key from %s (fingerprint matches; the image decrypts)", from);
+  } else {
+    if (disc_unlock(d, NULL) != 0) die("%s\n       file: %s", disc_error(d), path);
+    say("  key:      not needed, this image is not encrypted");
   }
   if (disc_read_dol(d, &g_dol, &g_dol_size) != 0) die("cannot read main.dol from the image: %s", disc_error(d));
   uint8_t h[20];
@@ -839,7 +1039,7 @@ int main(int argc, char** argv) {
   if (opt.disc) plat_abspath(opt.disc, disc_path, sizeof disc_path);
   else {
     printf("\nChoose your disc image (.wbfs, .iso or .ciso) of the US release.\n");
-    if (!plat_pick_file("Choose your Sakura Wars V disc image", disc_path, sizeof disc_path)) {
+    if (!plat_pick_file("Choose your Sakura Wars V disc image", 0, disc_path, sizeof disc_path)) {
       prompt_line("Path of the disc image: ", tmp, sizeof tmp);
       if (!tmp[0]) die("no disc image given (see --help)");
       plat_abspath(tmp, disc_path, sizeof disc_path);

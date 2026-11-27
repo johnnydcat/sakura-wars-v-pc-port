@@ -43,8 +43,12 @@ int plat_wait_any(plat_proc* procs, int n, int* exit_code, double timeout_s);
 void plat_kill(plat_proc p);
 
 // Interactive selection (file / folder). Returns 1 and fills out, or 0 if cancelled / unavailable.
-int plat_pick_file(const char* title, char* out, size_t n);
+// any_file 0: disc images are offered first; 1: no file type filter (a key file).
+int plat_pick_file(const char* title, int any_file, char* out, size_t n);
 int plat_pick_dir(const char* title, char* out, size_t n);
 void plat_default_dest(char* out, size_t n);
+int plat_stdin_is_terminal(void);          // 1 if a person can be asked on stdin
+void plat_stdin_echo(int on);              // terminal echo of typed input off/on (for the key prompt)
+void plat_unsetenv(const char* name);      // removes a variable from this process's environment (and its children's)
 int plat_started_from_gui(void); // Windows: own console (double-clicked): keep the window open at the end
 #endif

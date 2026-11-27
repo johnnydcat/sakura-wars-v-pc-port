@@ -7,6 +7,24 @@ layer. Each claim cites the decomp file (and function) it comes from. Paths are 
 `pc-port` working tree on 2026-11-25. Agent A is editing that tree, so the numbers drift; the
 function names do not. **Inference** marks a conclusion that is not read directly from code.
 
+**Later state (2026-11-27).** This is the design document written before the platform layer existed; it is
+kept as written. The layer was built along these lines, with the following differences in names and places
+(the per-layer documents are authoritative):
+
+| Here | As built |
+|---|---|
+| `platform/rvl/vi.cpp`, `kpad.cpp`, `mtx_alias.c`, `platform/gx/` | `platform/gfx/` (`vi.cpp`, `input.cpp`, `mtx.cpp`, `gx_*.cpp`, `tpl.cpp`): [gfx_bridge.md](gfx_bridge.md) |
+| `platform/rvl/` `mem.cpp`, `os_sync.cpp`, `os_alarm.cpp`, `sc.cpp`, `mem_heap.c` | `mem_map.cpp`, `os_sched.cpp`, `os_misc.cpp`, `mem_heap_ext.c` + the decomp's MEM sources: [rvl_platform.md](rvl_platform.md) |
+| `audio_mixer.cpp`, `snd_wave/` (audio option B, §5) | `platform/snd/` (option B was taken): [sound.md](sound.md); CRI in `platform/cri/`: [cri.md](cri.md) |
+| `platform/boot/main.cpp`, `swv_game_main(0, NULL)`, `swv_dvd_init`, `swv_nand_init` | `src/main/main.cpp`; `swv_game_main(1, {"main.dol"})`; `swv_set_data_root` + `swv_cri_set_root`, `swv_nand_set_root` (boot order in the header of `main.cpp` and in [bringup.md](bringup.md)) |
+| `SWV_LE32()`, `SWV_MAGIC()`, `pc_xform.py` rules for swaps and pipe stores (§8, §10) | `SWV_SWAP32/16(x, expr)`, `SWV_FOURCC(c)` in the decomp's `include/common.h`, applied by `tools/swap_rewrite.py`, `tools/fourcc_rewrite.py`, `tools/gfx_test/wgpipe_rewrite.py`; the bus-clock reads stay as they are (MEM1 is mapped): [compat_notes.md](compat_notes.md) |
+| NAND under `<userPath>/save/` (§7) | the save directory itself is the title's home dir (`--save DIR`, `SWV_SAVE_DIR`, default `~/.local/share/SakuraWarsV` / `%APPDATA%\SakuraWarsV`) |
+| `HBMGetSelectBtnNum` returns -1 (§10) | returns `HBM_SELECT_HOMEBTN` (0), "back to the game" |
+| Input: device by what is connected (§6) | always Wii Remote + Nunchuk, fed by keyboard, mouse and gamepad: [controls.md](controls.md) |
+
+One inference below turned out wrong and is marked in place (§4.2): EFB copy destinations are read by the CPU
+in one case, the Cameratron photos ([gfx_bridge.md](gfx_bridge.md)).
+
 ---
 
 ## 0. Findings that change the plan
@@ -334,7 +352,7 @@ aurora and the game's ABI").
 | GX colour arguments | game prototypes pass **pointers** where the API takes GXColor by value: `GXSetTevColor(s32, void*)`, `GXSetTevKColor(s32, s32*)` (`IzFrame_Begin`), `GXSetCopyClear(void*, u32)`, `GXInitLightColor(void*, void*)` (CW passes aggregates by reference, so these matched on the Wii) | fix the prototypes and calls (§8.4); otherwise the pointer bits become the colour |
 | `GXGetDither` | not in aurora | track the last `GXSetDither` value |
 | `GXEurgb60Hz480IntDf` | missing in aurora | copy the RVL definition |
-| EFB copies | `GXCopyTex` (9), `GXSetTexCopySrc/Dst` (9 each), `GXCopyDisp` (4) | aurora handles copies on the GPU, keyed by the dest pointer. Formats used: `GX_TF_RGBA8` (6, `text_803866D0.c:104`), `GX_CTF_A8` (0x27, `text_80399D0C.c:265`), plus runtime `p->f14`/`gIzVideo[2]`. `GX_CTF_A8` is supported (`lib/gfx/tex_copy_conv.cpp:356`). Uses: render-to-texture (`HySystem_EndRenderTexture`, `text_80372610.c`), screen effects (`IzScreenFx`, `text_803866D0.c`), and an every-frame full-EFB copy with clear (`IzGxCopyEfbToTexture`, `text_80386300.c:157-180`, called from `IzFrame_End` right after `GXCopyDisp(…, 0)`; that copy is also what clears the EFB). **Inference:** no CPU readback; no code was found reading copy destinations on the CPU. Verify `HyTexCapture_UpdateAll` (`text_80372610.c`, `HySystem_EndFrame`) |
+| EFB copies | `GXCopyTex` (9), `GXSetTexCopySrc/Dst` (9 each), `GXCopyDisp` (4) | aurora handles copies on the GPU, keyed by the dest pointer. Formats used: `GX_TF_RGBA8` (6, `text_803866D0.c:104`), `GX_CTF_A8` (0x27, `text_80399D0C.c:265`), plus runtime `p->f14`/`gIzVideo[2]`. `GX_CTF_A8` is supported (`lib/gfx/tex_copy_conv.cpp:356`). Uses: render-to-texture (`HySystem_EndRenderTexture`, `text_80372610.c`), screen effects (`IzScreenFx`, `text_803866D0.c`), and an every-frame full-EFB copy with clear (`IzGxCopyEfbToTexture`, `text_80386300.c:157-180`, called from `IzFrame_End` right after `GXCopyDisp(…, 0)`; that copy is also what clears the EFB). **Inference:** no CPU readback; no code was found reading copy destinations on the CPU. Verify `HyTexCapture_UpdateAll` (`text_80372610.c`, `HySystem_EndFrame`). *(Later: wrong for `HyTexCapture`, which copies the destination for the Cameratron photos; solved with `swv_gfx_copy_readback`.)* |
 | Copy filter, gamma, Y scale | aurora stubs (`GXFrameBuffer.cpp:203-230`) | fine |
 | Display-list size | aurora's DL encoding may be larger than the hardware's. The builder gives it 0x100000 bytes of scratch, then `IzAlloc32(rv)` + memcpy | fine as long as `GXEndDisplayList` returns aurora's size; assert `rv <= 0x100000` |
 | Direct GPU register writes | none besides the WG pipe. The game calls neither `GXSetMisc`, `GXPeek*`/`GXPoke*` nor `GXSetDrawSync`. `GXInit(fifo, size)` gets a game buffer (`IzVideo_Init`), which aurora ignores |

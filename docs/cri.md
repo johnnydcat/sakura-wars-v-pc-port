@@ -12,7 +12,7 @@ platform/cri/
   include/swv/cri.h        host side: disc root, audio pull, server control, hooks
   include/swv/cri_api.h    the game-facing CRI API (C linkage)
   include/swv/cri_codec.h  stand-alone ADX / AFS / SFD decoders, YUV->RGBA (tools, tests)
-  src/                     implementation (see "Design")
+  src/                     implementation (see "Design"); chunk_repair.cpp: section 3, last item
   third_party/pl_mpeg/     MPEG-1 video decoder
 tools/cri_test/            test tool (decodes real disc files)
 ```
@@ -93,7 +93,8 @@ disc access went through the gcCi/mfCi/ROFS devices of CVFS.
 ## 3. Design
 
 * **Paths** (`cri_core.cpp`). Game paths are relative to a root set with `swv_cri_set_root`
-  (default: `$SWV_DISC_ROOT`, else `.`). The root is the directory that **contains** `DISK1`, i.e. an
+  (default: `$SWV_DISC_ROOT`, else `.`; the game executable always sets it, from `--data` / `SWV_DATA` /
+  `sakurawars5.ini`, so the variable matters only for stand-alone tools). The root is the directory that **contains** `DISK1`, i.e. an
   extracted disc's `DATA/files`. A `dev:` prefix is stripped and `\` becomes `/`. If the exact path
   doesn't exist, a case-insensitive lookup runs. Results are cached.
 * **ADX** (`adx.cpp`). Header parser (v3/v4 loop info); block decoder with the CRI prediction
@@ -132,6 +133,13 @@ disc access went through the gcCi/mfCi/ROFS devices of CVFS.
   game computes `ncount * 1000 / tscale` in 32 bits.
 * Work areas passed by the game (`ADXT_Create`, `mwPlyCalcWorkCprmSfd` and `MWSFD_CRPRM.work`) are not
   used. Buffers are allocated internally, and `mwPlyCalcWorkCprmSfd` asks for only 0x40 bytes.
+* **Chunk-alignment repair** (`chunk_repair.cpp`, called from `File::open` in `cri_core.cpp`; added for the
+  fan undub image, `docs/deviations/README.md` entry 5). A file whose size is not a multiple of 16 and that
+  starts with a chunk header is read whole; zero padding is put back behind each GTPA chunk that starts
+  aligned and ends unaligned, the sizes and offset tables of the enclosing chunks are adjusted, and the result
+  is served from memory if every chunk of it is aligned (log line `[cri] …: chunk alignment repaired`). It
+  changes no retail file and no file of an undub image built with the corrected kit. This is the right layer
+  because the game reads all its data files through ADXF (section 1).
 
 ## 4. Threading model
 
@@ -153,7 +161,8 @@ disc access went through the gcCi/mfCi/ROFS devices of CVFS.
   only for copies and mixing, never for I/O or decoding). The server refills the rings.
 * Status reads (`ADXT_GetStat`, `ADXF_GetStat`, `mwPlyGetStat`) are atomics and never wait for the
   server.
-* **No audio backend yet:** if `swv_cri_audio_pull` hasn't been called for 0.25 s, the server drains the
+* **Without an audio backend** (the stand-alone tools; the game pulls through `platform/snd`'s SDL3 stream,
+  `docs/sound.md`): if `swv_cri_audio_pull` hasn't been called for 0.25 s, the server drains the
   voices in real time. Sounds still reach PLAYEND and movies still advance, so the game doesn't hang
   waiting for a voice line to finish during bring-up without sound.
 * Callbacks: `ADXM_SetCbErr`'s function is called from the thread that hit the error (the server for
@@ -197,16 +206,16 @@ cri_test movie $R DISK1/MOVIE/mv2000.sfd,DISK1/MOVIE/mv2001.sfd out 3 60
 
 ## 6. Remaining gaps and notes for other workstreams
 
-* **Decomp bug to fix (workstream A):** `MlSfdControl_Pause` (`text_803B1DF0.cpp`) is declared with one
+* **Decomp bug to fix (workstream A; fixed since under `TARGET_PC`, as proposed here):** `MlSfdControl_Pause` (`text_803B1DF0.cpp`) is declared with one
   parameter and calls `mwPlyPause(temp)` without the switch argument. On PPC the caller's `r4` passed
   through (`gnk_ms_manager.cpp` calls `MlSfdControl_Pause(h, sw)`); on x86 the argument would be stack
   garbage. Give it `(S803B25D8 *arg0, s32 sw)` and call `mwPlyPause(temp, sw)`. The other local
   prototypes (`s32` for handles, extra or missing `void` parameters such as `fn_80229AA0(s32)`) are
   harmless under cdecl.
-* **Texture path (workstream F):** movie frames are GX_TF_RGBA8 tiles in game memory that change every
+* **Texture path (workstream F; done, `docs/gfx_bridge.md` "Textures: invalidation"):** movie frames are GX_TF_RGBA8 tiles in game memory that change every
   frame behind the same texture (`HyTexUnit_SetMemoryRef` + `DCFlushRangeNoSync`). The GX layer has to
   re-upload such textures when the game flushes them (or each frame for this surface).
-* **Audio backend (SDL3):** call `swv_cri_audio_set_rate(device_rate)` before playback, and then
+* **Audio backend (SDL3; done in `platform/snd/src/snd_sdl.cpp`):** call `swv_cri_audio_set_rate(device_rate)` before playback, and then
   `swv_cri_audio_pull` from the stream callback. The resampler is a cubic interpolator (about 35 dB
   against a high-quality resample on 44.1 → 48 kHz BGM). If that is not good enough, open the device at
   44.1 kHz for BGM-heavy scenes or use SDL3's per-stream resampling (a per-voice stream API would be a
@@ -215,10 +224,12 @@ cri_test movie $R DISK1/MOVIE/mv2000.sfd,DISK1/MOVIE/mv2001.sfd out 3 60
   `ROFS_IsExistFile` checks the host file.
 * AHX audio, MPEG-2 video, alpha movies, ADX encryption, ADX types 2/4, 3+ channel ADX and nested AFS
   partitions are not implemented. None of them occurs on this disc.
-* Not exercised yet by a running game: `mwPlyStartFnameLp` / `mwPlySetLpFlg(1)` looping, `StartMem`
+* Not exercised by the stand-alone tests: `mwPlyStartFnameLp` / `mwPlySetLpFlg(1)` looping, `StartMem`
   sources, pause and resume during movies (implemented, but only seamless, single, video-only and
-  threaded playback were tested), and Windows (written for MinGW/MSVC: `_fseeki64`, `std::thread`,
-  `std::filesystem`, but there is no Windows toolchain here to build it).
+  threaded playback were tested). The running game has since played movies, BGM and voices through this
+  library on Linux (`docs/bringup.md`); which of these three paths it takes was not recorded. Windows: the
+  library builds with clang-cl and runs in the game under Wine (`docs/windows_build.md`); not run on real
+  Windows.
 * `fn_8022FEB0`'s global and the SFD condition 0x3D are stored and returned but have no effect.
   `ADXT_SetOutBalance`, `ADXT_SetSvrFreq` and similar tuning calls are accepted and ignored.
 * `fn_80249608` (ADXM_ShutdownThrd) does not stop the server, because mwPly and ADXF use it too. The host

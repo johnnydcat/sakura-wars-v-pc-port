@@ -7,6 +7,12 @@ mixes the CRI replacement (`swv_cri_audio_pull`) into the same output. Tests: `t
 Two changes outside `platform/snd` are needed before the game links against it. They are in A2's area
 (section 3).
 
+Later state (2026-11-27): both changes are made (`SWV_GAME_EXCLUDED_TUS` in `cmake/game.cmake`; the three call
+sites in the decomp under `TARGET_PC`), and the game plays its sound effects, BGM, voices and movie audio
+through this library (`docs/bringup.md`). `SWV_TRACE=audio` prints the output peak level once per second.
+On Windows the library builds with clang-cl (`snd_file.cpp` has a `std::filesystem` path) and opens a
+WASAPI device under Wine; not run on real Windows.
+
 ## 1. Design
 
 nw4r::snd is **replaced** by a thin wave-sound player, not compiled (option B in platform_spec §5). The
@@ -85,7 +91,7 @@ The A2 vtable change does not matter here. The game never makes virtual calls in
 the replacement has no vtables in game memory. Everything game-visible is a POD field or a pointer.
 `swv_snd` is i686-only, because it stores host pointers in 4-byte game slots (static_assert).
 
-## 3. Needed outside platform/snd (A2: `cmake/game.cmake`, decomp `pc-port`)
+## 3. Needed outside platform/snd (A2: `cmake/game.cmake`, decomp `pc-port`) — both done since
 
 1. **Drop the nw4r::snd m2c TUs from `swv_game`**: `text_80293760` (AxManager), `text_8029B7C0`,
    `text_8029D120`, `text_8029F370`, `text_802A2530`, `text_802A4370`, `text_802A6A80`, `text_802A6DE0`,
@@ -258,13 +264,13 @@ snd_test play   R 11 3151 14      # plays on the default device
 ## 7. Open problems
 
 1. **The A2 items in section 3** (drop the 12 TUs, fix IsLoadedGroup and the SetVolume float). The game does
-   not link correctly without them.
-2. Not tested inside the game yet (G). Watch the log for `LoadGroup ... sound heap full`, which would mean the
+   not link correctly without them. Done since.
+2. Not tested inside the game at the time of writing (G); it runs in the game now. Watch the log for `LoadGroup ... sound heap full`, which would mean the
    heap accounting differs from nw4r's, and for `StartSound(...)` errors.
 3. The AX callback runs at the audio-callback rate (about 21 ms), not every 3 ms. The game's callback only calls
    MIXUpdateSettings, so this is harmless; anything else registered later would see the same cadence.
 4. Surround/DPL2 output modes are mixed as stereo. The game switches DPL2 to stereo anyway.
-5. Windows (H): `snd_file.cpp` uses `dirent`/`strcasecmp`/`fseeko`. MinGW has them; MSVC would need small
-   replacements.
+5. Windows (H): `snd_file.cpp` used `dirent`/`strcasecmp`/`fseeko` only. It has an `_WIN32` path now
+   (`std::filesystem`, `_stricmp`) and builds with clang-cl (`docs/windows_build.md`).
 6. Latency: SDL picks the device buffer (1024 frames ≈ 21 ms here) plus up to one game frame before a
    started sound is heard (nw4r starts voices on the next Update as well).

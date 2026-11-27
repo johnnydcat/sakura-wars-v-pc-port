@@ -5,6 +5,12 @@ i386 binary.** It renders through Dawn's Vulkan backend on 32-bit RADV (Mesa
 26.2.6, RX 7900 GRE). PAD and KPAD/WPAD initialize and poll, and shutdown is
 clean.
 
+Later state (2026-11-27): this is the build the game uses (`build-g`, see `docs/bringup.md`); the statements
+below about what aurora lacks describe aurora itself, and the gaps are filled by `platform/gfx` (VI, the
+`GXWGFifo` redirection: `docs/gfx_bridge.md`), `platform/rvl` (OS threads, NAND, SC, DVD-on-files:
+`docs/rvl_platform.md`) and `platform/snd` (AX: `docs/sound.md`). There are four aurora patches now, see
+"Patches".
+
 ![smoke test, i686, Vulkan](img/aurora_smoke_i686.png)
 
 ## Layout
@@ -51,7 +57,7 @@ first configure. The build is **3 min 53 s wall** on `-j14` (49 CPU-minutes,
 |---|---|---|
 | `AURORA_RVL` | ON | Wii behaviour; adds `REVOLUTION=1` publicly |
 | `AURORA_DAWN_PROVIDER` | `vendor` (forced when 32-bit) | prebuilt Dawn exists only for 64-bit |
-| `AURORA_SDL3_PROVIDER` / `_LINKAGE` | `system` / `shared` (Linux), `package` (Windows) | lib32-sdl3 is shared only; Windows has an official x86 package |
+| `AURORA_SDL3_PROVIDER` / `_LINKAGE` | `system` / `shared` (Linux), `vendor` / `static` (Windows) | lib32-sdl3 is shared only; on Windows SDL3 is built from source and linked statically (the prebuilt `SDL3.dll` needs the VC++ redistributable) |
 | `AURORA_ENABLE_DVD` | OFF | needs nod (Rust). `rustup target list --installed` shows only `x86_64-unknown-linux-gnu`, so **i686 is not installed** and nothing was installed. Not needed: workstream E does DVD-on-files |
 | `AURORA_ENABLE_CARD` | ON | builds cheaply (GameCube memory card / kabufuda; not Wii NAND) |
 | `AURORA_ENABLE_THP` | OFF | the game uses Sofdec, not THP |
@@ -101,6 +107,9 @@ the binary.
    - `lib/system_info.cpp`: `sysinfo().totalram` must be multiplied by
      `mem_unit`. A 32-bit process on a 64 GiB box logged "Memory: 15 MiB".
      The patch also logs "Architecture: x86" instead of "Unknown". Cosmetic.
+3. Added later, not 32-bit specific: `aurora-0002-windows-x86.patch` (`docs/windows_build.md`),
+   `aurora-0003-exact-efb-copy-rect.patch` (EFB copies of a sub-rectangle, story-scene transitions) and
+   `aurora-0004-gamepad-b-on-east.patch` (`docs/controls.md`); see `docs/bringup.md`, Session 8.
 
 Dawn configure fixes (options, not patches): with the toolchain file,
 `CMAKE_CROSSCOMPILING` is true, and Dawn's `third_party/protobuf.cmake`
@@ -111,8 +120,8 @@ IR binary format (fuzzers and tools), so it is turned off together with
 How patches are applied: aurora patches are applied in place to the
 submodule by `swv_apply_patch()` during configure, using
 `git apply --check --reverse` first so the step is idempotent. As a result
-`git status` in `extern/aurora` shows the two modified files; that is
-expected. Dawn patches are applied by pre-declaring
+`git status` in `extern/aurora` shows the patched files as modified (nine
+with the four patches); that is expected. Dawn patches are applied by pre-declaring
 `FetchContent_Declare(dawn ... PATCH_COMMAND ...)` before aurora's own
 declaration (the first declaration wins; URL and ref come from aurora's
 `AuroraDependencyVersions.cmake`). One gotcha: the FetchContent source dir is
@@ -148,7 +157,10 @@ smoke: OK                              # exit code 0
 The run used X11 (`DISPLAY=:0.0`). The screenshot above was taken from the
 i686 binary with ImageMagick `import`. Nothing was tried on Wayland or
 headless: `AURORA_SURFACE_HEADLESS` plus `--null` should work without a
-display, but this was not tested without one. A 64-bit build of the same
+display, but this was not tested without one. (Later, with the game:
+`--null` still needs a window system, aurora rejects SDL's dummy video
+driver; automated runs use a headless weston, `tools/dev_runs/runheadless.sh`.)
+A 64-bit build of the same
 smoke test (using the prebuilt Dawn package) rendered identically.
 
 Harmless log line: `Device lost: Device was destroyed.` is logged as a

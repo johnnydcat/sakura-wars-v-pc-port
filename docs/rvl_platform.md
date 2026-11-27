@@ -6,6 +6,11 @@ save directory, SC, MEM heaps, the CodeWarrior runtime helpers and HBM stubs. Ev
 groups in `docs/unresolved_symbols.txt` is defined (see "Symbol coverage"). `tools/rvl_test`
 passes 151/151 checks, including 40 sequential and 28 parallel repeat runs.
 
+Later state (2026-11-27): the game runs on this layer (`docs/bringup.md`). Of the "Open problems" at the end,
+1 and 2 are fixed in the decomp under `TARGET_PC`, 3 is done (`swv/platform.h` declares the three functions),
+and the Windows paths of 6 build with clang-cl and run under Wine (`docs/windows_build.md`); real Windows is
+still untested.
+
 Build (from PORT):
 
 ```
@@ -114,8 +119,8 @@ variable notify. Semantics:
 - **Sleeping**: `OSSleepTicks` suspends the caller and a timer thread resumes it at the deadline
   (the SDK uses an alarm the same way). `OSSleepThread`/`OSWakeupThread` use priority-ordered queues.
   A sleep of `t << 32` ticks with a zero low word is treated as `t` (logged once): that is how the
-  m2c leftover `OSSleepTicks(0, t)` arrives on i386 (still present unguarded in
-  `auto/text_801F11C8.cpp`, which declares `OSSleepTicks(s32, s32)`).
+  m2c leftover `OSSleepTicks(0, t)` arrives on i386 (at the time still present unguarded in
+  `auto/text_801F11C8.cpp`, which declared `OSSleepTicks(s32, s32)`; fixed in the decomp since).
 - **Mutexes** with the SDK's priority inheritance (test: a priority-12 thread blocking on a mutex
   held by a priority-20 one raises the owner to 12; it drops back to 20 on unlock; order `lhuHe`),
   recursive counts, `OSTryLockMutex`, unlock-all on exit/cancel. `OSInitCond/OSWaitCond/OSSignalCond`.
@@ -170,7 +175,9 @@ and on non-Wii threads both are no-ops. DVD synchronous reads and DVD cancel wai
 ## DVD
 
 - Root: `swv_set_data_root(path)` (or `SWV_DATA_ROOT`), the directory that holds `DISK1/`.
-  `DVDInit` indexes it once.
+  `DVDInit` indexes it once. The game executable always sets it (`--data`, `SWV_DATA`, `sakurawars5.ini`),
+  so `SWV_DATA_ROOT` matters only for stand-alone tools. The game reads its data files through CRI's ADXF
+  (`docs/cri.md`), not through this API.
 - **Entry numbers follow the disc FST**: pre-order walk, root = 0, names sorted case-insensitively
   by their **upper-case** form (`_` sorts after letters). Checked against the disc's `sys/fst.bin`:
   all 3453 ASCII paths get the same entry numbers, 3455 entries on both sides (the one Shift-JIS
@@ -195,7 +202,7 @@ and on non-Wii threads both are no-ops. DVD synchronous reads and DVD cancel wai
 
 ## NAND, SC, HBM
 
-- NAND root: `swv_nand_set_root()`, else `$SWV_SAVE_DIR`, else `$XDG_DATA_HOME/SakuraWarsV`
+- NAND root: `swv_nand_set_root()` (the game's `--save DIR`), else `$SWV_SAVE_DIR`, else `$XDG_DATA_HOME/SakuraWarsV`
   (`~/.local/share/SakuraWarsV`), `%APPDATA%\SakuraWarsV` on Windows. The title home dir
   `/title/00010000/53414b45/data` is the root itself, so the game's `savefile.dat` and `banner.bin`
   keep their names; `/tmp` is `<root>/tmp` (emptied by `NANDInit`, as the Wii does at boot); other
@@ -207,7 +214,8 @@ and on non-Wii threads both are no-ops. DVD synchronous reads and DVD cancel wai
   the game's /tmp-then-move save relies on. `NANDCheckAsync` reports enough space.
   `NANDInitBanner` writes the Wii format (BE `WIBN`, flag, UTF-16BE comments).
 - SC: `SCInit`, `SCCheckStatus` (0), `SCGetLanguage` (1 English; `SWV_LANGUAGE` or
-  `swv_sc_set_language`), `SCGetAspectRatio` (1 = 16:9; `SWV_ASPECT`), `SCGetSoundMode` (1 stereo),
+  `swv_sc_set_language`, the game's `--lang N`), `SCGetAspectRatio` (1 = 16:9; `SWV_ASPECT`; the game never
+  calls it, so the value has no effect), `SCGetSoundMode` (1 stereo; `SWV_SOUND_MODE`),
   `SCGetProgressiveMode` (1), `SCGetEuRgb60Mode`, `SCGetScreenSaverMode`.
 - HBM: stubs. `HBMCalc` returns 0 and `HBMGetSelectBtnNum` returns `HBM_SELECT_HOMEBTN` (0), so when
   the player opens the menu the game's `GnkHbm` code immediately takes its "closed, back to the game"
@@ -232,7 +240,8 @@ exactly as on the Wii (the first block lands on 0x80760780).
   `__ptmf_test`/`__ptmf_cmpr` on the 12-byte CW PMF, `lbl_803C9750` (= `__ptmf_null`, 16 zero bytes),
   `__register_global_object`/`__destroy_global_chain` (not run at exit: the game never exits through
   main), `__cvt_fp2unsigned(double)` with CW saturation, 64-bit div/mod/shift/convert helpers.
-- `OSReport/OSVReport` (stdout; `SWV_OSREPORT=0` silences), `OSPanic/OSFatal` (abort), `OSRegisterVersion`.
+- `OSReport/OSVReport` (stdout; `SWV_OSREPORT=0` silences), `OSPanic/OSFatal` (abort), `OSRegisterVersion`
+  (logged with `SWV_OS_VERBOSE` set).
 - `OSSetResetCallback/OSSetPowerCallback`; `swv_os_press_power/reset()` queue them as interrupts
   (G: call on window close). `OSRestart/OSShutdownSystem/OSReturnToMenu/OSReturnToDataManager`
   call `swv_os_set_exit_handler`'s handler, default `exit(0)`.
@@ -292,7 +301,7 @@ Repeated 40 times sequentially and 28 times as parallel runs (16 and 12 at once)
 
 ## Open problems / requests
 
-1. **`__cvt_fp2unsigned` ABI (A2).** Its real signature takes a `double` (fp1), and that is what
+1. **`__cvt_fp2unsigned` ABI (A2; fixed since: the decomp declares it `(f64)` under `TARGET_PC`).** Its real signature takes a `double` (fp1), and that is what
    `libswv_rvl` implements. About 20 game TUs declare it with an **`f32`** parameter
    (`u8/s32/u32 __cvt_fp2unsigned(f32)`, e.g. `text_8002A794.cpp`, `text_800A8DE0.c`,
    `text_80205688.cpp`); on i386 those calls push 4 bytes instead of 8, so the function reads garbage.
@@ -300,11 +309,11 @@ Repeated 40 times sequentially and 28 times as parallel runs (16 and 12 at once)
    replace the calls with a cast. A few `__cvt_fp2unsigned();` calls with no argument (m2c dropped the
    implicit fp1: `text_80399D0C.c`, `text_80386300.c`, `text_803866D0.c`, `text_8039CDAC.c`,
    `text_80372610.c`, `text_8039ADDC.c`, `text_803914D0.c`) are broken on PC whatever we do.
-2. **`OSSleepTicks(0, t)` (A2)**: `auto/text_801F11C8.cpp` still has 5 unguarded split-argument calls
-   with an `(s32, s32)` prototype. Our heuristic makes them sleep `t` ticks, but they should be fixed
+2. **`OSSleepTicks(0, t)` (A2; fixed since under `TARGET_PC`)**: `auto/text_801F11C8.cpp` had 5 unguarded
+   split-argument calls with an `(s32, s32)` prototype. Our heuristic makes them sleep `t` ticks, but they should be fixed
    like the others.
-3. **Contract**: `swv_os_init()` (adopt the process main thread, start the dispatcher and timer) is
-   not in `swv/platform.h`; G must call it first on the main thread (it is in `swv/rvl.h`). Lazy
+3. **Contract** (done: all three are in `swv/platform.h` now): `swv_os_init()` (adopt the process main
+   thread, start the dispatcher and timer) was not in `swv/platform.h`; G must call it first on the main thread (it is in `swv/rvl.h`). Lazy
    adoption works but would adopt the wrong thread if a host thread made the first blocking OS call.
    Suggest adding it, `swv_sched_check()` and `swv_dvd_resolve()` to the contract.
 4. **IzThread free-after-finish race (Wii-faithful).** `IzThread_dtor` frees the 0x318-byte OSThread
@@ -314,7 +323,8 @@ Repeated 40 times sequentially and 28 times as parallel runs (16 and 12 at once)
 5. **Preemption latency**: wakeups from interrupt context take effect at the token holder's next check
    point. A long CPU loop without SDK calls (for example HyLoader chunk setup) delays a returning
    higher-priority thread; add `swv_sched_check()` in such loops if it causes hitches.
-6. **Windows**: the `VirtualAlloc`, thread and file paths are written but untested here; weak
+6. **Windows**: the `VirtualAlloc`, thread and file paths were written without a Windows toolchain;
+   since built with clang-cl and run under Wine (`docs/windows_build.md`), not on real Windows. Weak
    aliases are ELF-only (on Windows, keep aurora's duplicates out of the link). The exe needs
    `/LARGEADDRESSAWARE`.
 7. Not implemented: ARC (U8 archives; used only by HBM, which is stubbed), CNT, OSFatal's screen,

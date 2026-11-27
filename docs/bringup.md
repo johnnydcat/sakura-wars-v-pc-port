@@ -4,6 +4,42 @@ Running log of the PC bring-up of the real executable (`sakurawars5`): each cras
 fix and the layer, and the milestones reached. Screenshots contain game art and are kept only in the session
 scratchpad, never in the repo.
 
+## Index
+
+The log is chronological and earlier sections are not rewritten: where a later section fixes or replaces
+something, the later section is right. The current state of the whole game is the coverage table in
+"Session 10 — cov"; `docs/PLAN.md` has a short status.
+
+- [Build and run](#build-and-run): build commands, data root, basic options and trace switches
+- [PC entry (`src/main/main.cpp`)](#pc-entry-srcmainmaincpp)
+- [Link](#link)
+- [Milestones](#milestones): boot to the end of episode 2 (sessions 1-3)
+- [Fixed: 3D-model UI was invisible (second session)](#fixed-3d-model-ui-was-invisible-second-session)
+- [Other open issues](#other-open-issues): as of session 3
+- [Bugs fixed (by category)](#bugs-fixed-by-category)
+- [Tools added](#tools-added)
+- [Check tools (end of session 3)](#check-tools-end-of-session-3)
+- [Fixed: ADV message window missing after New Game (stale EFB copy)](#fixed-adv-message-window-missing-after-new-game-stale-efb-copy)
+- [First SLG battle (dev route, `--sequence`)](#first-slg-battle-dev-route---sequence)
+- [Fifth pass: collapsed SLG models, autobattle, stack-local scan](#fifth-pass-collapsed-slg-models-autobattle-stack-local-scan)
+- [Session 6 (interrupted)](#session-6-interrupted): mid-battle event hang, B in lock-on
+- [Session 7](#session-7): first battle playable to the end, headless runs
+- [Session 8 — ai](#session-8--ai): CPU units never attacked
+- [Session 8 — r2d](#session-8--r2d): 2D rendering reports: palettes, aspect ratio, transitions, tile seams
+- [Session 8 — r3d (3D battle rendering: booster flames, afterimage flash, reflectivity)](#session-8--r3d-3d-battle-rendering-booster-flames-afterimage-flash-reflectivity)
+- [Session 8 — inp (Options softlock, gamepad)](#session-8--inp-options-softlock-gamepad)
+- [Session 8 — wavy ("wavy horizontal line across the centre" of the cockpit CGs)](#session-8--wavy-wavy-horizontal-line-across-the-centre-of-the-cockpit-cgs)
+- [Session 8 — radio (radio-effect portraits: no bug, the PC picture equals the Wii's)](#session-8--radio-radio-effect-portraits-no-bug-the-pc-picture-equals-the-wiis)
+- [Session 8 — ep2 (episode 2 bring-up: Cameratron, free-movement map, sanitizer pass)](#session-8--ep2-episode-2-bring-up-cameratron-free-movement-map-sanitizer-pass)
+- [Session 8 — b2 (battle 2002, end of episode 2)](#session-8--b2-battle-2002-end-of-episode-2): the first-turn stall, fixed
+- [Session 9 — ep3 (episode 3 to the end by scouts: ADV input screens, pointer, four decomp fixes)](#session-9--ep3-episode-3-to-the-end-by-scouts-adv-input-screens-pointer-four-decomp-fixes)
+- [Session 9 — dref (PC against Dolphin, like for like; results-screen question)](#session-9--dref-pc-against-dolphin-like-for-like-results-screen-question)
+- [Session 10 — win (Windows build refresh, portable screenshots, packaging)](#session-10--win-windows-build-refresh-portable-screenshots-packaging): screenshots without ImageMagick from here on
+- [Session 10 — inst (the release artifact: an installer that builds the game from the user's disc image)](#session-10--inst-the-release-artifact-an-installer-that-builds-the-game-from-the-users-disc-image)
+- [Session 10 — cov (game-wide coverage: win cheat, Continue / Load / options, bosses under ASan)](#session-10--cov-game-wide-coverage-win-cheat-continue--load--options-bosses-under-asan): coverage table of every game sequence
+- [Session 10 — undub (the fan undub image: battle crash, movie subtitles)](#session-10--undub-the-fan-undub-image-battle-crash-movie-subtitles): ends with the rebuilt undub image
+- [Session 11 — key (the installer no longer contains the Wii common key)](#session-11--key-the-installer-no-longer-contains-the-wii-common-key)
+
 ## Build and run
 
 ```sh
@@ -1863,3 +1899,27 @@ the user's `SakuraWarsV_Undub.iso` replaced: old SHA-1 `6b6a95e9…` (defective)
 new image: Dolphin with MMU on starts battle 2001 without error; the PC game logs no
 `chunk alignment repaired` line (the repair in `platform/cri/src/chunk_repair.cpp` stays for images built with
 the first kit). `fix_alignment.py` in the undub repo turns an old image into the new one without the PS2 discs.
+
+## Session 11 — key (the installer no longer contains the Wii common key)
+
+Decision (user): the installer must ask for the Wii common key, as the undub kit's `fix_alignment.py` does; the
+key must not be in the repository, the artifacts, logs, docs or test scripts in any form. Details:
+`docs/installer.md`, section 3 "The Wii common key" and "Session 11" under Results.
+
+- `installer/src/disc.c` has no key any more. `disc_open` reads the unencrypted headers only; `disc_unlock`
+  takes the key from the caller, decrypts the title key and requires the partition's boot header to decrypt to
+  the disc's game ID.
+- `swv-install` takes the key from `--common-key HEX32`, `--common-key-file PATH`, `WII_COMMON_KEY`,
+  `common-key.bin` / `common-key.txt` next to the program, or a prompt with hidden input (terminal; on Windows
+  the console window, also after a double-click). It checks it against the SHA-256 in
+  `installer/src/key_fingerprint.h` before any work and never stores, prints or logs it. No key and no
+  terminal: exit code 1 with the list of ways.
+- `installer/keyscan.py` + `installer/src/keyscan.c`: a scan that finds the key in files without knowing it
+  (hash of every 16-byte window and of every text spelling against the fingerprint; self test on a random
+  value each run). Modes `tree`, `history`, `paths`. `installer/package.py` runs it over everything it ships
+  and fails on a hit.
+- Both artifacts rebuilt and tested (Linux natively, Windows under Wine) with every input method, a wrong key
+  and no key. The working tree and both artifacts scan clean.
+- **Open, before the first push:** the key is still in the git history, in the commits that contain the
+  earlier `installer/src/disc.c` (`python3 installer/keyscan.py history` lists them). That history has to be
+  rewritten; it was not done in this session.
