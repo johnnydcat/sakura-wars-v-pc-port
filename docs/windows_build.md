@@ -1,12 +1,16 @@
 # 32-bit Windows build (workstream H)
 
-Status (2026-11-25): **the whole port builds for `i686-pc-windows-msvc` with clang-cl + lld-link, cross-compiled
-from Linux against an xwin splat, and runs under wine 11.21.** `sakurawars5.exe` (PE32, i386,
-`LARGE_ADDRESS_AWARE`, image base 0x400000) maps MEM1/MEM2 at 0x80000000/0x90000000, renders through Dawn's
-Vulkan backend (winevulkan → RADV) at 59.9 fps, and with the bring-up input script reaches the same point as the
-Linux build: wrist strap → save prompt (save created) → SEGA logo → opening movie (Sofdec, subtitles) → title
-(BGM 28) → main menu (BGM 4) → New Game → first ADV scene with text (BGM 46). `tools/rvl_test`: 150 checks
-passed, 0 failed under wine.
+Status (2026-11-26, refreshed against main `0d28a0b` + working tree): **the whole port builds for
+`i686-pc-windows-msvc` with clang-cl + lld-link, cross-compiled from Linux against an xwin splat, with no source
+change needed since the first Windows build except the ones listed under "Refresh" below, and runs under wine
+11.22.** `sakurawars5.exe` (PE32, i386, `LARGE_ADDRESS_AWARE`, image base 0x400000) maps MEM1/MEM2 at
+0x80000000/0x90000000 and renders through Dawn's Vulkan backend (winevulkan → RADV). With
+`--autostart 600 --autobattle --god --attack 10 --sequence 2001` it goes through the logos, title, New Game, the
+first battle's story scenes (message windows, portraits, event CGs, LIPS choice) and into the battle tutorial
+(3D mechs, HUD) in 9000 frames, the same scenes as the Linux build in a like-for-like run; the screenshots of
+static screens are pixel-identical to the Linux build's (ImageMagick `compare -metric RMSE`: 0).
+
+**It has never been run on real Windows.** See "Not verified without a real Windows machine" at the end.
 
 ## Cross build from Linux (the working steps)
 
@@ -25,11 +29,24 @@ cmake -S . -B build-win32 -G Ninja -DCMAKE_BUILD_TYPE=Release \
 ninja -C build-win32 sakurawars5        # or `all` (adds tools/rvl_test)
 ```
 
-Output in `build-win32/`: `sakurawars5.exe` (7.8 MB), `webgpu_dawn.dll` (12.6 MB, Dawn is built shared on
-Windows, aurora's default), `SDL3.dll` (2.4 MB, aurora's prebuilt `SDL3-windows-x86` package). The DLLs are
-copied next to the exe by aurora's `aurora_copy_runtime_dlls()`. The CRT is linked statically (`/MT`), so no
-VC++ redistributable is needed. Imports: SDL3, webgpu_dawn, KERNEL32, ole32, OLEAUT32, ntdll, dxgi, USER32,
-SHELL32, IMM32.
+Output in `build-win32/`: `sakurawars5.exe` (10.5 MB) and `webgpu_dawn.dll` (12.6 MB, Dawn is built shared on
+Windows, aurora's default; copied next to the exe by aurora's `aurora_copy_runtime_dlls()`). That is all that
+has to be shipped. The CRT is linked statically (`/MT`) and so is SDL3 (built from source: `cmake/aurora.cmake`
+sets `AURORA_SDL3_PROVIDER=vendor`, `AURORA_SDL3_LINKAGE=static` on Windows), so no VC++ redistributable is
+needed. Imports of the exe (`llvm-objdump -p`): webgpu_dawn.dll, KERNEL32, USER32, GDI32, ADVAPI32, SHELL32,
+ole32, OLEAUT32, ntdll, dxgi, WINMM, SETUPAPI, IMM32, VERSION; of webgpu_dawn.dll: KERNEL32/USER32 and
+`api-ms-win-core-*` only. Loaded at run time by Dawn: `d3d12.dll`/`d3d11.dll`/`d3dcompiler_47.dll` (Windows) or
+`vulkan-1.dll` (GPU driver).
+
+(Until 2026-11-26 the build used aurora's prebuilt `SDL3-windows-x86` package. Its `SDL3.dll` imports
+`VCRUNTIME140.dll`, which a clean Windows does not have: the earlier "no redistributable needed" was wrong for
+that DLL. `-DAURORA_SDL3_PROVIDER=package -DAURORA_SDL3_LINKAGE=shared` still selects it; a build dir switched
+from one to the other keeps a stale `SDL3.dll` / `libpng16.dll`, which is why `tools/package_windows.sh` ships
+what the import tables name, not every DLL it finds.)
+
+For a build meant for other people pass `-DSWV_DEFAULT_DATA_ROOT=` (empty), as above without the personal path,
+and build in a directory whose path you do not mind publishing: Dawn's diagnostics embed the source file names
+(`__FILE__`, about 300 strings in `webgpu_dawn.dll`); the packaging script reports them.
 
 Time and size: configure about 60 s the first time (Dawn fetch), a full build about 5 min on 16 threads
 (2216 ninja steps); `build-win32/` is 1.8 GB.
@@ -108,6 +125,8 @@ Results (wine 11.21, new WoW64 mode, RX 7900 GRE):
 | `SWV_BACKEND=d3d11` | wined3d: Dawn creates the adapter and device, then a page fault inside a wine DLL (read of `0x64657869`); not investigated. On real Windows D3D11/D3D12 are the normal path |
 | `SWV_BACKEND=vulkan` | works, without the failed D3D12 attempt |
 
+(Table: first Windows build, wine 11.21. The refresh below repeats it.)
+
 Boot log: `[boot] aurora backend 4, window 640x480`, `Mem1:80760720 817E3840 1083120 16MB`,
 `(CMLS)/GameFileCreate > Success`, `GnkMsPlayBGM Id[28]` (title), `Id[4]` (menu),
 `MARS:Script :0x90020980-0x900a097f`, `GnkMsPlayBGM Id[46]` (first ADV scene). Same input script as
@@ -115,8 +134,80 @@ Boot log: `[boot] aurora backend 4, window 640x480`, `Mem1:80760720 817E3840 108
 Also logged (not compared with a Linux run): `ROFS work is not enough` (ROFS images are not used, `cri.md`)
 and `[GnuFile][War]Cache write error`.
 
-`--screenshot` uses ImageMagick `import` on the SDL X11 window and does not work for a Windows build; capture the
-wine desktop window from the host instead (`xprop -root _NET_CLIENT_LIST`, then `import -window <id>`).
+### Refresh of 2026-11-26
+
+Wine 11.22, the headless weston + Xwayland display of `tools/dev_runs/runheadless.sh`, the virtual desktop as
+above, `SWV_BACKEND=vulkan SDL_AUDIODRIVER=dummy`, exe copied out of the build dir:
+
+```sh
+script -qec "wine ./sakurawars5.exe --data /path/to/files --frames 9000 --screenshot-every 150:/path/shots \
+             --autostart 600 --autobattle --god --attack 10 --sequence 2001" /dev/null
+```
+
+| Checked under wine | Result |
+|---|---|
+| battle + story rendering | 9000 frames, exit 0; contact sheet shows the same scenes as the Linux run (logos, title, New Game, Liberty Island intro, message windows with portraits, cockpit event CGs, LIPS choice, battle tutorial with HUD) |
+| screenshots (`--screenshot`, `--screenshot-every`) | work (new portable implementation, below); frame 150/200 is byte-for-byte the Linux picture |
+| audio init | with the real driver: `[snd] audio: Speakers (PulseAudio Output), device 48000 Hz 2 ch, buffer 480 frames (driver wasapi)`. Only device open + 240 silent frames were run with it; the long run used SDL's dummy driver |
+| save data | `%APPDATA%\SakuraWarsV\savefile.dat` + `banner.bin` created (in the prefix: `drive_c/users/NAME/AppData/Roaming/SakuraWarsV`) |
+| data root | `--data /unix/path`, `sakurawars5.ini` next to the exe with `data=Z:\...` while started from another directory, and the "not found" path (exit 1; dialog suppressed with `SWV_NO_DIALOG=1`) |
+| `backend=vulkan` in `sakurawars5.ini` | goes straight to Vulkan, no D3D12 attempt |
+| gamepad code path | SDL's joystick subsystem starts and the bridge reports `[input] startup: gamepads: none`; no controller was attached |
+| `SWV_BACKEND=d3d12` | as before: `D3D12 create fence handle failed with E_NOTIMPL` (vkd3d), aurora then falls back to Vulkan |
+| `SWV_BACKEND=d3d11` | now gets further than before: device created, then `FXC compile failed with error: E_FAIL` (wine's built-in `d3dcompiler_47` cannot compile Tint's HLSL). Says nothing about real Windows, whose FXC is the real one |
+
+### Screenshots
+
+`--screenshot F:PATH`, `--screenshot-every N:DIR[:FROM]` and F8 no longer use ImageMagick `import` on an X11
+window. `swv_gfx_screenshot()` (`platform/gfx/src/screenshot.cpp`) reads the frame back from the GPU: at the
+game's `GXCopyDisp` (the EFB is then the picture about to be shown) it calls aurora's
+`AuroraReadbackCaptureColor`, collects the RGBA8 result a few frames later and writes the PNG on a helper thread
+with the vendored `stb_image_write.h` (public domain, `platform/gfx/third_party/stb/`, copied from Dawn's
+`third_party/glfw3/src/deps`). The same code on Linux and Windows, every backend except Null. The picture is the
+game's 4:3 frame at the internal render resolution (640x480 times the integer render scale), without window
+borders or letterbox bars, and it no longer matters whether the window is covered or minimised. `--frames N`
+waits for outstanding screenshots before exiting.
+
+Compared with the old method on Linux (same binary before/after, headless display, 640x480 window): static
+frames are pixel-identical (`compare -metric RMSE` = 0 for frames 150, 300, 450, 750); in a fade, the new
+`frame_00600.png` equals the old method's frame 600 exactly, while the old method's own frame 599 was the
+picture of frame 598, i.e. `import` lagged by up to a frame or two and the new files are the frame they are named
+after. The `import` path was removed.
+
+## Where the Windows build keeps things
+
+| What | Where | Override |
+|---|---|---|
+| game data (read only) | nowhere by default in a release build (`-DSWV_DEFAULT_DATA_ROOT=`) | `--data DIR`, `SWV_DATA`, `data=DIR` in `sakurawars5.ini` (working directory, then next to the exe) |
+| save data (the Wii's NAND save: `savefile.dat`, `banner.bin`, `tmp/`) | `%APPDATA%\SakuraWarsV` (roaming profile; `platform/rvl/src/nand.cpp`) | `--save DIR`, `SWV_SAVE_DIR` |
+| aurora settings and caches (`input.json`, `imgui.ini`, `pipeline_cache.db`, `dawn_cache.db`) | `%APPDATA%\Sakura Wars V` (`SDL_GetPrefPath`) | none |
+| F8 screenshots | working directory (`sakurawars5_NNN.png`, never overwrites) | |
+
+Linux: `$XDG_DATA_HOME/SakuraWarsV` or `~/.local/share/SakuraWarsV` for saves, `~/.local/share/Sakura Wars V`
+for aurora's files.
+
+With no data root, the Windows exe shows a message box that says how to write `sakurawars5.ini` (started from
+Explorer, the console closes before the log line can be read).
+
+## Packaging
+
+```sh
+tools/package_windows.sh [BUILD_DIR [OUT_DIR]]   # default build-win32 -> dist/SakuraWarsV-windows-x86/
+tools/package_linux.sh   [BUILD_DIR [OUT_DIR]]   # default build       -> dist/SakuraWarsV-linux-i686/ (+ .tar.gz)
+```
+
+`dist/` is gitignored. Both write `README.txt` (how to extract your own disc and point the program at it, where
+saves go, controls summary, options, pointer to the deviations list), `CONTROLS.md`, `DEVIATIONS.md` (text of
+`docs/deviations/README.md` without its picture), aurora's licence and `sakurawars5.ini.example`. No game data
+and no game art: the scripts refuse to finish if a disc image, picture, save file or game asset is in the
+output. The Windows script follows the import tables of the exe and of every DLL it copies: a DLL that is
+neither a Windows system DLL nor next to the exe is an error, and so is any import of the VC++ runtime DLLs; it
+also checks `LARGE_ADDRESS_AWARE` and i386. The Linux script ships the stripped executable only and lists the
+32-bit libraries and the 32-bit Vulkan driver packages the user needs. Both report strings in the binaries that
+contain the builder's home directory.
+
+The packaged Windows folder was run under wine from its own directory with only a `sakurawars5.ini`
+(`data=`, `backend=vulkan`): boots and renders.
 
 ## CI (`.github/workflows/build.yml`, untested until pushed)
 
@@ -150,3 +241,54 @@ In an x86 developer prompt: `cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release 
   freetype, sqlite, zstd, fmt, xxhash, abseil and imgui are built from source. `wbemuuid.lib`, `comsuppw.lib`,
   `ntdll.lib` and `DXGI.lib` (aurora's `system_info.cpp`) are all in the xwin splat.
 - xwin's x86 support is "not fully tested" upstream; with the toolchain fixes above it worked as is.
+
+## Refresh: what changed in the tree for Windows (2026-11-26)
+
+Everything added to the port between the first Windows build and main `0d28a0b` (aurora patches 0003/0004,
+viewport fit and integer render scale, EFB-copy readback, gamepad handling, cheats / hotkeys / autoplay, the
+decomp fixes) compiled for `i686-pc-windows-msvc` unchanged: 0 errors in 941 ninja steps. POSIX-only pieces were
+already guarded (`SIGUSR1` dump: `#ifndef _WIN32`). Changes made in the refresh:
+
+| File | Change |
+|---|---|
+| `platform/gfx/src/screenshot.cpp` (new), `gx_bridge.cpp`, `vi.cpp`, `bridge.hpp`, `include/swv/gfx.h`, `CMakeLists.txt`, `third_party/stb/stb_image_write.h` | portable screenshots (above) |
+| `src/main/main.cpp` | screenshots through `swv_gfx_screenshot` (requested one frame ahead so the file is the frame it is named after); `--frames` waits for pending screenshots; F8 does not overwrite existing files; `backend=` in `sakurawars5.ini`; Windows message box when the data root is missing (`SWV_NO_DIALOG` suppresses it) |
+| `cmake/aurora.cmake` | Windows: SDL3 from source, static (no `SDL3.dll`, no `VCRUNTIME140.dll`) |
+| `tools/package_windows.sh`, `tools/package_linux.sh`, `tools/package_common.sh` (new), `.gitignore` (`/dist/`) | packaging |
+
+The existing build directory was reused by removing its `CMakeCache.txt` and configuring it with `-S` pointing at
+the main tree: the FetchContent sources and Dawn's objects stay valid (same absolute paths), so only aurora, the
+platform layers and the game were recompiled.
+
+## Not verified without a real Windows machine
+
+Everything above ran under wine on Linux. Only real Windows can confirm:
+
+1. **That it starts at all**: the PE loader honouring the fixed image base with `/LARGEADDRESSAWARE`, and
+   `VirtualAlloc` getting exactly 0x80000000 and 0x90000000 (MEM1/MEM2). On 64-bit Windows a large-address-aware
+   32-bit process has 4 GB and these ranges are normally free, but injected DLLs (antivirus, overlays, GPU
+   driver user-mode parts) can land there before the constructor in `mem_map.cpp` runs. On 32-bit Windows the
+   addresses are kernel space unless booted with 3 GB user space, and even then 0x90000000 is tight: treat 32-bit
+   Windows as unsupported until tried.
+2. **Direct3D 12 and Direct3D 11**, the backends aurora picks first on Windows: device creation, FXC
+   (`d3dcompiler_47.dll`) compiling every shader Tint generates for the game's TEV configurations (compile time,
+   stutter, FXC limits), presentation, the EFB-copy and screenshot readback paths. Under wine neither backend
+   gets as far as drawing. `backend=vulkan` in `sakurawars5.ini` is the fallback that was tested.
+3. **Vulkan with Windows drivers** (NVIDIA / AMD / Intel 32-bit ICDs through `vulkan-1.dll`); wine used the Linux
+   RADV driver.
+4. **Audio through real WASAPI**: device open works under wine; latency, sample-rate conversion, device changes
+   and the sound of a whole session were not listened to on Windows (nor under wine: the long run was silent).
+5. **Input**: gamepads through XInput / DirectInput / GameInput / HIDAPI (hot-plug, the B-on-East mapping), the
+   mouse pointer mapping with Windows DPI scaling, IME / keyboard layouts. No device was attached under wine.
+6. **Window behaviour**: high-DPI displays (aurora's framebuffer size against the window size and the integer
+   render scale), resizing, fullscreen, minimise / restore (surface loss), focus loss, multiple monitors,
+   closing the window (routes to the game's power callback).
+7. **Timing**: `VIWaitForRetrace` pacing with the Windows timer resolution (`sleep_for` of 1-15 ms granularity),
+   Win32 thread scheduling of the emulated Wii threads (`os_sched.cpp`), frame pacing with a compositor.
+8. **Files**: `%APPDATA%` with non-ASCII user names (paths go through the ANSI code page: `fopen`,
+   `GetModuleFileNameA`), data on other drives / long paths / read-only media, the case-insensitive directory
+   scan in `snd_file.cpp`, antivirus slowing the many small reads.
+9. **A clean machine**: that no DLL beyond Windows' own is needed. The import tables say so (checked by the
+   packaging script), but only a Windows install without developer tools proves it.
+10. **A native Windows build** (clang-cl in an x86 developer prompt, as described above) and the CI workflow.
+11. Anything longer than the first battle's opening: later episodes were played on Linux only.

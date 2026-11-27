@@ -15,8 +15,8 @@ build-g/sakurawars5 [--data DIR] [--save DIR] [--frames N] [--screenshot F:PATH]
 
 * Data root: `--data DIR`, else `$SWV_DATA`, else `data=` in `sakurawars5.ini` (working directory or next to the
   executable), else the CMake cache value `SWV_DEFAULT_DATA_ROOT` (default `../SakuraWarsVWii/DATA/files`).
-* `--frames N` exits after N presented frames; `--screenshot F:PATH` / `--screenshot-every N:DIR` save the window
-  (ImageMagick `import`, X11); `--input 2500:a:8` holds Wii Remote A from frame 2500 for 8 frames (names `a b 1 2
+* `--frames N` exits after N presented frames; `--screenshot F:PATH` / `--screenshot-every N:DIR` save the game
+  picture (GPU readback since Session 10 — win; before that ImageMagick `import` of the X11 window); `--input 2500:a:8` holds Wii Remote A from frame 2500 for 8 frames (names `a b 1 2
   plus minus home up down left right z c`, joined with `+`, or a hex KPAD mask). Together they make headless-ish
   automated runs: `--frames 4200 --input 2500:a:8 --screenshot-every 300:/tmp/shots`.
 * `SWV_TRACE=input` logs KPAD reads whose buttons change, `SWV_TRACE=gx` prints a 120-frame draw summary
@@ -1525,3 +1525,246 @@ shows in the block means), so this is a hypothesis, not a root cause.
 `GXSetCopyFilter` is a no-op in aurora and the game sets the mode's vfilter for every copy. Dolphin was run with
 its default settings (as far as I know the copy filter is off by default there; not checked), so these
 comparisons say nothing about the deflicker blur of a real console.
+
+## Session 10 — win (Windows build refresh, portable screenshots, packaging)
+
+Details and the list of what only real Windows can confirm: `docs/windows_build.md`.
+
+- **Windows build:** main `0d28a0b` + working tree compiles for `i686-pc-windows-msvc` (clang-cl, lld-link, xwin)
+  with 0 errors; nothing in the decomp or the platform layers needed a Windows fix. The old build directory
+  (`.claude/worktrees/agent-a3aa704c9bbc9adf2/build-win32`) was reused: remove its `CMakeCache.txt`, configure
+  with `-S <main tree> -B <that dir>` and the toolchain file; Dawn's objects stay valid. The worktree's own
+  sources there are stale and unused. Its old cache is kept as `CMakeCache.txt.worktree`.
+- **SDL3 is now static on Windows** (`cmake/aurora.cmake`: vendor + static). The prebuilt `SDL3.dll` imported
+  `VCRUNTIME140.dll` (VC++ redistributable). The exe now ships with `webgpu_dawn.dll` only.
+- **Screenshots are portable** (`platform/gfx/src/screenshot.cpp`, `swv_gfx_screenshot`): GPU readback of the EFB
+  at `GXCopyDisp` + `stb_image_write`, no `import`, no X11. What changes for automated runs:
+  - the file is the game's 4:3 picture at the internal resolution (640x480 x render scale: a 1236x1010 window
+    gives 1280x960), no letterbox bars;
+  - a covered, minimised or second window no longer gives black pictures, so several instances can run on one
+    display, and `redirect.py` / `w1_run.sh` are no longer needed for that;
+  - `frame_NNNNN.png` is exactly presented frame N (the old method was 0-2 frames late);
+  - files appear a few frames after the request (log line `[swv_gfx] screenshot PATH (WxH) ok`), written by a
+    helper thread; `--frames N` waits for them;
+  - verified on Linux against the old method: pixel-identical static frames, and frame-exact in a fade
+    (`docs/windows_build.md`, "Screenshots").
+- **Under wine 11.22** (Vulkan → RADV, headless weston): `--autostart 600 --autobattle --god --attack 10
+  --sequence 2001 --frames 9000` reaches the battle tutorial with the same scenes as Linux; wasapi audio device
+  opens; saves go to `%APPDATA%\SakuraWarsV`; `sakurawars5.ini` (`data=`, new: `backend=`) is found next to the
+  exe. D3D12 (vkd3d: no shared fences) and D3D11 (wine's FXC) still do not work under wine.
+- **Packaging:** `tools/package_windows.sh`, `tools/package_linux.sh` → `dist/` (gitignored), no game data.
+  build-g is a RelWithDebInfo dev build with the developer's data path compiled in: package a Release build
+  configured with `-DSWV_DEFAULT_DATA_ROOT=` instead.
+- Not done: no run on real Windows; no D3D backend has drawn a frame anywhere.
+
+## Session 10 — inst (the release artifact: an installer that builds the game from the user's disc image)
+
+Design, options considered, results and open policy questions: `docs/installer.md`. New files only:
+`installer/src/` (`swv_install.c`, `disc.c`, `crypto.c`, `plat.c`: the installer, plain C, no dependencies),
+`installer/win/` (`game_stub.c`, `host_glue.c`), `installer/package.py` (builds the artifacts into `dist/`).
+No change to game logic, platform layers, cmake files or the decomp.
+
+- **What ships / what is derived.** Shipped: the platform part prebuilt, the game's *source* (dependency
+  closure of the decomp, 865 files, with `pc_xform.py` / `ldscript_aliases.py` already applied), on Windows a
+  compiler. Derived on the user's machine from the disc image: the data tree, `main.dol`, the 9 asset includes
+  (58,656 bytes of the dol's `.data`; the only thing the PC build takes from the original executable, checked
+  with `ninja -t deps` and with the preprocessor), the game objects, the link.
+- **Windows without Microsoft libraries on the user's side:** prebuilt `sakurawars5.exe` (platform + static CRT,
+  exports 364 symbols) + `swvgame.dll` linked by the user with `lld-link /dll /noentry /nodefaultlib` against
+  the exe's own import library. Cross-boundary data and function addresses go through `__imp__` slots by a
+  force-included macro header; static constructors of the DLL are run from the exe's `.CRT$XCU` table at their
+  old position. Game TUs need `/GS- /Zc:threadSafeInit-`; with `-fno-ident /Brepro` the objects are
+  bit-identical between the official Windows clang under Wine and the Linux cross compiler.
+- **Linux:** system clang; platform part as two `ld -r` objects (26.9 MB); libraries linked by soname.
+- **Disc reader:** own code for ISO / WBFS / CISO, Wii partition decryption, FST. Byte-identical to
+  `dtk disc extract` on the retail WBFS and on the undub ISO.
+- **Results:** `dist/SakuraWarsV-installer-linux-i686.tar.xz` 7.2 MB, `...-windows-x86.zip` 81.4 MB. Install
+  from the retail `.wbfs`: Linux 40 s, Windows installer under Wine 117 s. Both installed games and `build-g`
+  go through the same scenes in `--autostart 600 --autobattle --sequence 2001 --frames 6000` (first four
+  sampled frames pixel-identical in all three).
+- **Findings for others:**
+  - The undub image's `main.dol` is patched (100 bytes: a movie-subtitle draw routine + one vtable slot), so it
+    is not a data-only mod. The installer accepts it with a warning (the bytes the build uses are original).
+  - With the undub's data the PC game segfaults at the start of the first battle in
+    `SlgArmsSystem_CreateResourceInGarden` after `[Error][SLG][Garden] Fail _solveArmsN()`; retail data is fine.
+  - `--null` still needs a window system (SDL dummy video is rejected by aurora: "Error initializing graphics
+    for surface type 0"), so the installer's test run can show a window briefly and is skipped without a display.
+  - `sakurawars5.ini`'s `data=` is resolved against the working directory, not the exe's folder, so the
+    installer writes an absolute path and an installed folder is not relocatable without editing that line.
+  - `lld-link` binds a `.def` export `floor` to the C++ overload `?floor@@YAOO@Z` when the CRT archive is not yet
+    loaded; name the CRT libs explicitly.
+- **Untested:** real Windows (dialogs, loader, antivirus), other distributions / clang versions, `.ciso` and
+  split WBFS, disk-full paths.
+
+## Session 10 — cov (game-wide coverage: win cheat, Continue / Load / options, bosses under ASan)
+
+Run dir: `<scratchpad>/runs_cov` (own headless weston displays; `run.sh` / `grun.sh` / `sanrun.sh` / `mont.sh` as
+before, `st3.sh` prints the sequence chain of several runs, `disc.sh` drives a Discontinue, `g_scr.gdb` prints
+each distinct call of the SLG script instructions that test something, `g_old.gdb` writes a suspend save the way
+old PC builds did). Nothing committed. Decomp `main.dol` SHA-1 unchanged (`bcac2ab2…`), build-g builds.
+
+### Win cheat (F9, `--win-battle [TURN]`; src/main/dev_cheats.cpp)
+Described in docs/controls.md. It is the game's own instant-death path: `SlgUnitSys_AddKill(unitSys, unit,
+unit, 0)` + battle mode 2 (`gSlgWork->f10`), which is what the script instruction `slgUnitDamageInstantDeath`
+does (decomp text_8017EEB0.cpp), one unit per damage review, called between two frames (`on_present`).
+What had to be learned to make it safe (each was a stall of a run before the rule existed):
+- **Not while an event is loading.** `gSlgWork->f4` is set only once an event runs; from `slgSysExecEvent`
+  until then (its script and cut-in files are read in real time) only `gSlgMain->f98->f64` says so. A kill in
+  that window left the unit in DESTROY for ever (battle 2002, 255 frames after the kill before).
+- **Not with the turn menu open** (`gSlgUnitSys->f80` state != 0): the event the kill starts then sits on its
+  first message behind the menu (battle 2012).
+- **Only in the area of the unit in control.** A unit destroyed in another area never leaves DESTROY (2002,
+  2004, 2005). Play cannot do that either. Not established: whether the script instruction can (it has no area
+  test); no stage was seen using it across areas.
+- 90 frames of "player in control" before each kill, so the stage script gets to start what the last one
+  triggered.
+
+### Fixed: boot crash with suspend data ("Discontinue") — chunk tag written as a number (decomp)
+After Plus → Discontinue → Yes the game saved, went back to the title and died; every later start died too
+(SIGSEGV in `ScrFlag_CheckSaveData(NULL)` from `fn_802141F4`, the boot-time check of the suspend area).
+`ScrFlag_Save` (text_800A2FC0.c) stores its chunk tag with `arg2->f0 = 0x53504552` ("SPER" on the Wii, bytes
+"REPS" on x86), while `GnuChunk_Find` compares bytes (`SWV_FOURCC`). The game save and the system save are read
+by offset and never look the tag up, which is why Load Game worked; the suspend check and `AdvSuspend_CmdLoad`
+(text_80213264.c) search for it. PC: the tag is written as bytes; both readers also accept the reversed tag, so
+a save file that already holds suspend data from an older PC build boots and continues (verified with exactly
+such a file: `keep_save_suspend_adv`), and a missing chunk fails the check instead of crashing.
+`fcscan.py` did not have it: the constant is stored, not compared.
+
+### Fixed: Continue crashed in the scene's planes — HSL node split with `>> 32` (decomp)
+`[HSL] Not Data` x9, then SIGSEGV in `IzHslNode_GetChildNamed` from `MrsPlane_loadhsl`. `MrsScene_loadhsl`
+(text_8007F45C.cpp) hands each plane its HSL node, two pointers {node, string table}, as
+`f88 = v >> 32; f8C = (u32)v` of the u64 view: first word / second word only on a big-endian host. The plane
+got {string table, node}. PC: the two members by name. Class "64-bit value viewed as two halves"; the other
+`>> 32` sites of the game code are button masks and IDs already handled (grep, 8 sites).
+With both fixes Continue works from ADV (the scene, portrait and text of the suspend point come back, the
+story goes on into the Cameratron tutorial; `keep/continue_from_old_suspend_save_fixed.png`) and from a
+battle (2002, first player turn: `[SLG][Flag] Resume start.`, units, HUD, the thundercloud event follow;
+`keep/continue_from_battle_suspend_2002.png`). Discontinue is refused while a battle event talks (the entry
+does nothing during the tutorial dialogue of 2001), as designed.
+
+### Old saves: the `ScrProcess_Save` "status" value (decomp, tolerant load)
+Builds before decomp c6fadab9b wrote the high half of the process flags (always 0x2000 = "active", never
+0x1000) instead of the low half (0x1000 started, 0x2000 stop requested, 0x4000 delete when finished; a saved
+running thread has 0x5000). `ScrProcess_Run` only runs a process with 0x1000. A save with the old value was
+made with gdb (`g_old.gdb`: 25 processes, 0x5000 → 0x2000, `keep_save_suspend_oldstatus`): Continue from it
+went the same way as from the new one for 20k frames (same choices at the same frames) even before any change,
+so the scene tested does not depend on those flags. The loader now maps "0x2000 without 0x1000" to 0x5000
+(`ScrProcess_ctor2`, PC only; a started thread always has 0x1000, so a real value is never hit); same result
+after it. Not shown: a scene where the old value does break something.
+
+### Fixed: `MrsSmooth_Phase3Pre` read past a local (decomp; ASan, battle 2008)
+`HyEnv_Clear` copies four floats from its argument; the function passes `&sp8` of two 8-byte locals that are
+adjacent only in the PPC frame ({f94, 1, f94, 1} at sp+8, checked in the asm). PC: one `f32[4]`. Class "locals
+assumed adjacent" (ep2). Before: floats 3-4 of the clear were whatever followed on the stack.
+
+### Bosses and gimmicks under ASan (`--god --win-battle N`, no `--attack`)
+Own thinks seen running (log `[SLG][Think] Start …`): 2001 boss parts (standard attack / guard thinks, 4-5
+rounds), 2002 `thundercloud` x11, `Train1` x12, `Kusakage Custom 1` x8, `Kusakage Tail` x8; later battles
+`Meteorite` x20, `QuickSand` x10, `akagi` x18, `generate unit` x11, `Tenkafubu Custom 1` x10 (2014).
+ASan: 2001 start → sequence 1021, 2002 start → boss phase, 2008 → 1074, 2014 → epilogue 1082: one report
+(above), fixed; second pass with the fix over 2004 / 2005 / 2007 / 2008 / 2013: see the table. No `[Error]`
+line other than the known `ROFS work is not enough`, no unit at a NaN position in any dump.
+
+### Main menu features
+| Feature | Result |
+|---|---|
+| Load Game (save made at an intermission by this build) | works: title → list → slot → intermission menu → Resume → next sequence (`m_ld1`), also with a save holding a Cameratron photo (1021 → 1022) |
+| Save at the intermission menu | works on a fresh arrival; after Load Game the Save entry is disabled by the game (`SysEyecatch` f54) until the next intermission: design, not a bug |
+| Continue (ADV and battle) | fixed, see above |
+| Options across a restart | work: Text Speed Fast / Text Advance Auto set from the in-game system menu, saved at the next intermission, shown after restart + Load (`keep/options_persist_after_restart.png`). They live in the game save (inp), so they persist with a save, not on their own |
+| The Free & Easy Day (sequence 1100) | starts; intro, choice, password screen (digits, Decision, "Password is invalid" for a wrong one), the Littlelip Theater gallery menu (cursor moves, B leaves with the closing line, back to the title). All tiles are locked in every save made here, so the viewers behind them (photo, event CG, movie, sound) were **not** exercised |
+| Intermission: Condition / Friendship / Option | Friendship and Option screens open and close; Condition not opened |
+| Photos | the Cameratron photo survives save → load and suspend → Continue without error; no screen that shows a stored photo was reached (album / viewer: open) |
+
+### Dev aids added (src/main; input only unless noted)
+- `--win-battle [TURN]`, F9 (writes game state by design: the cheat).
+- `--autostart`: with a save present it loads slot 1 and stops at the intermission menu; `SWV_AUTO_TITLE=N`
+  picks a main menu item (finds `SysMainMenu` by its vtable; item list +0x60, cursor +0x1C, input state =
+  `SysMainMenu_State3` sub-state 6).
+- `SWV_AUTO_SAVE=1`: Save at every intermission menu (slot under the cursor), then Resume.
+- `SWV_AUTO_CHOICE=N`: start of the rotation in story choices.
+- `SWV_AUTO_OBJECT=CHAR`, `SWV_AUTO_GOAL=X,Z`: objective missions (below).
+- `SWV_SCRIPT_LOG=1`: the game's script log channel (`GnkLogPuts` channel 4, off in the release table). Only
+  instructions of the outermost call level print their call text; nested ones print the result only. Not
+  understood; `runs_cov/g_scr.gdb` (gdb breakpoints with Python) was used instead.
+- Battle autoplay: three loops fixed. (1) A child window of the turn menu that the game itself opens wants A
+  (Stratagem choice of 2004, a Situation screen shown by an event in 2006 / 2010); B only made the game open it
+  again. Now B for the first three windows / 900 frames, then A, alternating. (2) The game opens the turn menu
+  by itself when a unit can do nothing more ("Auto open"); the autoplay's lock-on A then picked the entry under
+  the cursor. It closes the menu first. (3) The win cheat's kills cannot hit an open menu (above).
+
+### Objective missions
+What each one checks was read with `g_scr.gdb` (script instruction calls) and the event texts.
+- **2006** (stone bodies, units 5-7, char 20003): the stage polls `slgUnitCheckIntersectPrimCol(statue, 2)`: a
+  statue touching collision shape 2 of the hall, a capsule from (-40, 10, 459.5) to (40, 10, 459.5) (the deck
+  entrance behind the start positions; read in gdb), is delivered. Enemy carriers (char 116) grab one with their
+  attack and walk off; losing one is `slg_ev_05_17` and a restart. A STAR does not pick a statue up: A does not
+  lock on to it (tried at 29 units, four presses, several units); **contact pushes it**. **Won by the rules**
+  (run ob10: `SWV_AUTO_OBJECT=20003 SWV_AUTO_GOAL=0,452`, the win cheat clearing the enemies first): the
+  autoplay stands behind a statue as seen from the entrance and walks at the entrance; `slg_ev_05_13` ran three
+  times ("Here's the second body!", "We managed to save all of the stone women!"), then `slg_ev_05_middle`
+  (the boss appears), `middle2`, the boss phases (two cheat kills), `slg_ev_05_ending` → 1054 → 1060
+  (`keep/b2006_statues_pushed.png`, `keep/b2006_statues_delivered_to_boss.png`). Whether pushing is the Wii's
+  mechanic too (rather than a carry that does not happen here) was **not** checked against Dolphin: open.
+- **2009** (four robot generators, char 10017, one in each of areas 1-4, while the theatre takes damage every
+  round: `slg_ev_08_21..23`, then a restart): with the cheat from turn 1 the enemies of each area go down and
+  three generators were destroyed; the autoplay never entered area 3 in 50 rounds. Its exit map puts all four
+  exits of area 0 at one position for this stage (`[auto] area exit 0..3: field 0 … pos 0,0,140`): autoplay,
+  open. With a TURN gate the mission fails and restarts before the gate is reached. The run ended at its frame limit
+  after 77 rounds (the theatre did not fall: the cheat keeps the areas the units are in empty).
+- **2010** (protect the engines): won with the cheat from turn 1 (84 units over several areas, the autoplay's
+  AreaMoves between them) → 2011. Not shown: a win by fighting alone; the engines being destroyed is the
+  `slg_ev_09_*` failure path, seen in ep3.
+- **2011** (barriers are map objects, char 20046, side 2; then the door): `SWV_AUTO_OBJECT=20046` + `--attack 10`
+  + the cheat → 2012. The objects take lock-on and attacks like enemies.
+- **2005** (toxin spots): the spots are enemy-side units; the cheat alone ends it (17 units) → 1043.
+
+### Coverage table (this session unless noted; "cheat" = `--god --win-battle [N]`, autoplay does the rest)
+| Sequence | Reached from | Ends in | Result |
+|---|---|---|---|
+| 1 title / main menu | boot, 1082, Discontinue, 1100 | 1010, 100 (Load), 1900 (Continue), 1100 | ok |
+| 100 intermission menu | every episode part | next sequence | ok (Save, Option, Friendship, Resume used) |
+| 1010-1012 | New Game | 2001 | ok (sessions 1-7) |
+| 2001 | 1012 | 1013 | ok: cheat (18 units in three phases, boss body last); ASan with 4-5 boss rounds: no report |
+| 1013 | 2001 | 100 → 1020 | ok |
+| 1020-1024 | 1013 | 2002 | ok (ep2, b2; 1020 → 1021 → 1022 again here) |
+| 2002 | 1024 | 1025 → 100 → 1030 | ok: cheat + AreaMoves; ASan through the boss phase (Kusakage thinks x8): no report |
+| 1030-1033 | 1025 | 2003 | ok (ep3) |
+| 2003 | 1033 | 100 → 1034 | ok |
+| 1034 | 2003 | 2004 | ok (ep3) |
+| 2004 | 1034 | 1035 → 100 → 1040 | ok after the autoplay fix (Stratagem window); ASan: no report |
+| 1040-1042 | 1035 | 2005 | ok (ep3) |
+| 2005 | 1042 | 1043 → 100 | ok: cheat; ASan over 30 events (not to the end): no report |
+| 1043 | 2005 | 100 → 1050 | ok |
+| 1050-1053 | 1043 | 2006 | ok (1053 → 2006: ep3) |
+| 2006 | 1053 | 1054 → 100 → 1060 | ok: statues pushed to the deck entrance by the autoplay, enemies and boss by the cheat |
+| 1054 | `--sequence` | 100 → 1060 | ok |
+| 1060-1062 | 1054 | 100 → 2007 | ok |
+| 2007 | 1062 | 1063 | ok: cheat (22 units) |
+| 1063 | 2007 | 100 → 1070 | ok |
+| 1070-1073 | 1063 | 100 → 2008 | ok |
+| 2008 | 1073 | 100 → 1074 | ok; ASan: one report, fixed, clean on the second pass |
+| 1074-1075 | 2008 | 2009 | ok (ep3) |
+| 2009 | 1075 | (1076) | **open**: autoplay does not reach area 3 |
+| 1076 | `--sequence` | 100 → 1080 | ok |
+| 1080 | 1076 | 100 → 2010 | ok |
+| 2010 | 1080 | 100 → 2011 | ok: cheat |
+| 2011 | 2010 | 100 → 2012 | ok: cheat + object targets |
+| 2012 | 2011 | 100 → 2013 | ok (in-battle analog LIPS: ep3) |
+| 2013 | 2012 | 100 → 2014 | ok; ASan: no report |
+| 2014 | 2013 | 1081 → 100 → 1082 | ok; ASan (Tenkafubu thinks x10): no report |
+| 1081-1082 | 2014 | credits → 1 (title) | ok: the walker finds the scene now (ep3's restart rule); `keep/epilogue_1082_to_credits.png` |
+| 1100 Free & Easy Day | main menu item 4 | 1 | ok as far as a locked gallery goes |
+| 1900 Resume | main menu Continue | the suspended sequence | fixed (two decomp bugs) |
+| 1005, 1006 | `--sequence` only (debug entries) | 1005 stays; 1006 → 100 → 1011 | ran, not looked at further |
+| 1007 "Adv TokyoGameShow" | `--sequence` only | - | crashes: `AmvEvent_SetupEventPuppets` walks a NULL HSL node after `script: Stack Under Flow`. No menu leads there; not fixed |
+
+### Open
+- 2006: the pushing mechanic against the Wii.
+- 2009: autoplay exit map; a win was not produced.
+- Destroying a unit in another area leaves it in DESTROY (the cheat avoids it). What the Wii does: not checked.
+- Free & Easy Day viewers and any album screen: nothing unlocked in the saves made here.
+- `SWV_SCRIPT_LOG`: nested calls print no call text.
+- Not compared with the Wii: every picture of this section. Screens seen for the first time on PC and looking
+  right at contact-sheet size: Continue screen, Discontinue windows, Friendship chart, Stratagem window,
+  Situation screen, password pad, gallery menu, staff credits.

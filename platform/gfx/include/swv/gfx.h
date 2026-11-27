@@ -49,6 +49,15 @@ void swv_gfx_set_retrace_rate(double hz);
  * is unavailable; 0: pending. (Game side: HyTexCapture_Update, the Cameratron photos.) */
 int swv_gfx_copy_readback(void *dest);
 
+/* Screenshot: saves the next frame the game shows (the EFB at its next GXCopyDisp, at the internal render
+ * resolution, without letterbox bars) as a PNG file. Asynchronous: the GPU readback arrives a few frames later
+ * and the file is written by a helper thread ("[swv_gfx] screenshot PATH (WxH) ok" on stderr). GX thread only
+ * (e.g. the present hook: a request made in the hook for frame F captures frame F+1). Returns 0 if accepted.
+ * No X11 / external tool involved: works on every platform and backend except Null. */
+int swv_gfx_screenshot(const char *path);
+/* Screenshots requested but not yet written to disk (wait for 0 before exiting the process). */
+int swv_gfx_screenshots_pending(void);
+
 /* Statistics for debugging overlays / logs. */
 typedef struct SwvGfxStats {
     unsigned int frames;          /* frames presented */

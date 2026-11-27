@@ -141,6 +141,7 @@ void present_black() {
   // VISetBlack(TRUE): overwrite the EFB and the XFB copy with black before presenting.
   GXColor black{0, 0, 0, 255};
   GXClear(GX_TRUE, GX_TRUE, GX_FALSE, black, 0xFFFFFF);
+  shot_capture();  // a screenshot of this frame is black too
   GXCopyDisp(s_nextFb, GX_FALSE);
 }
 
@@ -227,6 +228,7 @@ extern "C" void swv_frame_present(void) {
     aurora_end_frame();
     s_frameOpen = false;
     ++g_stats.frames;
+    shot_frame_presented();
     if (s_presentHook) {
       s_presentHook(g_stats.frames);
     }

@@ -73,6 +73,10 @@ void tex_invalidate_range(uintptr_t lo, uintptr_t hi);
 void tex_note_copy(const void* dest, u32 bytes); // GXCopyTex: aurora now serves `dest` from its EFB copy
 void tex_evict_stale_copies();   // drop EFB copies whose memory the CPU rewrote (GX thread, frame open, no DL)
 
+// screenshot.cpp
+void shot_capture();             // the EFB holds the frame about to be presented (GXCopyDisp): serve requests
+void shot_frame_presented();     // once per presented frame: collect finished readbacks, write the PNGs
+
 // vi.cpp
 bool on_gx_thread();
 void set_gx_thread();

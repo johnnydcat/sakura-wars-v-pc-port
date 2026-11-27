@@ -3,7 +3,7 @@
 // Boot order (swv/platform.h):
 //   swv_mem_init (constructor(101) in platform/rvl; called again here, idempotent)
 //   swv_os_init                      adopt this thread as the Wii main thread
-//   data root                        --data DIR, $SWV_DATA, sakurawars5.ini (data=...), build default
+//   data root                        --data DIR, $SWV_DATA, sakurawars5.ini (data=...; also backend=...), build default
 //   aurora_initialize                emulateXfb = true, vsync = false, GX worker thread, no aurora MEM1/MEM2
 //   swv_gfx_init                     first frame, GX thread, VI clock
 //   swv_set_dcflush_hook(swv_gfx_invalidate_range)
@@ -16,9 +16,10 @@
 //
 // Options for automated runs:
 //   --frames N            exit after N presented frames
-//   --screenshot F:PATH   save the window after presented frame F (repeatable; ImageMagick `import`)
-//   --screenshot-every N:DIR[:FROM]  save DIR/frame_NNNNN.png every N frames (from frame FROM on: a screenshot
-//                         costs time, and scripted --input frames drift when a run is slowed down before them)
+//   --screenshot F:PATH   save presented frame F as a PNG (repeatable). Screenshots are the game picture at the
+//                         internal render resolution (swv_gfx_screenshot: GPU readback, no external tool; the
+//                         same on Linux and Windows), written a few frames later by a helper thread
+//   --screenshot-every N:DIR[:FROM]  save DIR/frame_NNNNN.png every N frames (from frame FROM on)
 //   --input F:BUTTONS[:LEN]  hold Wii Remote buttons (hex KPAD mask or names a,b,1,2,plus,minus,home,up,down,
 //                         left,right) from frame F for LEN frames (default 6); repeatable
 //   --input-every F:N:BUTTONS[:LEN]  from frame F, hold BUTTONS for LEN frames every N frames; repeatable
@@ -35,6 +36,10 @@
 //   --god                 DEV: player units take no damage in battles (F5 toggles while playing)
 //   --attack MULT         DEV: damage dealt by player units is multiplied by MULT (F6 toggles x10)
 //                         also: F7 toggles 4x fast-forward, F8 saves a screenshot to the current directory
+//   --win-battle [TURN]   DEV: win every battle by the game's own rules: whenever a player unit is in control,
+//                         one enemy unit is destroyed the way the script instruction slgUnitDamageInstantDeath
+//                         does it (src/main/dev_cheats.cpp); with TURN, only once the stage's global turn counter
+//                         has reached TURN, so bosses and gimmicks act first. F9 arms / disarms it while playing
 //   --sequence N          DEV: New Game starts game sequence N (e.g. 2001 = first SLG battle) instead of 1010
 //   --window WxH          DEV: initial window size (default 640x480); the 4:3 picture is letterboxed/pillarboxed
 //   --null                Dawn Null backend (no window output)
@@ -44,11 +49,21 @@
 //                         voices still take real time, so unlimited mostly spins; 300 works well.
 //   --autostart [HZ]      DEV: New Game without frame-scheduled input: the logos/attract pass count as seen
 //                         (lbl_8056FEE8), A every 90 frames until a game sequence (>= 1000) runs and --sequence
-//                         has switched; from then on HZ frames per second (omitted: unchanged)
-// Environment: SWV_DATA (data root), SWV_TRACE (comma list of trace channels, see swv_trace.h).
+//                         has switched; from then on HZ frames per second (omitted: unchanged). With a save
+//                         present the cursor starts on Load Game, so the same presses load slot 1 (ends at the
+//                         intermission menu, sequence 100). SWV_AUTO_TITLE=N chooses main menu item N instead
+//                         (0 New Game, 1 Load Game, 2 Continue, 3 Option, 4 The Free & Easy Day).
+//                         SWV_AUTO_SAVE=1 (with --autobattle) saves to the slot under the cursor at every
+//                         intermission menu before Resume
+// Environment: SWV_DATA (data root), SWV_TRACE (comma list of trace channels, see swv_trace.h), SWV_BACKEND
+// (d3d11|d3d12|vulkan|null), SWV_SAVE_DIR (save folder, as --save), SWV_NO_DIALOG (Windows: no error dialog).
+// DEV: SWV_SCRIPT_LOG=1 prints the game's own script log (ADV / SLG event script instructions with arguments and
+// result; seen to print the call text only for the outermost script level, nested calls show the result only).
+// DEV autoplay switches (src/main/dev_autobattle.cpp): SWV_AUTO_CHOICE=N (story choices start at row N),
+// SWV_AUTO_OBJECT=CHAR / SWV_AUTO_GOAL=X,Z (battle: go for map objects of that character id once the area has
+// no enemy left, move them to the point; battle 2006).
 // DEV (not Windows): SIGUSR1 dumps the GX state of the next two presented frames (as SWV_DUMP_PRIMS does).
 #include <aurora/aurora.h>
-#include <SDL3/SDL_properties.h>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_video.h>
@@ -168,8 +183,11 @@ std::string exe_dir() {
   return slash == std::string::npos ? "." : s.substr(0, slash);
 }
 
-// sakurawars5.ini next to the executable or in the working directory: `data=/path/to/files`
-std::string config_data_root() {
+// sakurawars5.ini in the working directory or next to the executable, lines `key=value`:
+//   data=/path/to/files      the disc's files/ directory (the one that contains DISK1/)
+//   backend=vulkan           d3d11 | d3d12 | vulkan (as SWV_BACKEND; default: aurora's choice)
+std::string config_value(const char* key) {
+  const std::string prefix = std::string(key) + "=";
   for (const std::string& path : {std::string("sakurawars5.ini"), exe_dir() + "/sakurawars5.ini"}) {
     FILE* f = std::fopen(path.c_str(), "r");
     if (!f) {
@@ -182,8 +200,8 @@ std::string config_data_root() {
       while (!l.empty() && (l.back() == '\n' || l.back() == '\r' || l.back() == ' ')) {
         l.pop_back();
       }
-      if (l.rfind("data=", 0) == 0) {
-        out = l.substr(5);
+      if (l.rfind(prefix, 0) == 0) {
+        out = l.substr(prefix.size());
       }
     }
     std::fclose(f);
@@ -251,39 +269,39 @@ void on_window_close() {
   swv_os_press_power();
 }
 
+// Saves the frame that is presented next (called from the present hook of frame `frame - 1`; see
+// swv_gfx_screenshot). The file appears a few frames later.
 void screenshot(unsigned frame, const std::string& path) {
   if (g_null) {
     return;
   }
-  SDL_Window* w = aurora_get_window();
-  const Sint64 xid = SDL_GetNumberProperty(SDL_GetWindowProperties(w), SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
-  if (!xid) {
-    std::fprintf(stderr, "[boot] screenshot: no X11 window\n");
-    return;
+  if (swv_gfx_screenshot(path.c_str()) != 0) {
+    std::fprintf(stderr, "[boot] screenshot frame %u -> %s FAILED\n", frame, path.c_str());
   }
-  char cmd[4096];
-  std::snprintf(cmd, sizeof cmd, "import -window 0x%llx '%s' 2>/dev/null", (unsigned long long)xid, path.c_str());
-  const int rc = std::system(cmd);
-  std::fprintf(stderr, "[boot] screenshot frame %u -> %s (%s)\n", frame, path.c_str(), rc == 0 ? "ok" : "FAILED");
 }
 
 // DEV cheats (src/main/dev_cheats.cpp) and hotkeys: F5 god mode, F6 attack x10, F7 fast-forward, F8 screenshot
 extern "C" int g_swvDevGod;
 extern "C" float g_swvDevAttack;
 extern "C" void swv_dev_cheat_toggle(int which);
+extern "C" int g_swvDevWin, g_swvDevWinTurn;
+extern "C" void swv_dev_win_toggle(void);
+extern "C" void swv_dev_win_step(unsigned frame);
 void dev_hotkeys() {
-  static bool was[4] = {};
+  static bool was[5] = {};
   static bool ff = false;
   static unsigned shotNo = 0;
   const bool* keys = g_null ? nullptr : SDL_GetKeyboardState(nullptr);
   if (keys == nullptr) {
     return;
   }
-  const SDL_Scancode code[4] = {SDL_SCANCODE_F5, SDL_SCANCODE_F6, SDL_SCANCODE_F7, SDL_SCANCODE_F8};
-  for (int i = 0; i < 4; ++i) {
+  const SDL_Scancode code[5] = {SDL_SCANCODE_F5, SDL_SCANCODE_F6, SDL_SCANCODE_F7, SDL_SCANCODE_F8, SDL_SCANCODE_F9};
+  for (int i = 0; i < 5; ++i) {
     const bool down = keys[code[i]];
     if (down && !was[i]) {
-      if (i < 2) {
+      if (i == 4) {
+        swv_dev_win_toggle();
+      } else if (i < 2) {
         swv_dev_cheat_toggle(i);
       } else if (i == 2) {
         ff = !ff;
@@ -291,7 +309,16 @@ void dev_hotkeys() {
         std::fprintf(stderr, "[cheat] fast-forward %s\n", ff ? "ON (4x)" : "off");
       } else {
         char p[64];
-        std::snprintf(p, sizeof p, "sakurawars5_%03u.png", shotNo++);
+        for (;; ++shotNo) {  // do not overwrite the screenshots of an earlier session
+          std::snprintf(p, sizeof p, "sakurawars5_%03u.png", shotNo);
+          FILE* f = std::fopen(p, "rb");
+          if (!f) {
+            break;
+          }
+          std::fclose(f);
+        }
+        ++shotNo;
+        std::fprintf(stderr, "[boot] F8: screenshot %s\n", p);
         screenshot(0, p);
       }
     }
@@ -319,8 +346,26 @@ extern "C" void swv_dev_shot_burst(unsigned n, unsigned every) {
 }
 bool g_autostart = false;      // DEV --autostart [HZ]
 double g_autostartHz = -1.0;
+extern "C" int swv_autotitle_step(unsigned frame, unsigned* buttons);  // dev_autobattle.cpp
 extern "C" int lbl_8056FEE8;   // decomp text_800DCA10.cpp: the logos have been shown once (A / + may skip)
+// DEV SWV_SCRIPT_LOG=1: the game's own script log (instructions of the ADV / SLG event scripts with arguments and
+// result, ScrInst_LogCall / ScrInst_LogResult -> GnkLogPuts channel 4), which the release build's channel table
+// switches off. The table pointer is redirected to a copy with channel 4 on. Only calls of the outermost script
+// level were seen with their call text (nested ones print " = result" alone; not understood).
+extern "C" const unsigned char* gGnkLogChannels;  // decomp text_8000EBB0.c: 5 entries of {s32 print, s32 prefix}
+void dev_script_log() {
+  static int table[5][2];
+  static bool done = false;
+  if (done || gGnkLogChannels == nullptr || std::getenv("SWV_SCRIPT_LOG") == nullptr) {
+    return;
+  }
+  done = true;
+  std::memcpy(table, gGnkLogChannels, sizeof table);
+  table[4][0] = 1;
+  gGnkLogChannels = reinterpret_cast<const unsigned char*>(table);
+}
 void on_present(unsigned frame) {
+  dev_script_log();
 #ifndef _WIN32
   if (g_dumpSignal) {
     g_dumpSignal = 0;
@@ -340,29 +385,8 @@ void on_present(unsigned frame) {
   if (g_fastFrom && frame == g_fastFrom) {
     swv_gfx_set_retrace_rate(g_fastHz);  // DEV --fast-from: HZ frames per second (0: no limiter) from here on
   }
-  for (const auto& s : g_shots) {
-    if (s.frame == frame) {
-      screenshot(frame, s.path);
-    }
-  }
-  if (!g_shotDir.empty() && swv_gfx_dump_was_frame(frame)) {  // DEV: frames dumped by swv_gfx_dump_request
-    char p[64];
-    std::snprintf(p, sizeof p, "/dump_%05u.png", frame);
-    screenshot(frame, g_shotDir + p);
-  }
-  if (g_burstLeft && !g_shotDir.empty()) {
-    if (--g_burstLeft % g_burstEvery == 0) {
-      char p[64];
-      std::snprintf(p, sizeof p, "/burst_%06u.png", frame);
-      screenshot(frame, g_shotDir + p);
-    }
-  }
-  if (g_shotEvery && frame >= abs_frame(g_shotFrom) && frame % g_shotEvery == 0) {
-    char p[64];
-    std::snprintf(p, sizeof p, "/frame_%05u.png", frame);
-    screenshot(frame, g_shotDir + p);
-  }
   dev_hotkeys();
+  swv_dev_win_step(frame);
   unsigned hold = 0;
   for (const auto& p : g_presses) {
     if (frame >= abs_frame(p.frame) && frame < abs_frame(p.frame) + p.len) {
@@ -384,11 +408,14 @@ void on_present(unsigned frame) {
   }
   if (g_autostart) {
     lbl_8056FEE8 = 1;
-    if (gGnkSequenceId < 1000) {
-      if (frame > 300 && frame % 90 < 6) {
+    unsigned tb = 0;
+    if (gGnkSequenceId < 1000 && gGnkSequenceId != 100) {
+      if (swv_autotitle_step(frame, &tb)) {  // SWV_AUTO_TITLE=N: main menu item N
+        hold |= tb;
+      } else if (frame > 300 && frame % 90 < 6) {
         hold |= 0x0800;  // A
       }
-    } else if (!g_devSequence) {
+    } else if (!g_devSequence || gGnkSequenceId == 100) {
       g_autostart = false;
       std::fprintf(stderr, "[boot] dev --autostart: game sequence %d reached at frame %u\n", gGnkSequenceId, frame);
       if (g_autostartHz >= 0.0) {
@@ -419,7 +446,39 @@ void on_present(unsigned frame) {
                  last > 0 ? 600.0 / (now - last) : 0.0, st.prims, st.prims_forced, st.fifo_dropped);
     last = now;
   }
+  // Screenshots. A request captures the frame presented next, so the files for frame N are requested here in
+  // the hook of frame N - 1 (after the autoplay above: it may have asked for a GX dump / burst this frame).
+  if (!(g_maxFrames && frame >= abs_frame(g_maxFrames))) {
+    const unsigned next = frame + 1;
+    for (const auto& s : g_shots) {
+      if (s.frame == next) {
+        screenshot(next, s.path);
+      }
+    }
+    if (!g_shotDir.empty() && swv_gfx_dump_was_frame(next)) {  // DEV: frames dumped by swv_gfx_dump_request
+      char p[64];
+      std::snprintf(p, sizeof p, "/dump_%05u.png", next);
+      screenshot(next, g_shotDir + p);
+    }
+    if (g_burstLeft && !g_shotDir.empty()) {
+      if (--g_burstLeft % g_burstEvery == 0) {
+        char p[64];
+        std::snprintf(p, sizeof p, "/burst_%06u.png", next);
+        screenshot(next, g_shotDir + p);
+      }
+    }
+    if (g_shotEvery && next >= abs_frame(g_shotFrom) && next % g_shotEvery == 0) {
+      char p[64];
+      std::snprintf(p, sizeof p, "/frame_%05u.png", next);
+      screenshot(next, g_shotDir + p);
+    }
+  }
   if (g_maxFrames && frame >= abs_frame(g_maxFrames)) {
+    // screenshots are written asynchronously: give the last ones a few frames to reach the disk
+    static unsigned s_exitWait = 0;
+    if (!g_null && swv_gfx_screenshots_pending() > 0 && ++s_exitWait < 300) {
+      return;
+    }
     std::fprintf(stderr, "[boot] --frames %u reached: exiting\n", g_maxFrames);
     exit_now(0);
   }
@@ -428,7 +487,7 @@ void on_present(unsigned frame) {
 void usage() {
   std::fprintf(stderr,
                "usage: sakurawars5 [--data DIR] [--frames N] [--screenshot F:PATH]... [--screenshot-every N:DIR[:FROM]]\n"
-               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--autobattle] [--autobattle-until-myturn] [--sequence N] [--god] [--attack MULT] [--window WxH] [--null] [--fast] [--fast-from F[:HZ]] [--lang N] [--save DIR]\n"
+               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--autobattle] [--autobattle-until-myturn] [--sequence N] [--god] [--attack MULT] [--win-battle [TURN]] [--window WxH] [--null] [--fast] [--fast-from F[:HZ]] [--lang N] [--save DIR]\n"
                "  DIR is the disc's files/ directory (the one that contains DISK1/).\n");
 }
 } // namespace
@@ -553,6 +612,11 @@ int main(int argc, char** argv) {
       g_swvDevGod = 1;  // DEV: player units take no damage
     } else if (a == "--attack") {
       g_swvDevAttack = static_cast<float>(std::atof(next().c_str()));  // DEV: player damage multiplier
+    } else if (a == "--win-battle") {
+      g_swvDevWin = 1;  // DEV: destroy the enemies one by one whenever a player unit is in control
+      if (i + 1 < argc && argv[i + 1][0] != '-') {
+        g_swvDevWinTurn = std::atoi(argv[++i]);
+      }
     } else if (a == "--fast") {
       fast = true;
     } else if (a == "--autostart") {
@@ -586,7 +650,7 @@ int main(int argc, char** argv) {
     }
   }
   if (data.empty()) {
-    data = config_data_root();
+    data = config_value("data");
   }
   if (data.empty()) {
     data = SWV_DEFAULT_DATA_ROOT;
@@ -596,6 +660,16 @@ int main(int argc, char** argv) {
                  "[boot] data root '%s' does not contain DISK1/. Pass --data DIR, set SWV_DATA, or put "
                  "data=DIR in sakurawars5.ini\n",
                  data.c_str());
+#ifdef _WIN32
+    // Started from Explorer the console closes at once: say it in a dialog too (SWV_NO_DIALOG=1: scripted runs)
+    if (!std::getenv("SWV_NO_DIALOG")) {
+      const std::string msg = "The game data was not found" + (data.empty() ? std::string() : " in\n" + data) +
+                              ".\n\nCreate sakurawars5.ini next to sakurawars5.exe with the line\n\n    data=C:\\path\\to\\files\n\n"
+                              "where 'files' is the folder of your own extracted disc that contains DISK1 "
+                              "(or start with --data DIR, or set SWV_DATA). See README.txt.";
+      MessageBoxA(nullptr, msg.c_str(), "Sakura Wars V", MB_OK | MB_ICONERROR);
+    }
+#endif
     return 1;
   }
   swv_set_data_root(data.c_str());
@@ -609,8 +683,13 @@ int main(int argc, char** argv) {
   cfg.appName = "Sakura Wars V";
   cfg.desiredBackend = g_null ? BACKEND_NULL : BACKEND_AUTO;
   // SWV_BACKEND=d3d11|d3d12|vulkan|null forces one Dawn backend (auto: D3D12, then Vulkan, ... on Windows)
-  if (const char* b = std::getenv("SWV_BACKEND"); b && !g_null) {
-    const std::string s = b;
+  // (the same from sakurawars5.ini: backend=...)
+  std::string backend = config_value("backend");
+  if (const char* b = std::getenv("SWV_BACKEND")) {
+    backend = b;
+  }
+  if (!backend.empty() && !g_null) {
+    const std::string& s = backend;
     cfg.desiredBackend = s == "d3d11"    ? BACKEND_D3D11
                          : s == "d3d12"  ? BACKEND_D3D12
                          : s == "vulkan" ? BACKEND_VULKAN

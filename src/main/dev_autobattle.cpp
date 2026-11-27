@@ -63,6 +63,8 @@ void HyColl_SetFirstHitOnly(int);
 void* HyColl_QuerySegment(int model, void* fieldPos, int segment, int hits);
 extern void* SysEyecatch_vtbl[];             // decomp text_800CD074.cpp
 void SysEyecatch_State2(void* self);         // the menu's "waiting for input" state
+extern void* SysMainMenu_vtbl[];             // decomp text_800DCE94.cpp
+void SysMainMenu_State3(void* self);         // the main menu's "reading input" state
 void SysCaution_StateCmdPrint(void* self);   // decomp text_800C7EB0.cpp: a message window with choices
 int MrsClickLayer_HitTestScene(void* layer, int x, int y);  // decomp text_80082D1C.cpp: area id under a point
 void swv_input_inject_pointer(int active, float x, float y);  // platform/gfx/src/input.cpp
@@ -879,12 +881,44 @@ bool eyecatch_step(unsigned frame) {
     }
     return true;
   }
-  if (rd<void*>(e, 0x3C) != reinterpret_cast<void*>(&SysEyecatch_State2) || rd<int32_t>(e, 0x4C) != 0) {
+  // SWV_AUTO_SAVE=1: save at every intermission before resuming: Save (item 0), then A through the slot list and
+  // its windows (the slot under the cursor; "overwrite?" is answered by the block above) for 20 s of frames, then
+  // B until the menu is back.
+  static const bool wantSave = std::getenv("SWV_AUTO_SAVE") != nullptr;
+  static void* savedFor = nullptr;   // the menu object the save was made for
+  static unsigned saveFrom = 0;      // frame the Save item was chosen at (0: not yet)
+  const bool inMenu = rd<void*>(e, 0x3C) == reinterpret_cast<void*>(&SysEyecatch_State2) && rd<int32_t>(e, 0x4C) == 0;
+  if (wantSave && saveFrom != 0 && savedFor == nullptr) {
+    if (inMenu && frame - saveFrom > 300) {
+      std::fprintf(stderr, "[auto] f%u intermission menu: back from Save\n", frame);
+      savedFor = e;
+      saveFrom = 0;
+    } else if (!inMenu) {
+      g.pulse = 0;
+      g.cooldown = 0;
+      press(frame - saveFrom < 1200 ? kA : kB, 4, 10);
+      next = frame + 60;
+      return true;
+    }
+  }
+  if (!inMenu) {
     return true;  // loading, or in one of the sub-screens
   }
   const int cur = rd<int32_t>(e, 0x68);
   g.pulse = 0;
   g.cooldown = 0;
+  if (wantSave && savedFor != e) {
+    savedFor = nullptr;
+    if (cur == 0) {
+      std::fprintf(stderr, "[auto] f%u intermission menu: Save\n", frame);
+      press(kA, 4, 10);
+      saveFrom = frame;
+      next = frame + 120;
+    } else {
+      press(kUp, 4, 10);
+    }
+    return true;
+  }
   if (cur == 5) {
     std::fprintf(stderr, "[auto] f%u intermission menu: Resume\n", frame);
     press(kA, 4, 10);
@@ -893,6 +927,29 @@ bool eyecatch_step(unsigned frame) {
     press(cur == 0 ? kUp : kDown, 4, 10);
   }
   return true;
+}
+
+// ---- the main menu (game sequence 1, SysMainMenu, decomp text_800DCE94.cpp): New Game 0 / Load Game 1 /
+// Continue 2 / Option 3 / The Free & Easy Day 4. +0x10 vtable, +0x3C state function, +0x4C sub-state (6 of
+// SysMainMenu_State3 = reading input), +0x60 item list (+0x1C cursor index). SWV_AUTO_TITLE=N makes --autostart
+// choose item N instead of pressing A on whatever the cursor is on.
+void* find_main_menu() {
+  static void* cached = nullptr;
+  auto ok = [](void* p) { return rd<void*>(p, 0x10) == static_cast<void*>(SysMainMenu_vtbl); };
+  if (cached != nullptr && ok(cached)) {
+    return cached;
+  }
+  cached = nullptr;
+  static const struct { uintptr_t base, size; } kHeaps[2] = {{0x80000000u, 0x01800000u}, {0x90000000u, 0x04000000u}};
+  for (const auto& h : kHeaps) {
+    for (uintptr_t a = h.base; a + 0x70 < h.base + h.size; a += 4) {
+      if (*reinterpret_cast<void**>(a + 0x10) == static_cast<void*>(SysMainMenu_vtbl)) {
+        cached = reinterpret_cast<void*>(a);
+        return cached;
+      }
+    }
+  }
+  return nullptr;
 }
 
 // ---- ADV input units (decomp text_80200D74.cpp unit table) -------------------------------------------------
@@ -948,7 +1005,9 @@ bool adv_choice(unsigned frame, const void* u, const char* name, unsigned offRow
   const uint32_t sig = text_sig(u, offText, rows);
   if (adv.want == -2 || sig != adv.curSig) {
     adv.curSig = sig;
-    const unsigned n = adv.seen[sig];
+    // SWV_AUTO_CHOICE=N: the rotation starts at N (a first-seen untimed choice takes row N, a timed one N - 1)
+    static const unsigned base = std::getenv("SWV_AUTO_CHOICE") ? std::atoi(std::getenv("SWV_AUTO_CHOICE")) : 0;
+    const unsigned n = adv.seen[sig] + base;
     adv.want = timed ? static_cast<int>(n % (rows + 1)) - 1 : static_cast<int>(n % (rows > 0 ? rows : 1));
     adv.frames = 0;
     std::fprintf(stderr, "[auto] f%u %s: %d options, cursor %d, seen %u times: %s %d\n", frame, name, rows, cur, n,
@@ -1182,8 +1241,36 @@ bool adv_step(unsigned frame, SwvAutoInput& in) {
   return false;
 }
 
+// The button for a child window of the ARMS command menu (menu state > 4). A window the autoplay opened by
+// mistake (Information, Situation) closes with B. One the game itself puts up wants A: the Stratagem choice of
+// battle 2004 (state 9: B closes it and the game opens it again), a Situation screen shown by an event with its
+// own message (battles 2006, 2010; B does nothing there). Which one it is cannot be read from the menu, so: B
+// for the first three windows since the menu was last closed and for the first 900 frames of a window, then A
+// for as long, and so on. menu_window_track runs every frame.
+struct MenuWin {
+  int last = 0;
+  unsigned opens = 0, since = 0, closed = 0;
+} mw;
+void menu_window_track() {
+  const void* menu = gSlgUnitSys ? rd<const void*>(gSlgUnitSys, 0x80) : nullptr;
+  const int ms = (gSlgWork && menu) ? rd<int32_t>(menu, 0x4C) : 0;
+  if (ms > 4) {
+    if (mw.last <= 4) {
+      ++mw.opens;
+      mw.since = 0;
+    }
+    ++mw.since;
+    mw.closed = 0;
+  } else if (ms == 0 && ++mw.closed > 300) {
+    mw.opens = 0;
+  }
+  mw.last = ms;
+}
+unsigned menu_window_button() { return ((mw.opens ? (mw.opens - 1) / 3 : 0) + mw.since / 900) % 2 ? kA : kB; }
+
 SwvAutoInput step(unsigned frame) {
   SwvAutoInput in{0, 0, 0.f, 0.f};
+  menu_window_track();
   if (g.cooldown) {
     --g.cooldown;
   }
@@ -1384,8 +1471,12 @@ SwvAutoInput step(unsigned frame) {
         // The ARMS command menu is up behind a message (its Information / Situation window counts as one): A
         // here re-opens the entry under the cursor as soon as the window closes, for ever (ASan run a3, flight
         // phase of battle 2002). B closes the window; the menu itself is driven when the unit is in control.
-        if (rd<int32_t>(rd<const void*>(gSlgUnitSys, 0x80), 0x4C) > 4) {
-          press(kB, 4, 40);
+        // But a window the game itself has put up wants A: the Stratagem choice of battle 2004 (state 9; B only
+        // makes the game open it again), the Situation screen an event shows with its own message (battles 2006,
+        // 2010). So: A, and B only once the same menu has opened a window three times without closing.
+        const int ms = rd<int32_t>(rd<const void*>(gSlgUnitSys, 0x80), 0x4C);
+        if (ms > 4) {
+          press(menu_window_button(), 4, 40);
         }
       } else if (!lipsBusy || g.lipsFrames > 3000) {
         press(kA, 4, 40);
@@ -1422,6 +1513,86 @@ SwvAutoInput step(unsigned frame) {
       if (d < best) {
         best = d;
         tgt = &u;
+      }
+    }
+    // Objective missions (DEV, off unless asked for): SWV_AUTO_OBJECT=CHAR makes units of that character id
+    // targets once no enemy is left in the field. Without a goal they are locked on to and attacked like enemies
+    // (battle 2011: 20046, the barriers). With SWV_AUTO_GOAL=X,Z they are pushed to that point (battle 2006:
+    // 20003, the stone bodies, to the deck entrance at 0,452); a unit that is being carried (flag +0xAC & 0x80,
+    // enemy carriers do that) is left alone unless it is next to the unit in control, which then walks to the goal.
+    Unit goalTgt{};
+    bool toGoal = false, toObject = false, toPush = false;
+    {
+      static const char* objEnv = std::getenv("SWV_AUTO_OBJECT");
+      static const char* goalEnv = std::getenv("SWV_AUTO_GOAL");
+      if (objEnv != nullptr && tgt == nullptr && !anyHere) {
+        const int objChar = std::atoi(objEnv);
+        float gx = 0.f, gz = 0.f;
+        const bool haveGoal = goalEnv != nullptr && std::sscanf(goalEnv, "%f,%f", &gx, &gz) == 2;
+        for (int i = 0; i < n; ++i) {
+          const Unit& u = units[i];
+          const uint32_t fl = rd<uint32_t>(u.p, 0xAC);
+          if (u.chara != objChar || u.field != me->field || u.state == ST_DESTROY || (fl & 0x40)) {
+            continue;
+          }
+          const float dx = u.x - me->x, dz = u.z - me->z, d = dx * dx + dz * dz;
+          if (fl & 0x80) {  // carried by somebody
+            if (haveGoal && d < 900.f) {
+              toGoal = true;
+            }
+            continue;
+          }
+          bool skipped = false;
+          for (int k = 0; k < g.nSkip; ++k) {
+            skipped = skipped || g.skip[k] == u.p;
+          }
+          if (!skipped && d < best) {
+            best = d;
+            tgt = &u;
+            toObject = true;
+          }
+        }
+        // Battle 2006's stone bodies are not picked up: a STAR pushes them (A does not lock on to one, contact
+        // moves it). With a goal: stand behind the nearest one (seen from the goal), then walk at the goal.
+        static Unit pushTgt;
+        if (toObject && haveGoal && !toGoal) {
+          const float sx = tgt->x, sz = tgt->z;
+          float bx = sx - gx, bz = sz - gz;
+          const float bl = std::sqrt(bx * bx + bz * bz) + 0.01f;
+          bx /= bl;
+          bz /= bl;
+          const float px = sx + bx * 36.f, pz = sz + bz * 36.f;                    // the place behind it
+          const float off = (me->x - sx) * -bz + (me->z - sz) * bx;                 // sideways offset from the line
+          const float along = (me->x - sx) * bx + (me->z - sz) * bz;                // > 0: behind it
+          pushTgt = *tgt;
+          if (along > 20.f && std::fabs(off) < 14.f) {
+            pushTgt.x = gx;  // in line: push
+            pushTgt.z = gz;
+          } else {
+            pushTgt.x = px;
+            pushTgt.z = pz;
+          }
+          tgt = &pushTgt;
+          best = (pushTgt.x - me->x) * (pushTgt.x - me->x) + (pushTgt.z - me->z) * (pushTgt.z - me->z);
+          toPush = true;
+        }
+        if (toGoal) {
+          toObject = false;
+          goalTgt.x = gx;
+          goalTgt.z = gz;
+          goalTgt.field = me->field;
+          tgt = &goalTgt;
+          best = (gx - me->x) * (gx - me->x) + (gz - me->z) * (gz - me->z);
+          if (best < 64.f) {
+            g.giveUp = true;  // there: the stage script takes it from here
+          }
+        }
+        static unsigned s_told = 0;
+        if (frame - s_told > 600) {
+          s_told = frame;
+          std::fprintf(stderr, "[auto] f%u objective: unit %d %s, %.0f away\n", frame, me->index,
+                       toGoal ? "carries one to the goal" : tgt ? "goes for an object" : "has no object left", tgt ? std::sqrt(best) : 0.f);
+        }
       }
     }
     // No enemy left in this field, but some in another: walk to the nearest exit that leads to one (any exit if
@@ -1462,7 +1633,7 @@ SwvAutoInput step(unsigned frame) {
         }
       }
     }
-    const float dist = g.toExit ? (onExit ? 0.f : std::sqrt(best) + 40.f) : std::sqrt(best);
+    const float dist = g.toExit ? (onExit ? 0.f : std::sqrt(best) + 40.f) : toGoal ? std::sqrt(best) + 40.f : std::sqrt(best);
     g.dbgDist = dist;
     if (me->index != g.turnUnit) {
       g.turnUnit = me->index;
@@ -1564,16 +1735,32 @@ SwvAutoInput step(unsigned frame) {
         } else if (mstate == 4) {
           if (g.menuSince > 10) press(msel == want ? kA : (msel < want ? kDown : kUp), 4, 20);
         } else if (g.menuSince > 120) {
-          press(kB, 4, 40);
+          press(menu_window_button(), 4, 40);
         }
         goto done;
       }
     } else {
       goto done;
     }
-    if (dist > 32.f) {
+    {
+      // The command menu is up although this unit still has a target (the game opens it by itself when the unit
+      // can do nothing more, "Auto open"; or it was left open): the A of a lock-on would pick the entry under the
+      // cursor (battles 2004 / 2006 / 2010: Situation and Stratagem opened over and over). Close it first; if the
+      // game keeps opening it, the 40 s limit of the turn ends the turn through the menu.
+      const void* menu = gSlgUnitSys ? rd<const void*>(gSlgUnitSys, 0x80) : nullptr;
+      const int mstate = menu ? rd<int32_t>(menu, 0x4C) : 0;
+      if (mstate != 0) {
+        if (mstate == 4) {
+          press(kB, 4, 30);
+        } else if (mstate > 4) {
+          press(menu_window_button(), 4, 40);
+        }
+        goto done;
+      }
+    }
+    if (dist > (toPush ? 3.f : 32.f)) {  // pushing: walk to the point itself (A does not lock on to a stone body)
       float tx = (tgt->x - me->x) / dist, tz = (tgt->z - me->z) / dist;
-      if (g.toExit) {  // dist is padded there
+      if (g.toExit || toGoal) {  // dist is padded there
         const float ex = tgt->x - me->x, ez = tgt->z - me->z, ed = std::sqrt(ex * ex + ez * ez) + 0.01f;
         tx = ex / ed;
         tz = ez / ed;
@@ -1653,8 +1840,8 @@ SwvAutoInput step(unsigned frame) {
         g.cooldown = 0;
         press(kA, 4, 50);
       }
-    } else if (g.toExit) {
-      // (on the exit: handled by the menu branch above)
+    } else if (g.toExit || toGoal || toPush) {
+      // (on the exit: handled by the menu branch above; at the goal: the turn is ended; pushing: nothing to press)
     } else {
       // in range: stop and lock on (A); after a few tries without LOCKON, end the turn instead
       if (g.lockTries < 4) {
@@ -1713,4 +1900,41 @@ extern "C" void swv_autobattle_step(unsigned frame, unsigned* buttons, int* stic
   *stick = in.stick;
   *sx = in.sx;
   *sy = in.sy;
+}
+
+// --autostart with SWV_AUTO_TITLE=N: returns 1 and the buttons to hold while the main menu is reading input
+// (cursor to item N, then A); 0 while it is not (the caller's plain A presses apply).
+extern "C" int swv_autotitle_step(unsigned frame, unsigned* buttons) {
+  static const char* env = std::getenv("SWV_AUTO_TITLE");
+  static unsigned holdUntil = 0, nextAt = 0, held = 0;
+  static bool chosen = false;
+  if (env == nullptr || chosen) {
+    return 0;
+  }
+  void* m = find_main_menu();
+  if (m == nullptr || rd<void*>(m, 0x3C) != reinterpret_cast<void*>(&SysMainMenu_State3)) {
+    return 0;  // logos, "Press A button", the menu opening
+  }
+  if (rd<int32_t>(m, 0x4C) != 6 || rd<void*>(m, 0x60) == nullptr) {
+    *buttons = 0;
+    return 1;  // the menu is up but not reading input yet: no A either
+  }
+  if (frame < holdUntil) {
+    *buttons = held;
+    return 1;
+  }
+  *buttons = 0;
+  if (frame < nextAt) {
+    return 1;
+  }
+  const int want = std::atoi(env), cur = rd<int32_t>(rd<void*>(m, 0x60), 0x1C);
+  held = cur < want ? kDown : cur > want ? kUp : kA;
+  if (held == kA) {
+    std::fprintf(stderr, "[auto] f%u main menu: choosing item %d\n", frame, cur);
+    chosen = true;
+  }
+  holdUntil = frame + 4;
+  nextAt = frame + 30;
+  *buttons = held;
+  return 1;
 }

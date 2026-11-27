@@ -35,7 +35,11 @@ if (CMAKE_SIZEOF_VOID_P EQUAL 4)
   set(AURORA_DAWN_PROVIDER vendor CACHE STRING "" FORCE)
 endif ()  # 64-bit (comparison/debug builds only) may use aurora's prebuilt package
 if (WIN32)
-  set(AURORA_SDL3_PROVIDER package CACHE STRING "") # encounter/sdl3-build ships SDL3-windows-x86
+  # SDL3 from source, linked statically with the static CRT: the exe then needs no SDL3.dll. (aurora's prebuilt
+  # SDL3-windows-x86 package works too, -DAURORA_SDL3_PROVIDER=package -DAURORA_SDL3_LINKAGE=shared, but its
+  # SDL3.dll imports VCRUNTIME140.dll, i.e. needs the VC++ x86 redistributable on the user's machine.)
+  set(AURORA_SDL3_PROVIDER vendor CACHE STRING "")
+  set(AURORA_SDL3_LINKAGE static CACHE STRING "")
 else ()
   set(AURORA_SDL3_PROVIDER system CACHE STRING "")  # lib32-sdl3 (shared only)
   set(AURORA_SDL3_LINKAGE shared CACHE STRING "")

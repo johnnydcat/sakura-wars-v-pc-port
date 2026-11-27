@@ -71,7 +71,12 @@ NOPRE(GXFifoObj*, GXGetGPFifo, (void), ())
 PASS(void, GXSetCopyClear, (GXColor color, u32 z), (color, z))
 NOPRE(void, GXAdjustForOverscan, (GXRenderModeObj * rmin, GXRenderModeObj* rmout, u16 hor, u16 ver),
       (rmin, rmout, hor, ver))
-PASS(void, GXCopyDisp, (void* dest, GXBool clear), (dest, clear))
+SWV_GAME(void, GXCopyDisp, (void* dest, GXBool clear)) {
+  gx_pre("GXCopyDisp");
+  gx_trace_call("GXCopyDisp", dest, clear);
+  shot_capture();  // swv_gfx_screenshot: the EFB is the frame about to be shown
+  GXCopyDisp(dest, clear);
+}
 PASS(void, GXSetDispCopyGamma, (GXGamma gamma), (gamma))
 PASS(void, GXSetDispCopySrc, (u16 l, u16 t, u16 w, u16 h), (l, t, w, h))
 PASS(void, GXSetDispCopyDst, (u16 w, u16 h), (w, h))

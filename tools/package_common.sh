@@ -1,0 +1,171 @@
+# Shared by tools/package_windows.sh and tools/package_linux.sh (sourced, not run).
+# A package holds the program, the libraries it needs, and text. It never holds game data or game art:
+# the user points the program at files extracted from their own disc.
+
+PORT_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+die() { echo "package: $*" >&2; exit 1; }
+
+# pkg_docs OUT: text documentation only (the image under docs/deviations is a game screenshot and stays out)
+pkg_docs() {
+  local out=$1
+  cp "$PORT_ROOT/docs/controls.md" "$out/CONTROLS.md"
+  # drop image links: the pictures are not shipped
+  grep -v '^!\[' "$PORT_ROOT/docs/deviations/README.md" > "$out/DEVIATIONS.md"
+  local lic
+  for lic in "$PORT_ROOT/LICENSE" "$PORT_ROOT/extern/aurora/LICENSE"; do
+    [ -f "$lic" ] || continue
+    case "$lic" in */extern/aurora/*) cp "$lic" "$out/LICENSE-aurora.txt" ;; *) cp "$lic" "$out/LICENSE.txt" ;; esac
+  done
+  return 0
+}
+
+# pkg_check_no_game_data OUT: refuse to finish if anything that looks like game data or a picture got in
+pkg_check_no_game_data() {
+  local out=$1 bad
+  bad=$(find "$out" -type f \( -iname '*.iso' -o -iname '*.wbfs' -o -iname '*.rvz' -o -iname '*.dol' -o -iname '*.png' \
+        -o -iname '*.jpg' -o -iname '*.tpl' -o -iname '*.brsar' -o -iname '*.sfd' -o -iname '*.adx' -o -iname '*.afs' \
+        -o -iname 'savefile.dat' -o -iname 'banner.bin' \) -print)
+  [ -z "$bad" ] || die "game data / images must not be packaged: $bad"
+}
+
+# pkg_check_paths FILE...: a build embeds the paths it was built in (__FILE__ in Dawn's error messages, the
+# default data root). Tell the packager when those contain their home directory.
+pkg_check_paths() {
+  local f n warned=0
+  for f in "$@"; do
+    n=$(strings -a "$f" | grep -c -F "$HOME/" || true)
+    if [ "${n:-0}" -gt 0 ]; then
+      echo "package: NOTE: $(basename "$f") contains $n string(s) with your home directory path ($HOME/...)." >&2
+      warned=1
+    fi
+  done
+  if [ $warned = 1 ]; then
+    echo "package:       These are source-file names in diagnostic messages. For a public release, build in a" >&2
+    echo "package:       neutral directory (e.g. /tmp/swv/src + /tmp/swv/build, or CI) and configure with" >&2
+    echo "package:       -DSWV_DEFAULT_DATA_ROOT= so no personal path is in the binaries." >&2
+  fi
+}
+
+# pkg_readme PLATFORM(windows|linux) > README.txt
+pkg_readme() {
+  local platform=$1 exe ini_example save cfg nl
+  if [ "$platform" = windows ]; then
+    exe=sakurawars5.exe
+    ini_example='data=D:\Games\SakuraWarsV\DATA\files'
+    save='%APPDATA%\SakuraWarsV  (savefile.dat, banner.bin); --save DIR or the environment variable SWV_SAVE_DIR change it'
+    cfg='%APPDATA%\Sakura Wars V  (input bindings input.json, shader/pipeline caches; safe to delete)'
+  else
+    exe=sakurawars5
+    ini_example='data=/home/you/SakuraWarsV/DATA/files'
+    save='$XDG_DATA_HOME/SakuraWarsV, else ~/.local/share/SakuraWarsV  (savefile.dat, banner.bin); --save DIR or SWV_SAVE_DIR change it'
+    cfg='~/.local/share/Sakura Wars V  (input bindings, shader/pipeline caches; safe to delete)'
+  fi
+  cat <<TXT
+Sakura Wars V: So Long, My Love -- PC port ($platform, 32-bit x86)
+======================================================================
+
+This is an unofficial port of the Wii game's program code. It contains NO game data: no disc image, no
+graphics, no sound, no text. You need your own copy of the Wii disc (the US release, "Sakura Wars: So Long,
+My Love", game ID SAKENS) and must extract its files yourself.
+
+1. Getting the data from your own disc
+--------------------------------------
+Dump your disc (for example with a Wii and CleanRip), then extract the dump's file system. Dolphin can do it:
+right-click the game -> Properties -> Filesystem -> right-click "Disc" -> "Extract Entire Disc...".
+The result contains a folder DATA/files (older tools: just "files") with DISK1 inside it.
+That "files" folder is the data root.
+
+2. Telling the program where the data is
+----------------------------------------
+Create a text file sakurawars5.ini next to $exe (or in the folder you start it from) with one line:
+
+    $ini_example
+
+Alternatives: start it as "$exe --data DIR", or set the environment variable SWV_DATA=DIR.
+Order of precedence: --data, SWV_DATA, sakurawars5.ini. The program only reads from that folder.
+
+3. Starting
+-----------
+TXT
+  if [ "$platform" = windows ]; then
+    cat <<'TXT'
+Double-click sakurawars5.exe (a console window with the log opens next to the game window), or start it from
+a command prompt to pass options. Needs 32-bit capable Windows 10 or 11 and a GPU with Direct3D 12,
+Direct3D 11 or Vulkan drivers. Keep webgpu_dawn.dll (and any other .dll in this folder) next to the exe.
+No Visual C++ redistributable is needed.
+
+If the picture is wrong or the program stops at start-up with a graphics error, try another graphics backend:
+add a line to sakurawars5.ini
+
+    backend=vulkan          (or d3d11, d3d12)
+
+or set the environment variable SWV_BACKEND to the same value.
+TXT
+  else
+    cat <<'TXT'
+Run ./sakurawars5 from a terminal. It is a 32-bit (i686) program and needs, as 32-bit libraries:
+  * a 32-bit Vulkan driver for your GPU and the 32-bit Vulkan loader
+      Arch:          lib32-vulkan-icd-loader + lib32-vulkan-radeon | lib32-vulkan-intel | lib32-nvidia-utils
+      Debian/Ubuntu: dpkg --add-architecture i386; libvulkan1:i386 mesa-vulkan-drivers:i386 (or the NVIDIA i386 libs)
+      Fedora:        vulkan-loader.i686 mesa-vulkan-drivers.i686
+  * 32-bit SDL 3 (Arch: lib32-sdl3; elsewhere libSDL3.so.0 for i386), plus the 32-bit libc/libstdc++
+  * 32-bit zlib, zstd, libpng and FreeType
+      Arch:          lib32-zlib lib32-zstd lib32-libpng lib32-freetype2
+      Debian/Ubuntu: zlib1g:i386 libzstd1:i386 libpng16-16:i386 libfreetype6:i386
+"ldd ./sakurawars5" shows anything that is missing. "vulkaninfo" from a 32-bit build, or simply starting the
+program, shows whether the 32-bit Vulkan driver works: the log prints the adapter ("API: Vulkan, Device: ...").
+X11 and Wayland both work (through SDL).
+TXT
+  fi
+  cat <<TXT
+
+4. Where things are stored
+--------------------------
+Save data:      $save
+Settings/cache: $cfg
+Screenshots:    F8 writes sakurawars5_NNN.png into the folder the program was started from.
+Nothing is written into the data folder or next to the program (except F8 screenshots when started there).
+
+5. Controls (summary; CONTROLS.md has everything)
+-------------------------------------------------
+The game sees a Wii Remote + Nunchuk. Keyboard, mouse and a gamepad all work at the same time.
+
+  Keyboard / mouse                      Gamepad (Xbox names)         Wii input   Use
+  Space, left mouse button              A                            A           confirm, advance text, attack
+  X, right mouse button                 B, right trigger             B           cancel in menus, hold to dash in battle
+  W A S D                               left stick                   stick       move
+  Arrow keys                            D-pad                        D-pad       menu cursor; battle: action wheel / target
+  Left Shift                            left trigger                 Z           guard
+  E                                     LB                           C           yell
+  Tab                                   Back / View                  Minus       battle turn menu (End Turn)
+  Enter                                 Start / Menu                 Plus        system menu
+  Backspace                             Guide                        HOME
+  1 / 2                                 X / Y                        1 / 2
+  mouse position                        right stick                  pointer
+  Q, middle mouse button                left stick click             shake
+
+  F7 fast-forward (4x) on/off, F8 screenshot. F5 / F6 / F9 are testing cheats (god mode, attack x10, win battle).
+
+6. Options
+----------
+  --data DIR        data root (see 2)
+  --save DIR        save folder
+  --window WxH      initial window size (default 640x480; the 4:3 picture is letterboxed)
+  --lang N          system language reported to the game
+  --help            lists the remaining (development) options
+Environment variables: SWV_DATA, SWV_SAVE_DIR, SWV_BACKEND (d3d11|d3d12|vulkan), SWV_RENDER_SCALE=N (internal
+resolution N x 640x480; default: fitted to the window), SWV_SOFT_ADDITIVE=0, SWV_WPAD_DEVICE=core|nunchuk|classic.
+
+7. Differences from the Wii version
+-----------------------------------
+The port aims to look and behave like the Wii release. The deliberate differences (higher internal resolution,
+soft glow edges, combined input devices) and how to switch each one off are listed in DEVIATIONS.md
+(docs/deviations/README.md in the source tree, which also has the comparison pictures).
+
+8. Status
+---------
+Early bring-up: the game boots, plays story scenes and battles, but it has not been played through.
+Expect bugs. Keep the console output when reporting one.
+TXT
+}

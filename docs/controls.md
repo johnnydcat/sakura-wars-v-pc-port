@@ -93,7 +93,8 @@ Hotkeys while playing:
 | F5 | god mode on/off: player units take no damage in battles |
 | F6 | attack x10 on/off: damage dealt by player units to enemies |
 | F7 | fast-forward on/off (4x; movies and voices keep real time) |
-| F8 | save a screenshot (`sakurawars5_NNN.png` in the current directory; Linux/X11 only) |
+| F8 | save a screenshot (`sakurawars5_NNN.png` in the current directory: the game picture at the internal render resolution, on every platform) |
+| F9 | win the battle on/off: while a player unit is in control, the enemy units of the current area are destroyed one by one (see below) |
 
 Command line: `--god`, `--attack MULT` (same cheats from the start), `--sequence N` (New Game jumps to game
 sequence N, e.g. 2001 = first battle), `--autobattle` (plays battles and clicks through text), `--fast`,
@@ -103,3 +104,27 @@ the emulated remote (buttons, Nunchuk stick, pointer), whichever device it came 
 
 The cheats hook the battle damage queue (`swv_dev_damage`, `src/main/dev_cheats.cpp`); each changed hit is
 printed as a `[cheat]` line. Damage that does not go through that queue is not covered.
+
+**Win the battle (F9, `--win-battle [TURN]`).** While it is armed and a player unit has been in control for 90
+frames (turn menu closed, no event running or loading), one living enemy unit in the same area is destroyed the
+way the game's own script instruction `slgUnitDamageInstantDeath` does it: `SlgUnitSys_AddKill` and the damage
+review (camera on the unit, DESTROY, pull-out). The stage script then runs its own events, phase changes and
+the ending, as after a kill by an attack; a boss goes down part by part, the body last. One line per unit:
+`[cheat] win: ... destroying unit N (char C)`. With `TURN`, nothing happens before the stage's turn counter has
+reached TURN in the current phase, so bosses and gimmicks act first. What it does not do for you:
+- Other areas: only the area the unit in control is in (a unit destroyed elsewhere never finishes DESTROY). When
+  the area is empty it prints `no enemy in area A, N in other areas`; use AreaMove.
+- Objectives that are not kills: getting the stone bodies to the deck entrance (2006: a STAR pushes them by
+  walking into them; the entrance is behind the start positions), destroying barriers that are map objects
+  (2011). The cheat clears the enemies; the objective is still yours.
+- Missions with a clock (2009: the theatre takes damage every round) are won only if the cheat starts early
+  (no TURN).
+
+Other aids for automated runs (see the header of `src/main/main.cpp`): `--autostart [HZ]` goes through the
+title by itself (with a save present it loads slot 1); `SWV_AUTO_TITLE=N` picks main menu item N (0 New Game,
+1 Load Game, 2 Continue, 3 Option, 4 The Free & Easy Day); `SWV_AUTO_SAVE=1` saves at every intermission
+menu; `SWV_AUTO_CHOICE=N` shifts which row the autoplay takes in story choices; `SWV_AUTO_OBJECT=CHAR` /
+`SWV_AUTO_GOAL=X,Z` make the battle autoplay go for map objects of that character id once the enemies of the
+area are gone, and push them to a point (2006: `SWV_AUTO_OBJECT=20003 SWV_AUTO_GOAL=0,452`; 2011:
+`SWV_AUTO_OBJECT=20046`, barriers, attacked like enemies). `SWV_SCRIPT_LOG=1` turns on the
+game's own script log channel (it prints the instructions of the outermost script level only).
