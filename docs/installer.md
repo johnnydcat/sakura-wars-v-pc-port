@@ -226,13 +226,16 @@ artifacts, of the logs or of the test scripts: not as bytes, not as text, not in
   installed game at the start of the first battle with that data was a defect of the undub image (the Wii
   program crashes at the same instruction); the port now repairs the data when reading it, see below.
 
-### The undub image (sakura-wars-v-wii-undub; first kit ISO SHA-1 `6b6a95e9...`, corrected `bc8462d8...`)
+### The undub image (sakura-wars-v-wii-undub; first kit ISO SHA-1 `6b6a95e9...`, corrected `bc8462d8...`, current `b9fbf3bd...`)
 
 Supported. What differs from the retail image and what the port does about it (details: `docs/bringup.md`,
 "Session 10 — undub"):
 
 - 328 data files differ (113 movies, `vl0.afs` / `vl1.afs`, 213 script / text / battle files) and `main.dol`.
   Same formats as retail (Sofdec with 48 kHz stereo ADX, ADX v4 voices); nothing for the installer to do.
+  (Current image `b9fbf3bd...`: 323 data files, 108 movies. Five movies are the retail files again: the
+  battle-tutorial clips mv2604/2606/2607/2618, which showed a PlayStation controller in the older undub images,
+  and mv3320. `main.dol` is the same as in the older images, so the installer's known-dol entry still applies.)
 - The dol patch (movie subtitles) is covered by the port's own code, switched on by the data (subtitle text
   present in `firstread.bin`), not by the installer: the same binary draws no subtitles with retail data.
 - 42 of the image's files (24 `slg_garden_*.gdr`, 15 `slg_infomation_*.arm`, 3 LONGDAY `*.bf1`) have chunks off

@@ -1906,6 +1906,15 @@ new image: Dolphin with MMU on starts battle 2001 without error; the PC game log
 `chunk alignment repaired` line (the repair in `platform/cri/src/chunk_repair.cpp` stays for images built with
 the first kit). `fix_alignment.py` in the undub repo turns an old image into the new one without the PS2 discs.
 
+### Addendum 2: the PlayStation controller in the tutorial prompts (undub reference `b9fbf3bd…`)
+The prompts are movies (`DISK1/MOVIE/mv2600..mv2622`, a battle clip with the controller diagram in the picture),
+not textures. The undub build had replaced four of the Wii's clips (mv2604, mv2606, mv2607, mv2618) by the PS2
+ones, and the Wii-only mv3320 by the PS2 file of that name (a copy of mv3220). The undub now keeps those five
+Wii files (its NOTES section 10); `SakuraWarsV_Undub.iso` was replaced again: old SHA-1 `bc8462d8…`, new
+`b9fbf3bd687fae1b4048f74f7b303d21a66a9156`. Only the five movies (plus FST / H3 / TMD) differ, `main.dol` is
+unchanged. PC game with the new data, `--autostart 600 --autobattle --sequence 2001`: Wii Remote + Nunchuk in the
+attack tutorial (f20000–f30000), no `chunk alignment repaired` line, opening movie subtitles drawn.
+
 ## Session 11 — key (the installer no longer contains the Wii common key)
 
 Decision (user): the installer must ask for the Wii common key, as the undub kit's `fix_alignment.py` does; the

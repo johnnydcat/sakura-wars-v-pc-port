@@ -90,7 +90,8 @@ file). The repair acts only on a chunk file whose size is not a multiple of 16 a
 chunk; run over the whole retail tree it changes no file (3,100 chunk files; the 12 retail files with an odd
 size have no such chunk). Original behaviour: with that data, the crash. The defect is fixed at its source in
 the undub's `namefix.py`; data built with the fix is not touched by the repair. The undub's reference image was
-rebuilt with it (ISO SHA-1 `bc8462d844c1ec7c16c60eb492e9f7456398ecc3`): with that image the repair never
+rebuilt with it (ISO SHA-1 `bc8462d844c1ec7c16c60eb492e9f7456398ecc3`; since then once more for the tutorial
+movies, current reference `b9fbf3bd687fae1b4048f74f7b303d21a66a9156`): with those images the repair never
 triggers, and the repair stays for images made with the first kit.
 
 ## 6. No HOME Button Menu
