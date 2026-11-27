@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Builds the release artifact: an installer that contains no game code and no game data (docs/installer.md).
 
-    installer/package.py linux   [--build build-g]     [--work DIR] [--out dist]
-    installer/package.py windows [--build build-win32] [--work DIR] [--out dist] [--llvm-win DIR]
+    installer/package.py linux   [--build build-release-linux]   [--work DIR] [--out dist] [--shared-libstdcxx]
+    installer/package.py windows [--build build-release-windows] [--work DIR] [--out dist] --llvm-win DIR
 
 It does not configure or build aurora / Dawn: it reuses the archives of an existing build directory of the
-port (BUILD) and takes the compile and link commands from that directory's compile_commands.json and
+port (BUILD; a release is packaged from the directories tools/build_release.sh makes) and takes the compile and link commands from that directory's compile_commands.json and
 build.ninja. What it does itself:
 
   1. compiles swv-install (installer/src) for the target;
@@ -19,7 +19,7 @@ build.ninja. What it does itself:
   5. links the platform part: Linux, two relocatable objects (ld -r); Windows, sakurawars5.exe exporting what
      the game needs + its import library;
   6. writes the payload lists, documentation and licences, checks that no game code, data or art and no Wii
-     common key is in the output (the key is never in the repository either: the user supplies it to
+     common key and no home directory / user name of the packaging machine is in the output (the key is never in the repository either: the user supplies it to
      swv-install; installer/keyscan.py), and packs dist/SakuraWarsV-installer-<target>.{tar.xz,zip}.
 
 The reference build needs the asset includes dtk extracted for the decomp (DECOMP/build/SAKENS/include); they
@@ -174,6 +174,10 @@ def strip_compile_args(args, windows):
             skip = 1
             continue
         if a.startswith(("-I", "/FI", "-include")):
+            continue
+        # the path maps of a release build (cmake/release.cmake) name the build machine; the user's compile runs
+        # on relative paths inside the payload and needs none
+        if a.startswith(("-ffile-prefix-map=", "/clang:-ffile-prefix-map=", "-fmacro-prefix-map=", "-fdebug-prefix-map=")):
             continue
         if i == len(args) - 1:  # the source file
             continue
@@ -636,6 +640,41 @@ def check_no_game_content(stage, game_defined, windows):
     return binaries
 
 
+GLIBC_BASELINE = (2, 34)  # RHEL 9 / Ubuntu 22.04 (2.35) / Debian 12 (2.36); docs/installer.md, "glibc / libstdc++ baseline"
+
+
+def check_glibc_baseline(undefined):
+    """The shipped platform objects are linked on the user's machine against the user's glibc. A symbol they
+    need must exist there by name, so what counts is the glibc version in which each name first appeared (the
+    lowest version node the build machine's libc / libm export it under), not the version the build machine
+    would bind it to. Fails when that is above GLIBC_BASELINE."""
+    def key(v):
+        return tuple(int(x) for x in re.findall(r"\d+", v))
+    intro = {}
+    for lib in ("libc.so.6", "libm.so.6"):
+        path = subprocess.run(["clang", "-m32", f"-print-file-name={lib}"], stdout=subprocess.PIPE, text=True).stdout.strip()
+        r = subprocess.run(["llvm-objdump", "-T", os.path.realpath(path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        for line in r.stdout.splitlines():
+            m = re.search(r"\s\(?(GLIBC_[\d.]+)\)?\s+(\S+)$", line)
+            if m and "*UND*" not in line:
+                v, n = m.groups()
+                if n not in intro or key(v) < key(intro[n]):
+                    intro[n] = v
+    if len(intro) < 1000:
+        die("could not read the symbol versions of the build machine's 32-bit glibc")
+    need = {}
+    for u in undefined:
+        if u in intro:
+            need.setdefault(intro[u], []).append(u)
+    top = max(need, key=key)
+    above = {v: sorted(n) for v, n in need.items() if key(v) > GLIBC_BASELINE}
+    if above:
+        die("the platform objects need glibc symbols newer than the baseline "
+            f"{'.'.join(map(str, GLIBC_BASELINE))} (define them in installer/linux/glibc_compat.c or raise GLIBC_BASELINE): {above}")
+    log(f"glibc baseline: the newest glibc symbols the platform objects need are from {top} ({', '.join(sorted(need[top])[:6])}); "
+        f"baseline {'.'.join(map(str, GLIBC_BASELINE))}")
+
+
 def check_no_common_key(paths, work):
     """Refuses to finish when a shipped file contains the Wii common key, in binary or as text. The key itself
     is not known here: every 16-byte window (and every text spelling of 16 bytes) is hashed and compared with
@@ -650,24 +689,58 @@ def check_no_common_key(paths, work):
         f"fingerprint (scanner self test: {forms} forms detected): the Wii common key is not in the artifact")
 
 
-def report_paths(binaries, stage):
-    home = str(Path.home()).encode()
-    # sources, lists and documents must not name the packaging machine at all
-    others = [p for p in sorted(stage.rglob("*")) if p.is_file() and p not in set(binaries) and home in p.read_bytes()]
-    if others:
-        die("the packaging user's home path is in shipped non-binary files:\n  " + "\n  ".join(str(p.relative_to(stage)) for p in others[:20]))
-    rows = []
-    for p in binaries:
-        n = p.read_bytes().count(home)
-        if n:
-            rows.append((n, str(p.relative_to(stage))))
-    if rows:
-        log("developer paths remaining in shipped binaries (source file names in diagnostics of prebuilt third-party code):")
-        for n, name in sorted(rows, reverse=True):
-            log(f"    {n:5d}  {name}")
-    else:
-        log("no developer home path in the shipped binaries")
-    return rows
+def build_identity():
+    """What must not be in a release: the home directory of whoever packages, and their user name as a path
+    component. Taken from the environment at run time; nothing is hard-coded. Returns [(description, regex)]."""
+    import getpass
+    import pwd
+    homes = {str(Path.home()), os.path.realpath(Path.home())}
+    users = set()
+    try:
+        users.add(getpass.getuser())
+        ent = pwd.getpwuid(os.getuid())
+        users.add(ent.pw_name)
+        homes.add(ent.pw_dir)
+    except (KeyError, OSError):
+        pass
+    for v in ("USER", "LOGNAME"):
+        if os.environ.get(v):
+            users.add(os.environ[v])
+    pats = []
+    for h in sorted(h.rstrip("/") for h in homes if h and h.rstrip("/")):
+        for enc, tag in (("utf-8", ""), ("utf-16-le", " (UTF-16)")):
+            alts = {h.encode(enc), h.replace("/", "\\").encode(enc)}
+            pats.append((f"the home directory{tag}", re.compile(b"|".join(re.escape(x) for x in sorted(alts)))))
+    # "root" as a path component says nothing about a person (and /root is covered by the home directory above)
+    for u in sorted(u for u in users if u and u != "root"):
+        for enc, tag in (("utf-8", ""), ("utf-16-le", " (UTF-16)")):
+            sep = "(?:" + "|".join(re.escape(c.encode(enc)).decode("latin-1") for c in "/\\") + ")"
+            end = "(?:" + "|".join(re.escape(c.encode(enc)).decode("latin-1") for c in "/\\\0\"'\n\r :;,)>") + ")"
+            pats.append((f"the user name as a path component{tag}",
+                         re.compile((sep + re.escape(u.encode(enc)).decode("latin-1") + end).encode("latin-1"))))
+    return pats
+
+
+def check_no_build_paths(stage):
+    """Refuses to finish when any shipped file, binary or text, names the packaging machine's user: the home
+    directory path, or the user name as a path component (/NAME/, \\NAME\\). Release builds come from
+    tools/build_release.sh, whose path maps keep such paths out of every object (cmake/release.cmake)."""
+    pats = build_identity()
+    bad = []
+    files = [p for p in sorted(stage.rglob("*")) if p.is_file()]
+    for p in files:
+        data = p.read_bytes()
+        for what, rx in pats:
+            hits = rx.findall(data)
+            if hits:
+                at = rx.search(data).start()
+                ctx = data[max(0, at - 24):at + 72]
+                ctx = "".join(chr(c) if 32 <= c < 127 else "." for c in ctx)
+                bad.append(f"{p.relative_to(stage)}: {what}, {len(hits)} time(s), first: ...{ctx}...")
+                break  # one line per file
+    if bad:
+        die("shipped files name the packaging machine's user (build the inputs with tools/build_release.sh):\n  " + "\n  ".join(bad[:40]))
+    log(f"path check: {len(files)} files, binary and text: no home directory and no user name of the packaging machine")
 
 
 def tree_listing(stage):
@@ -723,7 +796,9 @@ def git_rev(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("target", choices=("linux", "windows"))
-    ap.add_argument("--build", help="existing build directory of the port for the target")
+    ap.add_argument("--build", help="existing build directory of the port for the target (default: build-release-<target>, tools/build_release.sh)")
+    ap.add_argument("--shared-libstdcxx", action="store_true",
+                    help="linux: leave the C++ runtime to the user's libstdc++.so.6 instead of linking the build machine's static libstdc++ into swv_platform.o")
     ap.add_argument("--work", help="scratch directory (default: build-inst-<target> in the port root)")
     ap.add_argument("--out", default=str(PORT / "dist"))
     ap.add_argument("--llvm-win", help="unpacked official LLVM Windows release (bin/clang.exe, bin/lld-link.exe, lib/clang/N/include)")
@@ -733,7 +808,11 @@ def main():
     a = ap.parse_args()
 
     windows = a.target == "windows"
-    b = Build(a.build or (PORT / ("build-win32" if windows else "build-g")), windows)
+    b = Build(a.build or (PORT / ("build-release-windows" if windows else "build-release-linux")), windows)
+    cache = (b.dir / "CMakeCache.txt").read_text(errors="replace") if (b.dir / "CMakeCache.txt").exists() else ""
+    if not re.search(r"^SWV_RELEASE_BUILD:BOOL=(ON|1|TRUE)$", cache, re.M | re.I):
+        log(f"NOTE: {b.dir} is not a release build (tools/build_release.sh): its third-party objects carry build paths, "
+            "and the path check at the end will refuse the result")
     work = Path(a.work or PORT / f"build-inst-{a.target}").resolve()
     name = f"SakuraWarsV-installer-{'windows-x86' if windows else 'linux-i686'}"
     stage = work / name
@@ -819,10 +898,55 @@ def main():
                     shared.append(tok)
             else:
                 die(f"unexpected token on the link line: {tok}")
-        run(["ld.lld", "-m", "elf_i386", "-r", "--strip-debug", "-o", plat / "swv_platform.o", f"@{work / 'roots.rsp'}", *static_libs])
+        # The C++ runtime. Default: the build machine's static libstdc++ goes into swv_platform.o (the archive
+        # members the platform part needs), so that the user's link needs no C++ library and the result does not
+        # depend on the version of the user's libstdc++.so.6 (docs/installer.md, "glibc / libstdc++ baseline").
+        # The game's own C++ uses no library (no exceptions, no RTTI, no standard headers).
+        cxx_static = []
+        if not a.shared_libstdcxx:
+            r = subprocess.run(["clang", "-m32", "-print-file-name=libstdc++.a"], stdout=subprocess.PIPE, text=True)
+            cand = r.stdout.strip()
+            if not os.path.isabs(cand) or not os.path.isfile(cand):
+                die("no 32-bit static libstdc++ (clang -m32 -print-file-name=libstdc++.a): install it or pass --shared-libstdcxx")
+            cxx_static = [os.path.realpath(cand)]
+            log(f"C++ runtime: static, from {cxx_static[0]}")
+            # libstdc++ is GPL-3.0 with the GCC Runtime Library Exception, which is what permits this link
+            for exc in (Path("/usr/share/licenses/lib32-gcc-libs/RUNTIME.LIBRARY.EXCEPTION"), Path("/usr/share/licenses/gcc-libs/RUNTIME.LIBRARY.EXCEPTION"),
+                        Path("/usr/share/doc/gcc/RUNTIME.LIBRARY.EXCEPTION"), Path("/usr/share/licenses/libstdc++/COPYING.RUNTIME")):
+                if exc.is_file():
+                    note = ("libstdc++ (the GNU C++ runtime library) is linked statically into payload/platform/swv_platform.o.\n"
+                            "It is licensed under the GNU General Public License version 3 with the GCC Runtime Library Exception\n"
+                            "below (the GPL itself: https://www.gnu.org/licenses/gpl-3.0.txt).\n\n")
+                    for d in (stage / "licences", payload / "docs/licences"):
+                        (d / "LICENSE-libstdc++.txt").write_text(note + exc.read_text(errors="replace"))
+                    break
+            else:
+                die("the GCC Runtime Library Exception text was not found on this machine (needed in licences/ for the static libstdc++)")
+        else:
+            log("C++ runtime: the user's libstdc++.so.6 (--shared-libstdcxx)")
+        # glibc baseline: the C23 redirects of the build machine's headers (__isoc23_strtol, ...) are defined in the
+        # platform object itself, on top of the functions every glibc has (installer/linux/glibc_compat.c)
+        compat = work / "glibc_compat.o"
+        run(["clang", "-m32", "-O2", "-ffreestanding", "-fno-builtin", "-fno-ident", f"-ffile-prefix-map={PORT}=.", "-c",
+             INST / "linux/glibc_compat.c", "-o", compat])
+        run(["ld.lld", "-m", "elf_i386", "-r", "--strip-debug", "-o", plat / "swv_platform.o", f"@{work / 'roots.rsp'}", *static_libs, *cxx_static, compat])
         for o in ("swv_main.o", "swv_platform.o"):  # lld keeps debug sections in -r output
             run(["llvm-objcopy", "--strip-debug", plat / o])
-        shared += ["-l:libstdc++.so.6", "-lm", "-lpthread"]
+        _pd, plat_und, _pt = defined_undefined([plat / "swv_platform.o", plat / "swv_main.o"])
+        check_glibc_baseline(plat_und)
+        if cxx_static:
+            # nothing that the shared C++ library would have provided may be left undefined
+            so = subprocess.run(["clang", "-m32", "-print-file-name=libstdc++.so"], stdout=subprocess.PIPE, text=True).stdout.strip()
+            r = subprocess.run(["llvm-nm", "-D", "--defined-only", os.path.realpath(so)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            cxx_syms = {l.split()[-1].split("@")[0] for l in r.stdout.splitlines() if l.strip()}
+            if len(cxx_syms) < 1000:
+                die(f"could not read the symbols of the shared libstdc++ ({so}) for the static-link check")
+            left = sorted(u for u in plat_und if u in cxx_syms)
+            if left:
+                die(f"static libstdc++: the platform objects still need C++ runtime symbols, e.g. {left[:5]}")
+            shared += ["-lm", "-lpthread"]
+        else:
+            shared += ["-l:libstdc++.so.6", "-lm", "-lpthread"]
         link = ["-m32", "-no-pie", "-Wl,--no-undefined", "-o", "@OUT@", "platform/swv_main.o", "@OBJS@", "platform/swv_platform.o", *shared]
         with open(payload / "link.rsp", "w") as f:
             f.write("\n".join(link) + "\n")
@@ -1030,7 +1154,7 @@ def main():
 
     binaries = check_no_game_content(stage, game_def, windows)
     check_no_common_key([stage], work)
-    report_paths(binaries, stage)
+    check_no_build_paths(stage)
     tree_listing(stage)
 
     if not a.no_archive:

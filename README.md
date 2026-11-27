@@ -83,9 +83,25 @@ Prerequisites, running under Wine and the list of things only real Windows can c
 
 ### Release artifacts
 
-`python3 installer/package.py linux|windows` builds the installer archives into `dist/` from existing build
-directories ([docs/installer.md](docs/installer.md), "How to rebuild the artifacts"). It refuses to finish if
-game data, game art or compiled game code is in the output.
+```sh
+tools/build_release.sh linux      # -> build-release-linux/
+tools/build_release.sh windows    # -> build-release-windows/  (cross build, needs the xwin splat)
+python3 installer/package.py linux
+python3 installer/package.py windows --llvm-win /path/to/clang+llvm-N-x86_64-pc-windows-msvc
+```
+
+`tools/build_release.sh` is the release configuration: `Release`, no default data root, and no path of the
+build machine in any object, Dawn and the other fetched dependencies included (`cmake/release.cmake`).
+`installer/package.py` then builds the installer archives into `dist/` from those directories
+([docs/installer.md](docs/installer.md), "Release builds" and "How to rebuild the artifacts"). It refuses to
+finish if game data, game art, compiled game code, the Wii common key, or the home directory or user name of
+whoever packages is in the output.
+
+`tools/package_linux.sh` and `tools/package_windows.sh` make folders with the compiled game for your own
+testing (`dist/dev-only/`). Those are not release artifacts.
+
+CI: [`.gitlab-ci.yml`](.gitlab-ci.yml) builds the platform layers without the game and runs the checks that
+need no game data. It has not run yet ([docs/windows_build.md](docs/windows_build.md), "CI").
 
 ## Playing
 
@@ -106,10 +122,10 @@ undub support, no HOME menu) and how to get the original behaviour: [docs/deviat
 | `platform/gfx/` | bridge from the game's GX/VI/pad calls to aurora; screenshots |
 | `platform/snd/` | sound: the nw4r sound archive player and the mixer, on SDL audio |
 | `platform/cri/` | replacement of the CRI middleware: ADX, AFS, Sofdec movies |
-| `cmake/` | toolchain files, the game and aurora build, patches applied to aurora and Dawn |
+| `cmake/` | toolchain files, the game and aurora build, the release settings, patches applied to aurora and Dawn |
 | `extern/aurora/` | aurora (submodule); it shows as modified after configuring because the patches are applied in place |
 | `installer/` | `swv-install` and `package.py`, which builds the release archives |
-| `tools/` | check and rewrite tools for the decompilation, test programs, packaging scripts ([tools/README.md](tools/README.md)) |
+| `tools/` | check and rewrite tools for the decompilation, test programs, the release build script ([tools/README.md](tools/README.md)) |
 | `docs/` | the documents below |
 
 ## Documents
@@ -144,6 +160,7 @@ undub support, no HOME menu) and how to get the original behaviour: [docs/deviat
   | patches to aurora and Dawn | `cmake/patches/` | changes to those projects, under their licences (aurora: MIT; Dawn: BSD 3-Clause) |
   | Dawn (with abseil, SPIRV-Tools, SPIRV-Headers, the Vulkan headers and utility libraries), fmt, xxHash, Tracy, Dear ImGui, SQLite; on Windows also SDL3, zlib, zstd, libpng, FreeType | not in the repository: aurora's build fetches them at configure time (`<build>/_deps/*-src`, each with its licence file) | each its own |
   | SDL3, the Vulkan loader, zlib, zstd, libpng, FreeType on Linux | system libraries (`lib32-*`), linked dynamically | each its own |
+  | libstdc++ (GNU C++ runtime) | the release machine's static library, linked into the Linux installer's platform object | GPL-3.0 with the GCC Runtime Library Exception |
   | clang and lld-link | bundled in the Windows installer only | Apache-2.0 with LLVM exception |
 
 - `installer/package.py` puts the licence texts into every release archive (`licences/`): this port's `LICENSE`,

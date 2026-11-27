@@ -139,16 +139,17 @@ unpacked. Pinning the compiler also makes the game objects deterministic, which 
 
 The platform part is shipped as **two relocatable objects** made with `ld.lld -r`, debug info stripped:
 `swv_main.o` (`src/main`) and `swv_platform.o` (the platform layers, aurora, Dawn and the other static
-libraries, only the archive members that the game or `src/main` need: 26.7 MB instead of 890 MB of archives).
+libraries, only the archive members that the game or `src/main` need, plus the members of the static C++
+runtime they need: 30.0 MB instead of 890 MB of archives).
 Two, so that the user-side link has the input order of the developer build (`src/main`, game, libraries) and
 with it the same static-initialiser order. The user-side link is `clang -m32 -no-pie -Wl,--no-undefined
 swv_main.o <game objects> swv_platform.o` + the shared libraries by soname (`-l:libSDL3.so.0` ...), so no
-`-dev` symlink packages for SDL3/zlib/zstd/libpng/FreeType/libstdc++ are needed.
+`-dev` symlink packages for SDL3/zlib/zstd/libpng/FreeType are needed, and no C++ library at all (it is inside
+`swv_platform.o`).
 
-Known limitation (same as for a prebuilt Linux exe, see `tools/package_linux.sh`): the platform object is
-compiled against the build machine's glibc/libstdc++ headers. Built on a rolling distribution it will not link
-on an older one. A real release should build it on the oldest distribution to be supported (or in such a
-container). The game objects depend on the user's clang version; they are verified by running, not by hash.
+The platform object is compiled against the release machine's glibc and libstdc++ headers. What that means for
+other distributions, what was done about it and what is left: "glibc / libstdc++ baseline" below. The game
+objects depend on the user's clang version; they are verified by running, not by hash.
 
 ## 3. Reading the disc
 
@@ -226,7 +227,7 @@ artifacts, of the logs or of the test scripts: not as bytes, not as text, not in
   installed game at the start of the first battle with that data was a defect of the undub image (the Wii
   program crashes at the same instruction); the port now repairs the data when reading it, see below.
 
-### The undub image (sakura-wars-v-wii-undub; first kit ISO SHA-1 `6b6a95e9...`, corrected `bc8462d8...`, current `b9fbf3bd...`)
+### The undub image (sakura-wars-v-wii-undub; first kit ISO SHA-1 `6b6a95e9...`, corrected `bc8462d8...`, current `b9fbf3bd...` or, made with the Japanese PS2 release as well, `e84946a9...`)
 
 Supported. What differs from the retail image and what the port does about it (details: `docs/bringup.md`,
 "Session 10 — undub"):
@@ -235,7 +236,11 @@ Supported. What differs from the retail image and what the port does about it (d
   Same formats as retail (Sofdec with 48 kHz stereo ADX, ADX v4 voices); nothing for the installer to do.
   (Current image `b9fbf3bd...`: 323 data files, 108 movies. Five movies are the retail files again: the
   battle-tutorial clips mv2604/2606/2607/2618, which showed a PlayStation controller in the older undub images,
-  and mv3320. `main.dol` is the same as in the older images, so the installer's known-dol entry still applies.)
+  and mv3320. `main.dol` is the same as in the older images, so the installer's known-dol entry still applies.
+  Image `e84946a9...` (the undub kit run with `--jpn-disc`): one more changed movie, mv3320 = the Wii picture
+  with the sound track of the Japanese PS2 release (ADX 48 kHz instead of the Wii's 44.1 kHz, 58 packs longer);
+  same `main.dol`, same file names, so nothing changes for the installer: it recognises the image by `main.dol`,
+  and the file-list hash only produces the "data is modified" note it already gives for every undub image.)
 - The dol patch (movie subtitles) is covered by the port's own code, switched on by the data (subtitle text
   present in `firstread.bin`), not by the installer: the same binary draws no subtitles with retail data.
 - 42 of the image's files (24 `slg_garden_*.gdr`, 15 `slg_infomation_*.arm`, 3 LONGDAY `*.bf1`) have chunks off
@@ -297,13 +302,16 @@ Linux binary is statically linked).
 
 ## 6. Packaging (developer side)
 
-`installer/package.py linux|windows` builds an artifact in `dist/` from existing build directories (it does
-not configure or build aurora/Dawn; it reuses their archives): compiles `swv-install`, recompiles our own
+`installer/package.py linux|windows` builds an artifact in `dist/` from existing build directories, by default
+the release builds `build-release-linux/` and `build-release-windows/` of `tools/build_release.sh` ("Release
+builds" below). It does not configure or build aurora/Dawn; it reuses their archives. It compiles `swv-install`, recompiles our own
 platform TUs without debug info and with `-ffile-prefix-map`, prelinks/links the platform part, snapshots the
 decomp dependency closure, runs the xform tools, writes the payload lists, and refuses to finish if game data,
 game art or game objects are found in the output (the checks of `tools/package_common.sh` plus a scan for
-object files that define game symbols), or if any shipped file contains the Wii common key (the scan of
-`installer/keyscan.py`, section 3).
+object files that define game symbols), if any shipped file contains the Wii common key (the scan of
+`installer/keyscan.py`, section 3), or if any shipped file, binary or text, contains the home directory of
+whoever runs it or their user name as a path component (`/NAME/`, `\NAME\`; also as UTF-16; both are taken
+from the environment at run time).
 
 ## Results (2026-11-26)
 
@@ -352,14 +360,13 @@ End to end, each from the unpacked release archive into an empty folder, from th
   Resolved in session 10 (undub): defective data on the image, repaired by the port at read time (section 3,
   "The undub image"). The artifacts in `dist/` predate that and have to be rebuilt with `package.py`.
 
-Developer paths in what ships: our own TUs are recompiled with `-ffile-prefix-map` and without debug info, the
-default data root is empty, the installer is built the same way. The `#line` directives of the sources
-generated by `tools/pc_xform.py` name the staged copy (`src/decomp/...`), not the packaging machine's path
-(until 2026-11-27 they held the absolute path of the decomp checkout), and `package.py` refuses to finish if
-the packaging user's home path is in any shipped file other than the binaries listed below. What remains are source file names inside
-prebuilt third-party code, which only a rebuild of Dawn in a neutral directory removes: 267 strings in
-`swv_platform.o` (265 Dawn/abseil `__FILE__`s under `.../build-g/_deps/dawn-src`, 2 generated Dawn files), 304
-in `webgpu_dawn.dll`, 3 in `sakurawars5.exe` (abseil headers).
+Developer paths in what ships (state of 2026-11-26; resolved in session 12 below): our own TUs are recompiled
+with `-ffile-prefix-map` and without debug info, the default data root is empty, the installer is built the same
+way. The `#line` directives of the sources generated by `tools/pc_xform.py` name the staged copy
+(`src/decomp/...`), not the packaging machine's path. What remained at that time were source file names inside
+prebuilt third-party code: 267 strings in `swv_platform.o` (265 Dawn/abseil `__FILE__`s under
+`.../build-g/_deps/dawn-src`, 2 generated Dawn files), 304 in `webgpu_dawn.dll`, 3 in `sakurawars5.exe` (abseil
+headers).
 
 ### Session 11: the common key is asked from the user (2026-11-27)
 
@@ -393,9 +400,9 @@ archives; the tables above are the measurements of 2026-11-26 and still describe
   dialogs (double-click path), the key prompt in a real console window (hidden input, pasting), console behaviour when double-clicked, non-ASCII and long paths, antivirus
   reaction to a program that unpacks a compiler and builds a DLL, the exe/DLL circular import with the real
   loader, and everything `docs/windows_build.md` lists for the game itself.
-- **Other Linux distributions**: built and tested on the Arch development machine only. `swv_platform.o` is
-  compiled against this machine's glibc/libstdc++ headers; a release should build it on the oldest distribution
-  to be supported. The preflight failure path (missing 32-bit packages) prints the package lists but was not
+- **Other Linux distributions**: built and tested on the Arch development machine only. What the shipped
+  objects need from the user's glibc was measured and reduced ("glibc / libstdc++ baseline"), but no link or run
+  on another distribution has been made. The preflight failure path (missing 32-bit packages) prints the package lists but was not
   exercised on a machine that lacks them. Other clang versions than 23 were not tried.
 - Disk-full and unreadable-image paths have code and messages but were not provoked. `.ciso` and split
   `.wbfs`/`.wbf1` are implemented from the format descriptions and untested (no such file at hand); the ISO
@@ -407,8 +414,158 @@ archives; the tables above are the measurements of 2026-11-26 and still describe
   vendored headers, pl_mpeg and stb_image_write, cut from the headers themselves). A release needs a manual
   pass for completeness (e.g. the remaining Dawn third_party directories; on Linux the libraries taken from the
   system are not shipped and have no licence file in the archive).
-- `dist/` also still holds the earlier `SakuraWarsV-linux-i686*` / `SakuraWarsV-windows-x86` packages of
-  `tools/package_*.sh`: those contain the compiled game and are not release artifacts under this requirement.
+### Session 12: release builds, path-neutral artifacts, glibc baseline (2026-11-27)
+
+#### Release builds
+
+```sh
+tools/build_release.sh linux      [--deps-from build-g]              # -> build-release-linux/
+tools/build_release.sh windows    [--deps-from /path/to/build-win32] # -> build-release-windows/
+```
+
+One command per platform; both directories are gitignored (`/build*/`). The script configures with `Release`,
+`-DSWV_DEFAULT_DATA_ROOT=` (empty) and `-DSWV_RELEASE_BUILD=ON`, builds `sakurawars5`, and then searches the
+program, `webgpu_dawn.dll` and the contents of every static library for the home directory and the user name of
+whoever ran it; a hit is an error. Windows is the clang-cl cross build against the xwin splat
+(`docs/windows_build.md`).
+
+`SWV_RELEASE_BUILD` includes `cmake/release.cmake` before aurora is added, so its directory-level options reach
+every target of the tree, the fetched dependencies included:
+
+| Setting | Why |
+|---|---|
+| `-ffile-prefix-map=` (clang-cl: `/clang:-ffile-prefix-map=`) for C and C++: checkout -> `.`, a build directory outside it -> `build`, decomp -> `decomp`, xwin splat -> `xwin`, home directory -> `home` | `__FILE__`, `__builtin_FILE()` and `std::source_location` no longer hold absolute paths. Dawn, abseil and SDL put `__FILE__` into their diagnostics; that was the whole leak. A source of Dawn now reads `./build-release-linux/_deps/dawn-src/...` (Windows: `build-release-windows\_deps\dawn-src\...`) |
+| `/Brepro` for compiles and links (Windows) | no time stamps in COFF objects and PE headers |
+| `SOURCE_DATE_EPOCH` = time of the last commit (set by the script) | `__DATE__` / `__TIME__` do not depend on when the build ran |
+| `-O2 -DNDEBUG` as the Release flags on Linux | CMake's Release default is `-O3`; every run of the game so far used `-O2` (`build-g` is RelWithDebInfo), and `package.py` hands these flags to the user's compile of the game. clang-cl's Release is `/O2` already |
+| build type Release | no debug information, so no `DW_AT_comp_dir` and no PDB (nothing for `/pathmap` or `/pdbaltpath` to do) |
+
+Nothing else in Dawn's CMake embeds a path: no generated header and no `DAWN_*` definition holds one (checked
+with `strings` on the results, table below).
+
+`--deps-from BUILD_DIR` copies the fetched and patched dependency sources (`_deps/*-src`) of another build
+directory and configures with `FETCHCONTENT_FULLY_DISCONNECTED=ON`: nothing is downloaded, and the sources sit
+where a fresh build has them. Both release builds of this session were made that way (Linux from `build-g`,
+Windows from the earlier Windows build directory); **no network fetch was needed**, and a build with a fresh
+download was therefore not exercised in this session.
+
+`package.py` drops the path maps from the game's compile flags it ships (`cflags_*.rsp`): the user's compile
+runs on relative paths inside the payload.
+
+Strings that contain the builder's home directory (`strings -a FILE | grep -c`):
+
+| Shipped file | before (2026-11-26 artifacts) | release build |
+|---|---|---|
+| `payload/platform/swv_platform.o` (Linux) | 267 | 0 |
+| `payload/platform/swv_main.o` | 0 | 0 |
+| `payload/runtime/webgpu_dawn.dll` | 304 | 0 |
+| `payload/runtime/sakurawars5.exe` | 3 | 0 |
+| `swv-install`, `swv-install.exe` | 0 | 0 |
+| the game linked at install time (`sakurawars5`, `swvgame.dll`) | not measured | 0 |
+
+`package.py`'s check covers every file of the staged tree (914 files Linux, 952 Windows), not only these, and
+stops the packaging on a hit. It was seen to fire: on the old staged trees (the 267 / 304 / 3 strings), and on
+the first packaging from a release build, where the path maps themselves had got into `cflags_c.rsp`.
+
+Not claimed: bit-for-bit identical artifacts from two different machines. The settings above remove the known
+sources of difference (paths, time stamps), but two independent builds were not compared; the Linux platform
+object also contains the release machine's libstdc++.
+
+#### glibc / libstdc++ baseline (Linux)
+
+The Linux platform part is a relocatable object that the user's linker binds against the user's libraries. So
+what matters is not the symbol versions a link on the release machine produces (`GLIBC_2.44` here: newer
+versions of old functions such as `fstat`, `acosf`) but whether every symbol **name** the objects need exists in
+the user's library. Measured as the version in which each needed name first appeared (lowest version node in
+this machine's 32-bit `libc.so.6` / `libm.so.6` / `libstdc++.so.6`), Arch, glibc 2.44, GCC 16.2:
+
+| | newest glibc symbols needed | newest libstdc++ symbols needed |
+|---|---|---|
+| artifact of 2026-11-26 (objects from `build-g`) | **2.38**: `__isoc23_strtol`, `__isoc23_strtoul`, `__isoc23_strtoll`, `__isoc23_strtoull`, `__isoc23_sscanf` | **GLIBCXX_3.4.35** (GCC 16): `std::__detail::__wait_impl` & co.; also 3.4.32, 3.4.30, 3.4.29; CXXABI_1.3.11 |
+| now, shipped objects | **2.33**: `fstat`, `stat`, `lstat64`, ... (before 2.33 these are in `libc_nonshared.a`, which every link uses); then 2.32 `__libc_single_threaded`, 2.30 `pthread_cond_clockwait` | **none** (no libstdc++ dependency) |
+| now, the game as linked here (`objdump -T`) | binds up to `GLIBC_2.44` on this machine (by name: 2.33, as above); `GCC_4.2.0` from `libgcc_s.so.1` | no `libstdc++.so.6` in `NEEDED` |
+
+What the old numbers excluded: libstdc++ from GCC 16 exists only in rolling distributions and Fedora 44; not in
+Ubuntu 24.04 / 25.10, Debian 13, Fedora 43 or anything older. glibc 2.38 excludes Debian 12 (2.36), Ubuntu
+22.04 (2.35), RHEL / Alma / Rocky 9 (2.34), openSUSE Leap 15.5.
+
+What was done (all in `installer/package.py`, no install needed):
+
+- **Static libstdc++ in the platform object.** The members of the release machine's 32-bit `libstdc++.a` that
+  the platform part needs are linked into `swv_platform.o` (+3.3 MB; `--shared-libstdcxx` switches back to the
+  user's `libstdc++.so.6`). The user's link then names no C++ library; `package.py` fails if a symbol the
+  shared libstdc++ would have provided is left undefined. The game's own C++ uses no library. libstdc++ is
+  GPL-3.0 with the GCC Runtime Library Exception; the exception text is put into `licences/`.
+- **`installer/linux/glibc_compat.c`**, linked into the same object: hidden definitions of the `__isoc23_*`
+  names (glibc 2.38's C23 redirects of `strtol` and `sscanf`, on top of the classic functions) and of
+  `arc4random` (2.36; needed by the static libstdc++'s `std::random_device`; on `getentropy`, 2.25). Hidden:
+  they are not exported to the process's shared libraries.
+- **An enforced baseline**: `package.py` computes the table above for the objects it ships and fails above
+  `GLIBC_BASELINE` (2.34). A newer redirect in a future glibc header shows up there instead of at a user.
+
+By the symbols, the Linux installer's platform part now links against **glibc 2.34 or newer** (RHEL 9, Ubuntu
+22.04, Debian 12 and later). This is a statement about symbol names, **not a tested result**: no older
+distribution, container or chroot is installed here, so nothing was linked or run against an older glibc. Known
+gaps that such a test would close:
+
+- data-symbol sizes and struct layouts taken from the newer headers (none known to have changed in the range);
+- the `libgcc` of an older GCC (the objects need `__divmoddi4`, GCC 7, from the user's `libgcc.a`);
+- **SDL 3, the practical limit**: the game links the distribution's 32-bit `libSDL3.so.0` and was built
+  against SDL 3.4.20 headers. Debian 12 and Ubuntu 22.04 / 24.04 have no SDL 3 package at all, and a
+  distribution with an older SDL 3 than the release machine's may lack functions the platform part uses (SDL's
+  symbols carry no versions, so this cannot be measured here). Linking SDL 3 statically into the platform
+  object, as on Windows, would remove it; not done (SDL's Linux backends want the X11 / Wayland / audio
+  development files at build time, and a static SDL loads them at run time);
+- the user's clang must compile the 634 game TUs: only clang 23 was tried.
+
+The options for a real guarantee, for the owner to choose: build the platform part in a container or chroot of
+the oldest distribution to be supported (the standard answer; needs podman / docker or a chroot, not installed
+here, and that distribution needs a clang new enough for Dawn's C++20); or state the requirement as it is
+tested ("built on Arch, 2026-11; other distributions untested") in the release notes; or ship only for
+distributions that have SDL 3 packages, where the glibc is 2.39 or newer anyway.
+
+#### Artifacts and tests of this session
+
+Both artifacts were rebuilt from the release builds (port `692afaf` + working tree, decomp `8b14005`):
+
+| Artifact | Size | Unpacked | Files | Changes against the tables above |
+|---|---|---|---|---|
+| `SakuraWarsV-installer-linux-i686.tar.xz` | 7.8 MB | 45.6 MB | 914 | `swv_platform.o` 30.0 MB (static libstdc++), `swv_main.o` 0.15 MB; 16 licence files (+ libstdc++); link line without `-l:libstdc++.so.6` |
+| `SakuraWarsV-installer-windows-x86.zip` | 81.4 MB | 224.9 MB | 952 | `sakurawars5.exe` 7.9 MB, `webgpu_dawn.dll` 12.6 MB; otherwise as before |
+
+`package.py` passed for both: no game data, art, dol-derived file or game object code (3 / 7 binaries checked
+by symbol); the common key in none of the staged files nor in the packed archives (`keyscan`, self test 15
+forms); no home directory or user name in any file. The game's compile flags are unchanged (`-O2`; the
+Windows reference objects have the same SHA-256 as in session 11, `677f32ea...`).
+
+Tests, from the unpacked archives, with the key from a file outside the repository (`--common-key-file`),
+headless display (own weston + Xwayland), dummy audio:
+
+- **Linux**: failure paths (a file that is not an image, a missing image, a wrong key file, no key without a
+  terminal, a missing compiler) each exit 1 with their message; `--check-disc` accepts the retail `.wbfs` (key
+  from the file and from `WII_COMMON_KEY`) and the undub `.iso`. Full install from the retail `.wbfs` into an
+  empty folder: **25 s**, test run passed; the result needs `libc`, `libm`, `libgcc_s`, SDL3, zlib, zstd,
+  libpng, FreeType and no `libstdc++.so.6`.
+- **Windows installer under Wine 11.22** (fresh private prefix): the same failure paths and `--check-disc`
+  results. Full install from the retail `.wbfs`: in the first run one of the 634 `clang.exe` processes crashed
+  right after the first start of 16 compilers in the fresh prefix, and Wine's crash handler (`winedbg --auto`)
+  then waited on the headless desktop until it was killed, which ended the run with exit code 1 (the same
+  one-in-634 failure as in session 11; with `WINEDLLOVERRIDES=winedbg.exe=d` it fails at once instead of
+  hanging). The re-run compiled the one missing unit and finished: game objects **bit-identical** to the
+  reference (`677f32ea...`), `swvgame.dll` 2.6 MB linked, test run passed.
+- **Game run**, `--autostart 600 --frames 3000`, a screenshot every 300 frames: the Linux-installed game, the
+  Wine-installed game (Vulkan through winevulkan) and `build-g` side by side. All three exit 0. Frames 300 to
+  1200, 2100 and 2700 are pixel-identical in all three (`compare -metric RMSE` = 0); 1500, 1800 and 3000 (and
+  2400 on Windows) show the same scenes (title with moving sparkles, the opening movie) in a different
+  animation phase, as in the earlier three-way comparison.
+- No log of these runs and neither `install.log` contains the key.
+
+Not tested: a real Windows machine; any other Linux distribution; a release build with a fresh download of
+the dependencies; `.gitlab-ci.yml` on a runner (`docs/windows_build.md`, "CI").
+
+Housekeeping: the older packages in `dist/` (`SakuraWarsV-linux-i686*`, `SakuraWarsV-windows-x86`, made by
+`tools/package_*.sh`) contained the compiled game and were deleted. Those scripts are development tools now:
+they write to `dist/dev-only/`, put a `NOT-FOR-RELEASE.txt` into the folder and make no archive.
 
 ### Policy questions for the user
 
@@ -419,17 +576,33 @@ archives; the tables above are the measurements of 2026-11-26 and still describe
 3. **Modified dols**: accept with a warning (now), or refuse. (The undub's patch is known and covered.)
 4. Bundling the official LLVM binaries (190 MB unpacked) versus asking Windows users to install LLVM
    themselves (smaller artifact, loses the bit-identical check unless the version is enforced).
+5. **Linux baseline** (session 12): which distributions a release promises. The platform part links by symbol
+   against glibc 2.34 and newer and carries its own C++ runtime, but only Arch was tested, and SDL 3 comes from
+   the distribution. Build in an old-distribution container, link SDL 3 statically, or state "tested on Arch"?
+6. **Static libstdc++** in the Linux platform object (GPL-3.0 with the GCC Runtime Library Exception, which
+   permits it): keep (default), or `--shared-libstdcxx` and require the user's libstdc++ to be as new as the
+   release machine's (GCC 16 today).
 
 ## How to rebuild the artifacts
 
 ```sh
-# Linux: needs build-g (or any configured build dir of the port with the game) and the decomp's build/SAKENS/include
-python3 installer/package.py linux   [--build build-g]
-# Windows: needs the clang-cl build dir, the xwin splat (for the installer exe and the host exe only) and an
-# unpacked official LLVM Windows release of the same version as the host clang (bin/clang.exe, bin/lld-link.exe,
-# lib/clang/N/include), e.g. clang+llvm-23.1.5-x86_64-pc-windows-msvc.tar.zst from the LLVM GitHub releases
-python3 installer/package.py windows --build /path/to/build-win32 --llvm-win /path/to/clang+llvm-...-windows-msvc
+# 1. the release builds (path-neutral; "Release builds" above). Need the decomp checkout with its
+#    build/SAKENS/include (asset includes; read at packaging time only, never shipped), Windows also the xwin splat
+tools/build_release.sh linux      # --deps-from build-g: reuse already fetched dependency sources
+tools/build_release.sh windows    # --deps-from /path/to/an/earlier/windows/build
+
+# 2. the artifacts, into dist/
+python3 installer/package.py linux                       # from build-release-linux
+# Windows also needs an unpacked official LLVM Windows release of the same version as the host clang
+# (bin/clang.exe, bin/lld-link.exe, lib/clang/N/include), e.g. clang+llvm-23.1.5-x86_64-pc-windows-msvc.tar.zst
+# from the LLVM GitHub releases; on the development machine: ../inst-work/llvm-win/clang+llvm-23.1.5-x86_64-pc-windows-msvc
+python3 installer/package.py windows --llvm-win /path/to/clang+llvm-...-windows-msvc   # from build-release-windows
 ```
+
+`--build DIR` packages from another build directory (a developer build such as `build-g` works for trying the
+installer, but the path check at the end refuses the result: its third-party objects carry build paths).
+After a source file is added to the port, run the release build again before packaging: `package.py` takes
+the member lists of the port's own libraries from the build directory.
 
 Work directories: `build-inst-linux/`, `build-inst-windows/` (gitignored; they contain the reference game
 objects). A Linux build of `swv-install` can install a Windows payload with cross tools for development:

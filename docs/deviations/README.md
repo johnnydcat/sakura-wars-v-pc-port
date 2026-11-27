@@ -91,7 +91,9 @@ chunk; run over the whole retail tree it changes no file (3,100 chunk files; the
 size have no such chunk). Original behaviour: with that data, the crash. The defect is fixed at its source in
 the undub's `namefix.py`; data built with the fix is not touched by the repair. The undub's reference image was
 rebuilt with it (ISO SHA-1 `bc8462d844c1ec7c16c60eb492e9f7456398ecc3`; since then once more for the tutorial
-movies, current reference `b9fbf3bd687fae1b4048f74f7b303d21a66a9156`): with those images the repair never
+movies, current reference `b9fbf3bd687fae1b4048f74f7b303d21a66a9156`, or
+`e84946a9408b0cdabdc4c34b8fe19e70569c5678` when made with the Japanese PS2 release as a third disc, which
+differs in the sound track of movie mv3320 only): with those images the repair never
 triggers, and the repair stays for images made with the first kit.
 
 ## 6. No HOME Button Menu

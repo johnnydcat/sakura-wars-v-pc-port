@@ -1,16 +1,22 @@
 #!/bin/bash
 # tools/package_windows.sh [BUILD_DIR [OUT_DIR]]
-# Assembles a distributable folder for the 32-bit Windows build (docs/windows_build.md):
-#   dist/SakuraWarsV-windows-x86/   sakurawars5.exe, the DLLs it imports that are not part of Windows,
-#                                   README.txt, CONTROLS.md, DEVIATIONS.md, sakurawars5.ini.example
-# No game data, no game art. BUILD_DIR defaults to build-win32 in the port root; dist/ is gitignored.
+#
+# DEVELOPMENT ONLY: the folder contains the compiled game and is NOT a release artifact (see
+# tools/package_common.sh). A release is the installer: installer/package.py.
+#
+# Assembles a test folder for the 32-bit Windows build (docs/windows_build.md):
+#   dist/dev-only/SakuraWarsV-windows-x86/   sakurawars5.exe, the DLLs it imports that are not part of Windows,
+#                                            README.txt, CONTROLS.md, DEVIATIONS.md, sakurawars5.ini.example,
+#                                            NOT-FOR-RELEASE.txt
+# No game data, no game art. BUILD_DIR defaults to build-release-windows in the port root
+# (tools/build_release.sh windows); dist/ is gitignored.
 # The DLL list is taken from the import tables (llvm-objdump -p), not from "every DLL in the build dir":
 # anything imported that is neither next to the exe nor a Windows system DLL is an error.
 set -euo pipefail
 . "$(dirname "$0")/package_common.sh"
 
-BUILD=${1:-$PORT_ROOT/build-win32}
-OUT=${2:-$PORT_ROOT/dist/SakuraWarsV-windows-x86}
+BUILD=${1:-$PORT_ROOT/build-release-windows}
+OUT=${2:-$PORT_ROOT/dist/dev-only/SakuraWarsV-windows-x86}
 [ -f "$BUILD/sakurawars5.exe" ] || die "no sakurawars5.exe in $BUILD (usage: $0 [BUILD_DIR [OUT_DIR]])"
 OBJDUMP=$(command -v llvm-objdump || command -v objdump) || die "llvm-objdump not found"
 
@@ -56,11 +62,9 @@ printf '; Copy to sakurawars5.ini and set the path of the "files" folder extract
 pkg_docs "$OUT"
 pkg_check_no_game_data "$OUT"
 pkg_check_paths "$OUT"/*.exe "$OUT"/*.dll
+pkg_dev_only "$OUT"
 
 echo "package: $OUT"
 echo "package: shipped DLLs: ${shipped[*]:-none}"
 ( cd "$OUT" && ls -l )
-if command -v zip > /dev/null; then
-  ( cd "$(dirname "$OUT")" && rm -f "$(basename "$OUT").zip" && zip -qr "$(basename "$OUT").zip" "$(basename "$OUT")" )
-  echo "package: $(dirname "$OUT")/$(basename "$OUT").zip"
-fi
+# no archive: this folder is for testing, not for distribution (NOT-FOR-RELEASE.txt)

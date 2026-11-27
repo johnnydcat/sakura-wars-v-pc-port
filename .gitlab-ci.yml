@@ -1,0 +1,168 @@
+# CI of the PC port on GitLab (shared runners, no game data).
+#
+# UNTESTED UNTIL ITS FIRST RUN: this file has never been executed by a GitLab runner. The repository had not been
+# pushed anywhere when it was written (2026-11-27). The commands of the jobs `checks` and the rvl/cri/snd part
+# of `linux-i686` were run by hand on the development machine (Arch Linux), outside a container; the package
+# installation, the caches, the runner limits and the job `windows-x86-cross` were not. Expect to fix things on
+# the first pipeline, then remove this paragraph (docs/windows_build.md, "CI", says the same).
+#
+# What CI can and cannot build:
+#   * The game itself cannot be built here. Its translation units come from the decompilation and #include
+#     assets that the decompilation's build extracts from the original main.dol (build/SAKENS/include/assets),
+#     i.e. from the disc. So: -DSWV_WITH_GAME=OFF, and no installer artifact (installer/package.py needs a
+#     game build as reference).
+#   * The decompilation is public; a pinned commit of it is fetched (DECOMP_COMMIT below) because the platform
+#     layer swv_rvl compiles four of its SDK sources (RVL_SDK/mem) and checks its headers' layouts. No file
+#     that derives from the disc is in that repository.
+#   * Built: aurora + Dawn from source (32-bit), the GX bridge (swv_gfx), sound (swv_snd), CRI (swv_cri),
+#     the OS layer (swv_rvl) and its test program rvl_test, which is run without a disc (the DVD tests skip).
+#     Also the installer program, its --help and missing-payload paths, the scanner that proves the Wii common
+#     key is not in the tree, and syntax checks of the Python and shell tools.
+#   * Not run: anything that needs a window or a GPU (the aurora smoke test, the game).
+#
+# Runner notes: Dawn is about 1,900 compile steps; on a 2-vCPU shared runner the first (uncached) build can take
+# longer than GitLab's default job timeout of 1 h. `timeout: 3h` below only helps if the project's CI/CD
+# timeout setting (Settings > CI/CD > General pipelines) allows it. Later runs use ccache.
+
+stages:
+  - check
+  - build
+
+variables:
+  GIT_SUBMODULE_STRATEGY: recursive          # extern/aurora
+  GIT_SUBMODULE_FORCE_HTTPS: "true"
+  # The decompilation, pinned. Update together with the port when the port needs a newer decomp.
+  DECOMP_URL: https://gitlab.com/johnny-d-cat-group/sakura-wars-v-decomp.git
+  DECOMP_COMMIT: 8b14005fbe6e2562201b40eff6d5c0f53f4e9e28      # branch pc-port, 2026-11-27
+  DECOMP_DIR: $CI_PROJECT_DIR/.ci/decomp
+  # FetchContent sources (Dawn with its third_party is 1.3 GB unpacked) and compiler cache, both cached below
+  DEPS_DIR: $CI_PROJECT_DIR/.ci/deps
+  CCACHE_DIR: $CI_PROJECT_DIR/.ci/ccache
+  CCACHE_BASEDIR: $CI_PROJECT_DIR
+  CCACHE_MAXSIZE: 3G
+  CCACHE_COMPILERCHECK: content
+
+# The toolchain file cmake/toolchain-i686-linux.cmake is written for Arch Linux's multilib layout (/usr/lib32),
+# the development host. archlinux:latest is a rolling image: a toolchain update can break the build without a
+# change in this repository.
+.arch:
+  image: archlinux:latest
+  before_script:
+    - printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
+    - pacman -Syu --noconfirm --needed $ARCH_PACKAGES
+    - git config --global --add safe.directory '*'
+
+# ── cheap checks: no Dawn ─────────────────────────────────────────────────────────────────────────────────
+checks:
+  extends: .arch
+  stage: check
+  variables:
+    ARCH_PACKAGES: git clang lld llvm python
+    CC: clang
+  script:
+    # the Python tools and the shell scripts parse
+    - python3 -m py_compile installer/*.py tools/*.py tools/*/*.py platform/gfx/tools/*.py
+    - for f in tools/*.sh tools/dev_runs/*.sh; do bash -n "$f"; done
+    # the Wii common key is not in the tree (the scanner first proves itself on a random value)
+    - python3 installer/keyscan.py tree
+    # the installer program: builds statically, prints its help, refuses to run without its payload
+    - mkdir -p .ci/inst
+    - clang -O2 -Wall -Wextra -static -s -o .ci/inst/swv-install installer/src/swv_install.c installer/src/disc.c installer/src/crypto.c installer/src/plat.c
+    - .ci/inst/swv-install --help | tee .ci/inst/help.txt
+    - grep -q -- '--common-key-file' .ci/inst/help.txt
+    - |
+      set +e
+      .ci/inst/swv-install --check-disc --disc /nonexistent.iso < /dev/null > .ci/inst/nopayload.txt 2>&1
+      rc=$?
+      set -e
+      cat .ci/inst/nopayload.txt
+      test "$rc" = 1
+      grep -q "payload folder is missing" .ci/inst/nopayload.txt
+
+# ── Linux i686: aurora + Dawn + the platform layers ───────────────────────────────────────────────────────
+linux-i686:
+  extends: .arch
+  stage: build
+  timeout: 3h
+  variables:
+    ARCH_PACKAGES: >-
+      git base-devel clang lld llvm cmake ninja python ccache
+      lib32-glibc lib32-gcc-libs lib32-sdl3 sdl3 lib32-vulkan-icd-loader vulkan-headers
+      lib32-zlib lib32-libpng lib32-freetype2 lib32-zstd zlib libpng freetype2 zstd
+      libx11 libxrandr libxinerama libxcursor libxi libxext wayland libxkbcommon
+      lib32-libx11 lib32-wayland lib32-libxkbcommon
+  cache:
+    key: linux-i686-v1                      # bump to throw the cache away
+    paths:
+      - .ci/ccache/
+      - .ci/deps/*-src/
+      - .ci/deps/*-subbuild/
+  script:
+    - mkdir -p .ci
+    - |
+      if [ "$(git -C "$DECOMP_DIR" rev-parse HEAD 2>/dev/null)" != "$DECOMP_COMMIT" ]; then
+        rm -rf "$DECOMP_DIR" && git init -q "$DECOMP_DIR"
+        git -C "$DECOMP_DIR" fetch -q --depth 1 "$DECOMP_URL" "$DECOMP_COMMIT"
+        git -C "$DECOMP_DIR" checkout -q FETCH_HEAD
+      fi
+    - ccache --zero-stats
+    - >
+      cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      -DCMAKE_TOOLCHAIN_FILE=$CI_PROJECT_DIR/cmake/toolchain-i686-linux.cmake
+      -DSWV_WITH_GAME=OFF -DSWV_RELEASE_BUILD=ON -DSWV_DEFAULT_DATA_ROOT=
+      -DSWV_DECOMP_DIR=$DECOMP_DIR -DFETCHCONTENT_BASE_DIR=$DEPS_DIR
+      -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+    # the cheap layers first, so that their errors show before the long Dawn build
+    - cmake --build build --target swv_rvl rvl_test swv_cri swv_snd
+    # OS layer tests: threads, alarms, heaps, NAND; the DVD tests skip without a disc
+    - SWV_TEST_DISC=/nonexistent build/platform/rvl/rvl_test/rvl_test "$CI_PROJECT_DIR/.ci"
+    - cmake --build build --target swv_gfx
+    - ccache --show-stats
+    # release hygiene: no path of the build machine in the libraries (cmake/release.cmake)
+    - |
+      if grep -r -a -l -F -e "$CI_PROJECT_DIR" -e "$HOME/" --include='*.a' build .ci/deps/*-build 2>/dev/null; then
+        echo "build paths found in the libraries listed above"; exit 1
+      fi
+
+# ── Windows x86, cross-compiled like the developers do (docs/windows_build.md). Manual: `xwin` downloads the
+#    Microsoft CRT and Windows SDK, which needs their licence accepted: start the job by hand with the variable
+#    XWIN_ACCEPT_LICENSE=yes if you accept it. Never run so far. ──────────────────────────────────────────────
+windows-x86-cross:
+  extends: .arch
+  stage: build
+  timeout: 3h
+  when: manual
+  allow_failure: true
+  variables:
+    ARCH_PACKAGES: git base-devel clang lld llvm cmake ninja python ccache rust
+    XWIN_DIR: $CI_PROJECT_DIR/.ci/xwin-x86
+  cache:
+    key: windows-x86-v1
+    paths:
+      - .ci/ccache/
+      - .ci/deps/*-src/
+      - .ci/deps/*-subbuild/
+      - .ci/xwin-x86/
+      - .ci/cargo/
+  script:
+    - test "$XWIN_ACCEPT_LICENSE" = yes || { echo "set XWIN_ACCEPT_LICENSE=yes to accept the Microsoft licence terms xwin asks for"; exit 1; }
+    - mkdir -p .ci
+    - |
+      if [ ! -f "$XWIN_DIR/crt/include/vcruntime.h" ]; then
+        cargo install xwin --locked --root .ci/cargo
+        .ci/cargo/bin/xwin --accept-license --arch x86 splat --output "$XWIN_DIR"
+      fi
+    - |
+      if [ "$(git -C "$DECOMP_DIR" rev-parse HEAD 2>/dev/null)" != "$DECOMP_COMMIT" ]; then
+        rm -rf "$DECOMP_DIR" && git init -q "$DECOMP_DIR"
+        git -C "$DECOMP_DIR" fetch -q --depth 1 "$DECOMP_URL" "$DECOMP_COMMIT"
+        git -C "$DECOMP_DIR" checkout -q FETCH_HEAD
+      fi
+    - >
+      cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
+      -DCMAKE_TOOLCHAIN_FILE=$CI_PROJECT_DIR/cmake/toolchain-i686-windows-clangcl.cmake
+      -DSWV_WITH_GAME=OFF -DSWV_RELEASE_BUILD=ON -DSWV_DEFAULT_DATA_ROOT=
+      -DSWV_DECOMP_DIR=$DECOMP_DIR -DFETCHCONTENT_BASE_DIR=$DEPS_DIR
+      -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+    - cmake --build build-win --target swv_rvl rvl_test swv_cri swv_snd
+    - cmake --build build-win --target swv_gfx webgpu_dawn

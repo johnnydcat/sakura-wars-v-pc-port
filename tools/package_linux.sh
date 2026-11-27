@@ -1,16 +1,21 @@
 #!/bin/bash
 # tools/package_linux.sh [BUILD_DIR [OUT_DIR]]
-# Assembles a distributable folder for the 32-bit Linux build:
-#   dist/SakuraWarsV-linux-i686/    sakurawars5 (stripped), README.txt (incl. the 32-bit Vulkan driver and
-#                                   library requirements), CONTROLS.md, DEVIATIONS.md, sakurawars5.ini.example
+#
+# DEVELOPMENT ONLY: the folder contains the compiled game and is NOT a release artifact (see
+# tools/package_common.sh). A release is the installer: installer/package.py.
+#
+# Assembles a test folder for the 32-bit Linux build:
+#   dist/dev-only/SakuraWarsV-linux-i686/   sakurawars5 (stripped), README.txt (incl. the 32-bit Vulkan driver
+#                                           and library requirements), CONTROLS.md, DEVIATIONS.md,
+#                                           sakurawars5.ini.example, NOT-FOR-RELEASE.txt
 # No game data, no game art, and no system libraries: the 32-bit Vulkan driver, loader and SDL3 come from the
-# user's distribution (the README says which packages). BUILD_DIR defaults to build in the port root; use a
-# Release build (-DCMAKE_BUILD_TYPE=Release -DSWV_DEFAULT_DATA_ROOT=). dist/ is gitignored.
+# distribution (the README says which packages). BUILD_DIR defaults to build-release-linux in the port root
+# (tools/build_release.sh linux). dist/ is gitignored. No archive is made.
 set -euo pipefail
 . "$(dirname "$0")/package_common.sh"
 
-BUILD=${1:-$PORT_ROOT/build}
-OUT=${2:-$PORT_ROOT/dist/SakuraWarsV-linux-i686}
+BUILD=${1:-$PORT_ROOT/build-release-linux}
+OUT=${2:-$PORT_ROOT/dist/dev-only/SakuraWarsV-linux-i686}
 [ -f "$BUILD/sakurawars5" ] || die "no sakurawars5 in $BUILD (usage: $0 [BUILD_DIR [OUT_DIR]])"
 file -b "$BUILD/sakurawars5" | grep -q "ELF 32-bit.*Intel" || die "$BUILD/sakurawars5 is not a 32-bit x86 ELF"
 
@@ -42,8 +47,7 @@ printf '# Copy to sakurawars5.ini and set the path of the "files" folder extract
 pkg_docs "$OUT"
 pkg_check_no_game_data "$OUT"
 pkg_check_paths "$OUT/sakurawars5"
+pkg_dev_only "$OUT"
 
 echo "package: $OUT"
 ( cd "$OUT" && ls -l )
-( cd "$(dirname "$OUT")" && tar -czf "$(basename "$OUT").tar.gz" "$(basename "$OUT")" )
-echo "package: $(dirname "$OUT")/$(basename "$OUT").tar.gz"

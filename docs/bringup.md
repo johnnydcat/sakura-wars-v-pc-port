@@ -1915,6 +1915,18 @@ Wii files (its NOTES section 10); `SakuraWarsV_Undub.iso` was replaced again: ol
 unchanged. PC game with the new data, `--autostart 600 --autobattle --sequence 2001`: Wii Remote + Nunchuk in the
 attack tutorial (f20000–f30000), no `chunk alignment repaired` line, opening movie subtitles drawn.
 
+### Addendum 3: mv3320 with the Japanese sound track (undub reference `e84946a9…`, optional third disc)
+mv3320 is not a Wii-only movie: the Japanese PS2 release (SLPM-67009) has it, the US PS2 discs carry a wrong copy
+of mv3220 under that name, and the Wii restored it with a new sound track. The undub kit now takes an optional
+`--jpn-disc` and then builds mv3320 from the Wii video packs and the Japanese release's sound packs (its NOTES
+section 10b). Two undub references exist since: `b9fbf3bd…` (two discs, unchanged) and
+`e84946a9408b0cdabdc4c34b8fe19e70569c5678` (three discs); they differ in `DISK1/MOVIE/mv3320.sfd` only, `main.dol`
+is the same. `SakuraWarsV_Undub.iso` was replaced by the second one (old SHA-1 `b9fbf3bd…`). PC game, build-g
+unchanged, a scratch data tree with the new file in the place of mv1000, `--autostart`: the movie plays from the
+first to the last frame at its rate (the same screenshots as with the retail mv3320 put there), and the sound
+output captured with `SDL_AUDIODRIVER=disk` correlates 1.0000 with FFmpeg's decode of the Japanese track (0.73
+with the retail track), gain 0.794, no drift. The scene itself (late in the game) was not played.
+
 ## Session 11 — key (the installer no longer contains the Wii common key)
 
 Decision (user): the installer must ask for the Wii common key, as the undub kit's `fix_alignment.py` does; the

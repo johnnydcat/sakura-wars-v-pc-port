@@ -15,6 +15,17 @@ endif()
 
 option(SWV_WITH_AURORA "Build and link aurora (GX/VI/PAD/WPAD)" ON)
 
+# The default data root is declared before cmake/release.cmake, which warns when a release build has one.
+set(SWV_DEFAULT_DATA_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../SakuraWarsVWii/DATA/files"
+    CACHE PATH "Default game data root (the disc's files/ directory containing DISK1/)")
+
+# Release builds (tools/build_release.sh): no absolute path of the build machine in any object, also not in
+# aurora, Dawn and the other fetched dependencies. Must come before aurora is added.
+option(SWV_RELEASE_BUILD "Path-neutral release build (file prefix maps, /Brepro)" OFF)
+if (SWV_RELEASE_BUILD)
+  include(cmake/release.cmake)
+endif()
+
 if (SWV_WITH_AURORA)
   include(cmake/aurora.cmake)              # workstream B: options, patches, Dawn from source
 endif()
@@ -30,8 +41,6 @@ add_subdirectory(platform)                  # B/C/E platform layers
 # Workstream G: the game executable. Links the game library (whole archive: every TU is part of the Wii
 # executable, including ones only reached through .ctors / vtables) and the platform layers. aurora is
 # linked only through swv_gfx's renamed swv_aurora::* archives (never aurora::* directly).
-set(SWV_DEFAULT_DATA_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../SakuraWarsVWii/DATA/files"
-    CACHE PATH "Default game data root (the disc's files/ directory containing DISK1/)")
 if (SWV_WITH_AURORA AND TARGET swv_game AND TARGET swv_gfx)
   add_executable(sakurawars5 src/main/main.cpp src/main/dev_autobattle.cpp src/main/dev_cheats.cpp)
   target_compile_definitions(sakurawars5 PRIVATE SWV_DEFAULT_DATA_ROOT="${SWV_DEFAULT_DATA_ROOT}")

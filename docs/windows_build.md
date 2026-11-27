@@ -44,9 +44,20 @@ that DLL. `-DAURORA_SDL3_PROVIDER=package -DAURORA_SDL3_LINKAGE=shared` still se
 from one to the other keeps a stale `SDL3.dll` / `libpng16.dll`, which is why `tools/package_windows.sh` ships
 what the import tables name, not every DLL it finds.)
 
-For a build meant for other people pass `-DSWV_DEFAULT_DATA_ROOT=` (empty), as above without the personal path,
-and build in a directory whose path you do not mind publishing: Dawn's diagnostics embed the source file names
-(`__FILE__`, about 300 strings in `webgpu_dawn.dll`); the packaging script reports them.
+For a build meant for other people use the release configuration instead of the commands above:
+
+```sh
+tools/build_release.sh windows            # -> build-release-windows/
+```
+
+It configures the same cross build with `Release`, an empty default data root and `-DSWV_RELEASE_BUILD=ON`
+(`cmake/release.cmake`): every C and C++ compile of the tree, Dawn / abseil / SDL included, gets
+`/clang:-ffile-prefix-map=` for the checkout, the decomp, the xwin splat and the home directory, plus `/Brepro`
+(compile and link: no time stamps in the objects and PE headers). A plain build embeds the full source path in
+every `__FILE__`: 304 strings with the builder's home directory in `webgpu_dawn.dll` and 3 in `sakurawars5.exe`
+before; none after (the script checks, and so does `installer/package.py`). There is no debug information and
+no PDB in a `Release` build, so `/pathmap` and `/pdbaltpath` have nothing to act on. Details and measurements:
+`docs/installer.md`, "Release builds".
 
 Time and size: configure about 60 s the first time (Dawn fetch), a full build about 5 min on 16 threads
 (2216 ninja steps); `build-win32/` is 1.8 GB.
@@ -57,7 +68,7 @@ Time and size: configure about 60 s the first time (Dawn fetch), a full build ab
 |---|---|
 | `cmake/toolchain-i686-windows-clangcl.cmake` (new) | clang-cl/lld-link/llvm-lib/llvm-rc/llvm-mt, `--target=i686-pc-windows-msvc` (also inside `CMAKE_C_FLAGS`, because libpng's `genout.cmake` runs the compiler by hand without `CMAKE_C_COMPILER_TARGET`), `/imsvc` splat headers and `/libpath` splat libs **unquoted** (genout splits the flags as a list), static CRT (`MultiThreaded`, also for Debug: a splat has no debug CRT), `CMAKE_TRY_COMPILE_CONFIGURATION Release`, find-root on the splat so no Linux package or `.pc` file is picked up |
 | `cmake/windows.cmake` (new, included by the top-level `CMakeLists.txt` on WIN32) | translates the GNU-driver options of the game/platform targets to clang-cl: `-include F` → `/FIF`, `-fno-exceptions` → `/EHs-c-`, `-fno-rtti` → `/GR-`, `-fno-strict-return` → `/clang:-fno-strict-return`, `-Wall/-Wextra` → `/clang:-Wall/-Wextra` (clang-cl's `-Wall` is `-Weverything`), **drops `-malign-double`**; adds `-Wno-error=c++11-narrowing` to the game's C++ (see below) and `_CRT_SECURE_NO_WARNINGS`/`NOMINMAX` to the platform layers |
-| `CMakeLists.txt` | WIN32 branch for `sakurawars5`: `/LARGEADDRESSAWARE /DYNAMICBASE:NO`, `legacy_stdio_definitions` (the game declares `vsprintf` & co. itself; in the UCRT they are header inlines), `aurora_copy_runtime_dlls`. New option `SWV_WITH_GAME` (default ON; OFF builds aurora + platform layers only, for CI) |
+| `CMakeLists.txt` | WIN32 branch for `sakurawars5`: `/LARGEADDRESSAWARE /DYNAMICBASE:NO`, `legacy_stdio_definitions` (the game declares `vsprintf` & co. itself; in the UCRT they are header inlines), `aurora_copy_runtime_dlls`. New option `SWV_WITH_GAME` (default ON; OFF builds aurora + platform layers only, for CI; with a decomp checkout also `swv_rvl`) |
 | `platform/CMakeLists.txt` | skip `swv_rvl` when there is no decomp checkout (CI) |
 | `platform/gfx/CMakeLists.txt` | renamed archive names from `CMAKE_STATIC_LIBRARY_PREFIX/SUFFIX` (`aurora_core.lib`, not `libaurora_core.a`); no `$<LINK_GROUP:RESCAN>` with MSVC-style linkers (unsupported, and not needed: link.exe/lld-link resolve across archives in any order); `--symbol-prefix _` to the rename tool on 32-bit Windows |
 | `platform/gfx/tools/aurora_rename.py` | `--symbol-prefix`: on i686 COFF C symbols carry a leading `_` (`_GXBegin`); names are matched without it and renamed with it. **`llvm-objcopy --redefine-syms` works on COFF `.lib` archives** (the renamed `aurora_*.lib` link, and the bridge calls `_aurora_GX*`) |
@@ -191,36 +202,51 @@ Explorer, the console closes before the log line can be read).
 
 ## Packaging
 
+What gets released is the installer: `installer/package.py windows` from `build-release-windows/`
+(`docs/installer.md`).
+
+For testing on your own machines only, **not for release** (the folders contain the compiled game):
+
 ```sh
-tools/package_windows.sh [BUILD_DIR [OUT_DIR]]   # default build-win32 -> dist/SakuraWarsV-windows-x86/
-tools/package_linux.sh   [BUILD_DIR [OUT_DIR]]   # default build       -> dist/SakuraWarsV-linux-i686/ (+ .tar.gz)
+tools/package_windows.sh [BUILD_DIR [OUT_DIR]]   # default build-release-windows -> dist/dev-only/SakuraWarsV-windows-x86/
+tools/package_linux.sh   [BUILD_DIR [OUT_DIR]]   # default build-release-linux   -> dist/dev-only/SakuraWarsV-linux-i686/
 ```
 
-`dist/` is gitignored. These folders contain the compiled game and are for testing; what gets released is the installer
-(`docs/installer.md`). Both write `README.txt` (how to extract your own disc and point the program at it, where
-saves go, controls summary, options, pointer to the deviations list), `CONTROLS.md`, `DEVIATIONS.md` (text of
-`docs/deviations/README.md` without its picture), aurora's licence and `sakurawars5.ini.example`. No game data
-and no game art: the scripts refuse to finish if a disc image, picture, save file or game asset is in the
-output. The Windows script follows the import tables of the exe and of every DLL it copies: a DLL that is
-neither a Windows system DLL nor next to the exe is an error, and so is any import of the VC++ runtime DLLs; it
-also checks `LARGE_ADDRESS_AWARE` and i386. The Linux script ships the stripped executable only and lists the
-32-bit libraries and the 32-bit Vulkan driver packages the user needs. Both report strings in the binaries that
-contain the builder's home directory.
+`dist/` is gitignored. Each folder gets a `NOT-FOR-RELEASE.txt`, and no archive is made. Both write `README.txt`
+(how to extract your own disc and point the program at it, where saves go, controls summary, options, pointer
+to the deviations list), `CONTROLS.md`, `DEVIATIONS.md` (text of `docs/deviations/README.md` without its
+picture), aurora's licence and `sakurawars5.ini.example`. No game data and no game art: the scripts refuse to
+finish if a disc image, picture, save file or game asset is in the output. The Windows script follows the import
+tables of the exe and of every DLL it copies: a DLL that is neither a Windows system DLL nor next to the exe is
+an error, and so is any import of the VC++ runtime DLLs; it also checks `LARGE_ADDRESS_AWARE` and i386. The
+Linux script ships the stripped executable only and lists the 32-bit libraries and the 32-bit Vulkan driver
+packages the user needs. Both report strings in the binaries that contain the builder's home directory.
 
 The packaged Windows folder was run under wine from its own directory with only a `sakurawars5.ini`
-(`data=`, `backend=vulkan`): boots and renders.
+(`data=`, `backend=vulkan`): boots and renders (2026-11-26, a build before the release configuration).
 
-## CI (`.github/workflows/build.yml`, untested: it has never run)
+## CI (`.gitlab-ci.yml`, untested: it has never run)
 
-The game TUs cannot be built in CI: they come from the decomp checkout and `#include` assets its build extracts
-from the disc. Both jobs configure with `-DSWV_WITH_GAME=OFF` (aurora + Dawn from source, the renamed aurora
-archives and `swv_gfx`, `swv_cri`, `swv_snd`; `swv_rvl` is skipped without the decomp) and build the aurora smoke
-test:
-- **windows-x86**: `windows-latest`, `ilammy/msvc-dev-cmd@v1` with `arch: x86`, clang-cl from the runner's LLVM
-  with `-DCMAKE_C(XX)_COMPILER_TARGET=i686-pc-windows-msvc`, Ninja, static CRT. Runs `aurora_smoke.exe --null`
-  (allowed to fail: needs a desktop session) and uploads the exe + DLLs.
-- **linux-i686**: `archlinux:latest` container with `[multilib]`, the lib32 packages of the dev host, the existing
-  `cmake/toolchain-i686-linux.cmake`.
+The repository is meant for GitLab; the earlier GitHub workflow (`.github/workflows/build.yml`, which had never
+run either) was removed. **`.gitlab-ci.yml` has not been executed by a runner yet**: the repository had not been
+pushed when it was written. Expect to fix things on the first pipeline. What was tried by hand on the
+development machine is listed below.
+
+The game cannot be built in CI: its TUs `#include` assets that the decomp's build extracts from the original
+`main.dol`. The decomp itself is public, so the jobs fetch a pinned commit of it (`DECOMP_COMMIT`), which the OS
+layer needs (`swv_rvl` compiles four of its SDK sources and checks header layouts), and configure with
+`-DSWV_WITH_GAME=OFF -DSWV_RELEASE_BUILD=ON`.
+
+| Job | What it does | Tried by hand |
+|---|---|---|
+| `checks` | byte-compiles the Python tools, `bash -n` on the scripts, `installer/keyscan.py tree` (the common key is not in the tree; includes the scanner's self test), builds `swv-install` statically and checks `--help` and the missing-payload error | all commands, on the dev machine |
+| `linux-i686` | Arch container with `[multilib]`; aurora + Dawn from source, `swv_gfx`, `swv_snd`, `swv_cri`, `swv_rvl`; runs `rvl_test` without a disc (129 checks, the DVD tests skip); fails if a build path is in a library. Dawn's sources and a ccache are cached | `swv_rvl` + `rvl_test` against the pinned decomp commit (129 passed); the same options build the whole tree in `tools/build_release.sh linux`. Not tried: the container, the package list, the caches |
+| `windows-x86-cross` | manual job: the developers' cross build (clang-cl, xwin) with the same targets. Manual because `xwin` downloads the Microsoft CRT/SDK and needs their licence accepted (`XWIN_ACCEPT_LICENSE=yes`) | not at all in this form (the cross build itself is `tools/build_release.sh windows`) |
+
+Not in CI: the installer artifacts (`package.py` needs a game build), anything that opens a window (the aurora
+smoke test, the game), a native Windows build. On 2-vCPU shared runners the first, uncached Dawn build may
+exceed the default job timeout of one hour; the jobs ask for three, which the project's CI/CD settings must
+allow.
 
 ## Native Windows (not tried)
 
@@ -292,5 +318,5 @@ Everything above ran under wine on Linux. Only real Windows can confirm:
    scan in `snd_file.cpp`, antivirus slowing the many small reads.
 9. **A clean machine**: that no DLL beyond Windows' own is needed. The import tables say so (checked by the
    packaging script), but only a Windows install without developer tools proves it.
-10. **A native Windows build** (clang-cl in an x86 developer prompt, as described above) and the CI workflow.
+10. **A native Windows build** (clang-cl in an x86 developer prompt, as described above). CI does not cover it.
 11. Anything longer than the first battle's opening: later episodes were played on Linux only.

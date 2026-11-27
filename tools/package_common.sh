@@ -1,10 +1,31 @@
-# Shared by tools/package_windows.sh and tools/package_linux.sh (sourced, not run).
+# Shared by tools/package_windows.sh and tools/package_linux.sh (sourced, not run); installer/package.py takes
+# the README text of an installed game from pkg_readme.
+#
+# DEVELOPMENT ONLY. The folders these two scripts make contain the COMPILED GAME (the game's program as machine
+# code). They are for handing a test build to another machine of your own. They are NOT release artifacts and
+# must not be published: a release is the installer, which contains no game code (installer/package.py,
+# docs/installer.md). Output goes to dist/dev-only/, every folder gets a NOT-FOR-RELEASE.txt, and no archive
+# is made.
 # A package holds the program, the libraries it needs, and text. It never holds game data or game art:
 # the user points the program at files extracted from their own disc.
 
 PORT_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 die() { echo "package: $*" >&2; exit 1; }
+
+# pkg_dev_only OUT: mark the folder as what it is
+pkg_dev_only() {
+  cat > "$1/NOT-FOR-RELEASE.txt" <<'TXT'
+DEVELOPMENT BUILD - NOT FOR RELEASE
+
+This folder contains the compiled game (the game's program as machine code). It was made by
+tools/package_linux.sh / tools/package_windows.sh for testing on the developer's own machines.
+Do not publish it. What gets released is the installer (installer/package.py), which contains no game code
+and builds the game from the user's own disc image.
+TXT
+  echo "package: DEVELOPMENT ONLY: $1 contains compiled game code. Not a release artifact; do not publish." >&2
+  echo "package:                   (a release is made by installer/package.py, docs/installer.md)" >&2
+}
 
 # pkg_docs OUT: text documentation only (the image under docs/deviations is a game screenshot and stays out)
 pkg_docs() {
@@ -41,9 +62,8 @@ pkg_check_paths() {
     fi
   done
   if [ $warned = 1 ]; then
-    echo "package:       These are source-file names in diagnostic messages. For a public release, build in a" >&2
-    echo "package:       neutral directory (e.g. /tmp/swv/src + /tmp/swv/build, or CI) and configure with" >&2
-    echo "package:       -DSWV_DEFAULT_DATA_ROOT= so no personal path is in the binaries." >&2
+    echo "package:       These are source-file names in diagnostic messages and the default data root." >&2
+    echo "package:       tools/build_release.sh builds without them (cmake/release.cmake)." >&2
   fi
 }
 
