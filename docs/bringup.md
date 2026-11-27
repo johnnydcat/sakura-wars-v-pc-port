@@ -1855,3 +1855,11 @@ files under `SLG` (event scripts, gardens, info panels, units), 43 under `MARS`,
 ### Installer
 `installer/src/swv_install.c`: a known dol patch gets a note instead of the warning; `installer/package.py`:
 manifest text for the undub dol and a README paragraph; `docs/installer.md` updated. `dist/` was not rebuilt.
+
+### Addendum: the undub image was rebuilt (corrected reference `bc8462d8…`)
+The undub repo's fix was built with both PS2 discs (`build.py`, `make_kit.py`, `apply_undub.py` end to end) and
+the user's `SakuraWarsV_Undub.iso` replaced: old SHA-1 `6b6a95e9…` (defective), new
+`bc8462d844c1ec7c16c60eb492e9f7456398ecc3`, same size. Only the 42 files (plus FST / H3 / TMD) differ. With the
+new image: Dolphin with MMU on starts battle 2001 without error; the PC game logs no
+`chunk alignment repaired` line (the repair in `platform/cri/src/chunk_repair.cpp` stays for images built with
+the first kit). `fix_alignment.py` in the undub repo turns an old image into the new one without the PS2 discs.

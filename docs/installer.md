@@ -190,7 +190,7 @@ The reader contains the Wii common key (16 bytes), as nod, dtk, Dolphin and wit 
   installed game at the start of the first battle with that data was a defect of the undub image (the Wii
   program crashes at the same instruction); the port now repairs the data when reading it, see below.
 
-### The undub image (sakura-wars-v-wii-undub, ISO SHA-1 `6b6a95e9...`)
+### The undub image (sakura-wars-v-wii-undub; first kit ISO SHA-1 `6b6a95e9...`, corrected `bc8462d8...`)
 
 Supported. What differs from the retail image and what the port does about it (details: `docs/bringup.md`,
 "Session 10 — undub"):
