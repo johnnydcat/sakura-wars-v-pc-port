@@ -122,6 +122,9 @@ std::atomic<u32> s_inject{0};  // swv_input_inject (boot --input): scripted butt
 // swv_input_inject_stick (dev --autobattle): Nunchuk stick override on channel 0, x/y in [-1, 1]
 std::atomic<bool> s_stickOn{false};
 std::atomic<float> s_stickX{0.f}, s_stickY{0.f};
+// swv_input_inject_pointer (dev --autobattle): pointer override on channel 0, KPAD units (-1..1, y down)
+std::atomic<bool> s_ptrOn{false};
+std::atomic<float> s_ptrX{0.f}, s_ptrY{0.f};
 
 // Extra keyboard buttons for the remote (chan 0, core/nunchuk only).
 u32 keyboard_overlay() {
@@ -150,6 +153,28 @@ void convert(s32 chan, u8* gameBuf, const KPADStatus* src, s32 n) {
       if (k->dev_type == WPAD_DEV_FREESTYLE) {
         k->ex_status.fs.stick.x = s_stickX.load(std::memory_order_relaxed);
         k->ex_status.fs.stick.y = s_stickY.load(std::memory_order_relaxed);
+      }
+    }
+    if (chan == 0 && s_ptrOn.load(std::memory_order_relaxed)) {
+      auto* k = reinterpret_cast<KPADStatus*>(dst);
+      k->pos.x = s_ptrX.load(std::memory_order_relaxed);
+      k->pos.y = s_ptrY.load(std::memory_order_relaxed);
+      k->vec.x = k->vec.y = 0.f;
+      k->speed = 0.f;
+      k->dpd_valid_fg = 2;
+    }
+    {
+      // aurora reports the mouse / right-stick pointer as -1..1 across the 4:3 picture. The game turns KPAD's pos
+      // into its 640x480 space with x = 200 * pos.x + 320, y = 200 * pos.y + 280 (IzKPadAveragePointer, decomp
+      // text_8037F9D0.c): a real remote's pos runs well past +-1 (AdvClick tests x < -160 and x > 800), so +-1
+      // is only the middle of the screen (x 120..520, y 80..480). Rescale so that the pointer is where the mouse
+      // is and the whole screen can be reached: the edges are pos.x = +-1.6, pos.y = -1.4 .. 1.0.
+      auto* k = reinterpret_cast<KPADStatus*>(dst);
+      if (k->dpd_valid_fg > 0) {
+        k->pos.x *= 1.6f;
+        k->pos.y = k->pos.y * 1.2f - 0.2f;
+        k->vec.x *= 1.6f;
+        k->vec.y *= 1.2f;
       }
     }
     if (overlay || s_overlayHold[chan]) {
@@ -228,6 +253,13 @@ extern "C" void swv_input_inject_stick(int active, float x, float y) {
   s_stickX.store(x, std::memory_order_relaxed);
   s_stickY.store(y, std::memory_order_relaxed);
   s_stickOn.store(active != 0, std::memory_order_relaxed);
+}
+
+// Dev (--autobattle): override the pointer on channel 0 (active = 0 gives the real pointer back).
+extern "C" void swv_input_inject_pointer(int active, float x, float y) {
+  s_ptrX.store(x, std::memory_order_relaxed);
+  s_ptrY.store(y, std::memory_order_relaxed);
+  s_ptrOn.store(active != 0, std::memory_order_relaxed);
 }
 
 // ---- KPAD

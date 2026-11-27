@@ -40,6 +40,7 @@ ATTR = re.compile(r'\b(noundef|signext|zeroext|nonnull|align \d+|dereferenceable
                   r'captures\([^)]*\)|initializes\([^)]*\))')
 # symbol names: plain, or quoted (MSVC-mangled C++ names such as @"?f@@YAXH@Z" in the Windows build)
 DEF = re.compile(r'^define\s+(.*?)@([\w.$]+|"[^"]+")\((.*)\)')
+DECL = re.compile(r'^declare\s+.*?@([\w.$]+|"[^"]+")\((.*)\)')
 CALL = re.compile(r'(?:(%[\w.]+)\s*=\s*)?(?:tail\s+|musttail\s+|notail\s+)?call\s+(?:[\w]+\s+)*?(void|i\d+|ptr|float|double|x86_fp80|%[\w.]+|\{[^}]*\})\s+(?:\([^)]*\)\s*)?@([\w.$]+|"[^"]+")\((.*)\)')
 
 
@@ -104,7 +105,8 @@ def emit_ir(entry, outdir, o0=False):
 
 def analyse(units, extern_defs=(), sdk=None):
     """extern_defs: (src, IR text) of non-game TUs whose definitions count; sdk: {name: [params, va, ret, file]}"""
-    defs, calls = {}, []
+    defs, calls, decls = {}, [], []
+    calltypes = collections.defaultdict(set)   # (src, callee) -> IR argument type tuples of its non-sret calls
     for src, text in extern_defs:
         for l in text.split('\n'):
             if l.startswith('define'):
@@ -149,6 +151,10 @@ def analyse(units, extern_defs=(), sdk=None):
                 ps = split_top(params)
                 ret = rcls(ATTR.sub('', pre).split()[-1]) if pre.split() else 'v'
                 defs[fn] = ([cls(p) for p in ps if p != '...'], '...' in ps, 'sret' in params, src, ret)
+            elif l.startswith('declare'):
+                m = DECL.match(l)
+                if m:
+                    decls.append((m.group(1), 'sret' in m.group(2), src, [x.split()[0] for x in split_top(m.group(2)) if x.strip()]))
             elif ' call ' in l:
                 m = CALL.search(l)
                 if m:
@@ -158,6 +164,8 @@ def analyse(units, extern_defs=(), sdk=None):
                         used = c is not None and c[m.group(1)] > 1
                     calls.append((m.group(3), [cls(a) for a in split_top(m.group(4))], 'sret' in m.group(4), src, fn,
                                   rcls(m.group(2)), used))
+                    if 'sret' not in m.group(4):
+                        calltypes[(src, m.group(3))].add(tuple(x.split()[0] for x in split_top(m.group(4)) if x.strip()))
     bad = collections.defaultdict(list)
     for name, args, sret, src, fn, ret, used in calls:
         if name not in defs:
@@ -186,6 +194,17 @@ def analyse(units, extern_defs=(), sdk=None):
         if args[:k] == ps[:k] and len(args) >= len(ps):
             continue
         bad[name].append((src, fn, args, ps, dsrc, ''))
+    # A TU-local declaration `struct S f(a, b)` of a function defined `void f(out, a, b)` poisons a call made
+    # through a correctly typed function-pointer cast when the cast's IR type equals the declaration's (pointers
+    # are opaque, so `void (ptr sret, ptr, i32)` == `void (ptr, ptr, i32)`): LLVM then takes the sret attribute
+    # (callee pops the hidden pointer, `ret $4`) from the declared callee, and the caller's stack pointer is 4 off
+    # after the call (found with fn_801BD908 / IzVec_Add, battle 2003). A cast to another IR type (e.g. all
+    # pointers where the declaration has an s32) is safe.
+    for name, sret, src, types in decls:
+        if name in defs and sret and not defs[name][2] and tuple(types) in calltypes.get((src, name), ()):
+            bad[name].append((src, '(declaration)', [], defs[name][0], defs[name][3],
+                              'declared with sret, defined without, and called without sret through a cast of the '
+                              'same IR type: the call site inherits sret from the declaration (stack 4 off)'))
     n = 0
     for name in sorted(bad):
         for src, fn, a, p, dsrc, note in bad[name]:

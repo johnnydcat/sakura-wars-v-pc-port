@@ -1358,3 +1358,102 @@ sites instead of 1002). Compare the site count with the known one before trustin
   (`slg_ev0203` reached) and under ASan (run a4, intermission at f111272); battle 2001 finished in run f4
   (intermission f173906, then episode 2 up to the Cameratron tutorial's later steps, where it was stopped).
 - ASan (recipe of the `ep2` section) over battle 2002 from start to the intermission after it: no report.
+
+## Session 9 — ep3 (episode 3 to the end by scouts: ADV input screens, pointer, four decomp fixes)
+
+Run dir: `<scratchpad>/runs_ep3` (own headless weston displays; `run.sh` / `grun.sh` / `mont.sh` / `sanrun.sh` as
+before, `st2.sh` prints the state of several runs). Nothing committed. Decomp `main.dol` SHA-1 unchanged
+(`bcac2ab2…`). Method: one autoplay run per game sequence (`--autostart 600 --autobattle --god --attack 10
+--sequence N` for N = 1030..1035, 1040, 1050, 1060, 1074, 2003..2014), each running on through the intermissions
+into the following sequences; `[auto] fN game sequence A -> B` lines (new) show the chain.
+
+### Where the story goes (sequence chains seen, one process each)
+- Episode 3: 1030 → 1031 → 1032 → 1033 → battle 2003 → 1034 → battle 2004 → eyecatch, "NEXT CHAPTER 4" preview →
+  the opening of episode 4 ("Hamlet in Central Park"). 1030 from New Game reaches battle 2003 at f270000 and the
+  episode-4 scenes before f400000 (run p30); the same under ASan from 2003 (run a03): no report.
+- Episode 4: 1040 → 1041 → 1042 → battle 2005 (run p40; the battle, an objective mission "destroy the toxin
+  spots", went through its `slg_ev_04_3x` events in run b05 and was still going at the frame limit).
+- Episode 5: 1050 → 1051 → 1052 → 1053 → battle 2006 (run p50). Episode 6: 1060 → 1061 → 1062 … (run p60, at
+  the frame limit). 1074 → 1075 → battle 2009; battle 2008 → 1074; battle 2012 → battle 2013; battle 2014 (the
+  last one: "defeat Nobunaga") → ending CGs → 1081 → 1082 (the epilogue's free movement). No crash or hang in
+  any of them after the fixes below. Not started from: 1043, 1054, 1063, 1070-1073, 1076, 1080, 1100.
+- Battles 2003, 2004, 2008, 2014 are finished by the autoplay. 2006 (carry the stone bodies) and 2010 (protect
+  the engines) are objective missions: the autoplay only fights, the mission fails (`slg_ev_05_17`, "total
+  failure … retreat") and the game restarts it, as designed. 2007, 2009, 2011 (several areas, split party) and
+  2005 run without error but were not finished in 200k-400k frames. 2012 finishes once the in-battle analog
+  LIPS is driven (below) and goes on to 2013, which was not finished either.
+
+### The episode 3 map "stall": the autoplay
+The theatre (area 5) has a door place (605) to the grounds (area 4), where the host arrives standing in place 505,
+the door back. The walker pressed A in every untried place it stood in, so it went straight back and then had
+nothing left ("wandering"). Now: the first place the host is in after an area change is skipped (the code at
+conductor +0x514 only appears after the first steps), and when nothing untried is left the walker starts over
+instead of wandering. The stage shoot-out CG (and a white screen in 1034) are audio waits: `ADV SE Request` /
+a non-looping `GnkMsPlayBGM`, 4-10 s of real time each at 120 Hz and at 600 Hz alike, with no input unit busy.
+
+### Fixed: crash in battle 2003 — `IzVec_Add` call inherited `sret` from a declaration (decomp)
+SIGSEGV (`movaps (%esp)`, stack 4 off) in `fn_801BD908` (text_801BD224.cpp) on the first attack of the Doukoku-B
+unit: `((void (*)(void *, const struct V4 *, s32))IzVec_Add)(&ret, …)` under `TARGET_PC`, in a TU that also
+declares `struct V4 IzVec_Add(const struct V4 *, s32)`. With opaque pointers the cast's IR type equals the
+declaration's (`void (ptr, ptr, i32)`), so LLVM reads the call's parameter attributes from the declared callee:
+`sret`, i.e. "the callee pops the hidden pointer" (`add $0xc` instead of `add $0x10` after three pushes + pad).
+The other ten TUs with the same declaration cast to `(void *, const void *, const void *)`, a different IR type,
+and are fine. Fix: the same cast here. `tools/abi_check.py` now reports a declaration with `sret` whose
+definition has none when the TU calls it without `sret` through a cast of the same IR type: **1 before, 0 after**
+(-O2 and `--O0`).
+
+### Fixed: point-and-click screens had no clickable areas — "MCCI" magic compared as a number (decomp)
+`MrsClickLayer_GetMapId` (text_80082D1C.cpp) checks the click map chunk with `arg2->f0 != 0x4D434349U`: bytes
+"MCCI" in the file, so 0x4943434D on x86; every hit test returned 0xFF → "no area" (63). `AdvClick` (searching
+the warehouse in episode 3, the photo shop) then never accepts A: the story cannot go on by hand, and the
+autoplay's A at the screen centre sat there for 100k+ frames. PC: `SWV_FOURCC(…)`. `tools/fcscan.py` had the
+class, but its regex wanted a word boundary after eight hex digits and so skipped constants with a `U` suffix;
+fixed, the `compare` list of the game code is now clean. Verified by frames: photos are picked ("Oh, that's
+Ratchet's picture!"), the warehouse search finds its seven areas (keep/photo_shop_click_fixed_p34.png).
+
+### Fixed: the pointer reached only the middle of the screen (platform/gfx/src/input.cpp)
+The game maps KPAD `pos` with `x = 200 * pos.x + 320`, `y = 200 * pos.y + 280` (`IzKPadAveragePointer`): a real
+remote's `pos` runs past ±1 (`AdvClick` tests x < -160 and x > 800). aurora gives the mouse / right stick as
+-1..1 over the picture, so the cursor covered x 120..520, y 80..480 and was not under the mouse. The bridge now
+rescales (`pos.x * 1.6`, `pos.y * 1.2 - 0.2`): the cursor is where the mouse is and reaches the edges (and the
+scroll zones outside 140..500 / 140..340). `swv_input_inject_pointer` (dev) drives it from the autoplay.
+
+### Fixed: stick-LIPS dials were empty — part tags not byte-swapped (decomp)
+`AdvStickLips_SInit` (text_801DB44C.cpp) stores `swap32('SLPL')` / `'SLPR'` as the node tags of six parts;
+`swap32` is `__lwbrx` (a plain load on PC) and the constants were not wrapped, unlike every other tag table.
+The gesture icons (turn arrows, wiggles) inside the two dials were not attached. PC: `SWV_FOURCC(value)`.
+Before/after: empty dials in run p31 (f127800), icons in keep/stick_lips_icons_and_gestures_1033.png.
+
+### Fixed: crash at the start of battle 2010 — an index byte-swapped as if it were file data (decomp)
+SIGSEGV in `SlgArmsSprite_CoordinateSprite` (node index -1, `bone->f98` NULL). `fn_801490C0`
+(text_80147DFC.cpp, the area diagram's "you are here" marker) builds a node tag as `e->w[2] + __lwbrx(index)`:
+on the Wii the swap moves the area index into the tag's top byte ("GEAA" + n → "GEAC"); on PC `__lwbrx` is a
+load, the index was added to the low byte ("IEAA"), no such node. PC: `__builtin_bswap32`. This is the reverse
+of the usual case (a swap that is *not* an endian conversion of data); the other tag arithmetic in the SLG HUD
+uses shifts (`k += 0x1000000`, `(count - 1) << 24`) and is the same on both. A heuristic pass over the 761
+`__lwbrx(&local)` sites (operand assigned from a constant / from memory / from a computed value) found no other
+computed value that is then used as a tag; the 208 "value" hits are the swap helpers' own bodies, float
+reinterpretations and the HTSF header writer.
+
+### ADV input screens (decomp unit table text_80200D74.cpp; details in docs/controls.md)
+`MrsGetUnit(0x1002)`, which the autoplay took for "the LIPS unit", is `AdvFace` (the portrait). The real ones:
+nlips 0x1004 (timed choice), select 0x1007 (untimed choice), alips 0x1005 (analog gauge), slips 0x100C (two
+stick gestures at once: Nunchuk stick + D-pad), click 0x100A (pointer), wlips 0x1006 (an outer countdown, no
+input), stick 0x1008 (debug stand-in). None reads acceleration: the game's pad client has no such query, so
+there are no shake / swing inputs anywhere. All are reachable with keyboard + mouse and with a gamepad.
+The autoplay drives them from their state (command name at unit +0x7C, step +0x58; `SWV_AUTO_ADV_DEBUG=1`
+prints busy units): choices rotate with the number of times the same texts were seen (a shop menu "Buy / Talk /
+Leave" otherwise loops for ever), the gauge is held up to the top level on every third visit, click screens
+are scanned with `MrsClickLayer_HitTestScene` and each area clicked in turn, stick gestures are played from
+the gesture records (+0xE4 stick, +0x150 D-pad). LIPS inside battle events are handled too: battle 2012's
+`slg_ev0810` repeats an analog LIPS until the gauge is pushed to the top (7 s of Up).
+
+### Defects seen, not fixed (kept pictures in `runs_ep3/keep/`)
+- Epilogue (1082) and other "find the right person" maps: the walker revisits places and the clock (1200) does
+  not move; it does not find what the script waits for. Autoplay, not checked by hand.
+- Objective battles (2006, 2010; partly 2005, 2007, 2009, 2011): not finishable by the autoplay
+  (b2006_objective_mission_retry.png, b2007_multi_area.png, b2009_multi_area.png).
+- Stick LIPS: only the D-pad side was seen succeeding (the scenes reached had "n" on the stick side each time a
+  pair was scored); with the D-pad a 337.5° arc only completes on the full turn (8 directions).
+- Not compared with the Wii: all pictures of this section. At contact-sheet size nothing looked broken in the
+  ADV scenes, maps, battles 2003-2014 and the ending CGs.

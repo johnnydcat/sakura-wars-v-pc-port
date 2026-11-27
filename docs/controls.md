@@ -61,6 +61,24 @@ Turn.
 | Left stick click | shake (remote) | | |
 | Right shoulder (RB) | shake (Nunchuk) | | |
 
+## Story (ADV) input screens
+
+All of them work with keyboard + mouse and with a gamepad; none reads the remote's motion sensor (the game's pad
+layer has no acceleration query at all), so there is nothing to shake or swing.
+
+| Screen | What it is | Keyboard / mouse | Gamepad |
+|---|---|---|---|
+| LIPS choice (timed) and plain choice | 1-3 lines of text | Up / Down (arrows or W / S), Space | D-pad or left stick, A |
+| Analog LIPS | a gauge with five levels | hold Up / Down (the value stays), or W / S (springs back), Space | D-pad / left stick, A |
+| Stick LIPS | two gestures at once on the two dials: holds, quarter / half / full turns, wiggles | left dial: W A S D; right dial: arrow keys (8-way, turn by rolling over neighbouring keys) | left dial: left stick; right dial: **D-pad** (not the right stick, which is the pointer) |
+| Point and click (searching a room, the photo shop) | pointer + A | mouse, left button | right stick moves the pointer, A |
+| Cameratron | viewfinder | W A S D aim, Up / Down zoom, Enter / Tab focus ring, Left Shift shutter | left stick, D-pad, Start / Back, left trigger |
+
+The pointer is where the mouse is: the bridge rescales aurora's -1..1 to the range the game expects from a remote
+(`platform/gfx/src/input.cpp`; the game maps `pos` with 200 units per unit around (320, 280)). The stick LIPS
+with a keyboard's digital "stick" is the awkward one: circles have to be rolled over W-D-S-A and the arrow keys
+at the same time; a gamepad is the better device for it.
+
 With `SWV_WPAD_DEVICE=classic` the gamepad is a Classic Controller instead: East = a, South = b, North = x (ARMS
 turn menu), West = y, Start/Back = +/−, LB/RB = ZL/ZR, triggers = L/R, both sticks. Not tested.
 

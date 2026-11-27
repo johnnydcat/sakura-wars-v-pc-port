@@ -64,6 +64,8 @@ void* HyColl_QuerySegment(int model, void* fieldPos, int segment, int hits);
 extern void* SysEyecatch_vtbl[];             // decomp text_800CD074.cpp
 void SysEyecatch_State2(void* self);         // the menu's "waiting for input" state
 void SysCaution_StateCmdPrint(void* self);   // decomp text_800C7EB0.cpp: a message window with choices
+int MrsClickLayer_HitTestScene(void* layer, int x, int y);  // decomp text_80082D1C.cpp: area id under a point
+void swv_input_inject_pointer(int active, float x, float y);  // platform/gfx/src/input.cpp
 }
 
 namespace {
@@ -465,6 +467,8 @@ struct AmvWalk {
   unsigned wander = 0;
   float wanderX = 0.f, wanderZ = 1.f;
   float sign = 1.f;          // +1: stick up moves along the camera's forward vector
+  bool fresh = false;        // just arrived from another area: the place stood in is the way back
+  unsigned freshFrames = 0;
 } amv;
 // What has been done in this stretch of free movement; survives the map being rebuilt after every event.
 struct AmvSession {
@@ -473,6 +477,7 @@ struct AmvSession {
   std::vector<int> areas;                           // areas scanned
   int pendingPlace = -1, pendingArea = -1;          // A was pressed there: tried once its event starts
   unsigned worldFrames = 0;
+  int lastArea = -1;
 } amvs;
 constexpr float kAmvStep = 6.f;
 inline int amv_key(int ix, int iz) { return (ix + 512) * 1024 + (iz + 512); }
@@ -591,6 +596,8 @@ bool amv_step(unsigned frame, SwvAutoInput& in) {
     amv.cells[amv_key(0, 0)] = AmvCell{0, py, -1, -1};
     amv.scanQueue.push_back(amv_key(0, 0));
     std::fprintf(stderr, "[auto] f%u amv: free movement in area %d at %.0f,%.0f,%.0f, scanning\n", frame, area, px, py, pz);
+    amv.fresh = amvs.lastArea >= 0 && amvs.lastArea != area;
+    amvs.lastArea = area;
   }
   ++amv.frames;
   // flood-fill scan, a slice per frame
@@ -645,6 +652,17 @@ bool amv_step(unsigned frame, SwvAutoInput& in) {
                  code, amv.target, amv.path.size(), ctron ? AmvCTron_GetTime(ctron) : -1);
   }
   std::vector<int>& tried = amvs.tried[area];
+  // Arrived from another area through a door (episode 3: place 605 of the theatre leads to place 505 outside): the
+  // place the host stands in leads straight back, so it is not a target now.
+  if (amv.fresh) {  // (the place code is 0 until the host has taken its first steps in a new map)
+    if (place != 0 && place % 100 != 0) {
+      std::fprintf(stderr, "[auto] f%u amv: arrived in place %d (the way back): skipping it\n", frame, place);
+      tried.push_back(place);
+      amv.fresh = false;
+    } else if (place != 0 || ++amv.freshFrames > 400) {
+      amv.fresh = false;  // (the code only appears once the host has moved: no waiting here)
+    }
+  }
   auto was_tried = [&tried](int pl) {
     for (int t : tried) {
       if (t == pl) return true;
@@ -724,6 +742,16 @@ bool amv_step(unsigned frame, SwvAutoInput& in) {
       }
       // path is target -> host; keep it that way and walk from the back
     } else {
+      bool any = false;
+      for (const auto& [ar, v] : amvs.tried) {
+        any = any || !v.empty();
+      }
+      if (any) {  // everything tried in this area: start over (as the area map does)
+        std::fprintf(stderr, "[auto] f%u amv: no untried place reachable: starting over\n", frame);
+        amvs.tried.clear();
+        amvs.areas.clear();
+        return true;
+      }
       if (amv.target != -2) {
         std::fprintf(stderr, "[auto] f%u amv: no untried place reachable: wandering\n", frame);
       }
@@ -867,12 +895,304 @@ bool eyecatch_step(unsigned frame) {
   return true;
 }
 
+// ---- ADV input units (decomp text_80200D74.cpp unit table) -------------------------------------------------
+// MrsUnit: +0x04 flags (0x80000000 a command runs), +0x58 step of the command, +0x64 message (first word = command
+// id, unit << 16 | 0x1000 for the interactive one), +0x80 result.
+//  select 0x1007 (untimed choice) / nlips 0x1004 (timed choice): Up / Down, A. Waiting in step 11; rows / cursor /
+//    text refs at +0x9C / +0xB8 / +0xA0 + 8 * row (select) and +0xB8 / +0xD4 / +0xBC + 8 * row (nlips).
+//  alips 0x1005 (analog gauge): Up / Down held, A; step 11, level 1..5 at +0x1DC.
+//  slips 0x100C (stick gestures: Nunchuk stick + D-pad as the second stick): step 13; not driven, it times out.
+//  click 0x100A (point and click, command "cursor"): pointer + A; step 1, cursor +0x98/+0x9C, area under it +0xA8,
+//    its value +0xAC (0: not clickable), lockout +0xC0, area table +0xE8 count, +0xEC {s16 id, s16 value, s32 n}.
+// The same choice comes up again when a scene loops (a shop menu, a room to search), so what is picked rotates
+// with the number of times that choice has been seen: nlips: time out, row 0, row 1, ...; select: row 0, 1, ...
+bool unit_waiting(const void* u, uint32_t cmd, int st) {
+  if (u == nullptr || !(rd<uint32_t>(u, 4) & 0x80000000u) || rd<int32_t>(u, 0x58) != st) {
+    return false;
+  }
+  // the running command's name (refcounted string at +0x7C, characters at +0xC): "lips", or "cursor" for click
+  const char* name = rd<const char*>(u, 0x7C);
+  const uintptr_t a = reinterpret_cast<uintptr_t>(name);
+  if (a < 0x80000000u || a >= 0x94000000u) {
+    return false;
+  }
+  return std::strcmp(name + 0xC, (cmd >> 16) == 0x100A ? "cursor" : "lips") == 0;
+}
+struct AdvAuto {
+  std::unordered_map<uint32_t, unsigned> seen;  // choice signature -> times answered
+  uint32_t curSig = 0;
+  int want = -2;          // row to confirm (-1: let it time out)
+  unsigned frames = 0;
+  std::unordered_map<int, unsigned> clicked;  // click: area id -> clicks made
+  int clickArea = -1;
+  float clickX = 0.f, clickY = 0.f;
+  unsigned clickFrames = 0;
+  bool ptrOn = false;
+} adv;
+uint32_t text_sig(const void* u, unsigned off, int rows) {
+  uint32_t h = 2166136261u + static_cast<uint32_t>(rows);
+  for (int r = 0; r < rows && r < 3; ++r) {
+    const char* t = rd<const char*>(u, off + 8 * r);
+    const uintptr_t a = reinterpret_cast<uintptr_t>(t);
+    if (a < 0x80000000u || a >= 0x94000000u) {
+      continue;
+    }
+    for (int i = 0; i < 64 && t[0xC + i]; ++i) {
+      h = (h ^ static_cast<uint8_t>(t[0xC + i])) * 16777619u;
+    }
+  }
+  return h;
+}
+bool adv_choice(unsigned frame, const void* u, const char* name, unsigned offRows, unsigned offCur, unsigned offText, bool timed) {
+  const int rows = rd<int32_t>(u, offRows), cur = rd<int32_t>(u, offCur);
+  const uint32_t sig = text_sig(u, offText, rows);
+  if (adv.want == -2 || sig != adv.curSig) {
+    adv.curSig = sig;
+    const unsigned n = adv.seen[sig];
+    adv.want = timed ? static_cast<int>(n % (rows + 1)) - 1 : static_cast<int>(n % (rows > 0 ? rows : 1));
+    adv.frames = 0;
+    std::fprintf(stderr, "[auto] f%u %s: %d options, cursor %d, seen %u times: %s %d\n", frame, name, rows, cur, n,
+                 adv.want < 0 ? "letting it time out" : "choosing row", adv.want);
+  }
+  ++adv.frames;
+  if (adv.want < 0 && adv.frames < 6000) {
+    return true;
+  }
+  if (adv.frames % 20 == 10) {
+    g.pulse = 0;
+    g.cooldown = 0;
+    const int w = adv.want < 0 ? cur : adv.want;
+    press(cur == w ? kA : cur < w ? kDown : kUp, 4, 8);
+  }
+  return true;
+}
+void adv_choice_done() {
+  if (adv.want != -2) {
+    ++adv.seen[adv.curSig];
+    adv.want = -2;
+  }
+}
+bool adv_step(unsigned frame, SwvAutoInput& in) {
+  auto unit = [](int id) { return reinterpret_cast<const void*>(static_cast<intptr_t>(MrsGetUnit(id))); };
+  const void* u;
+  static const bool dbg = std::getenv("SWV_AUTO_ADV_DEBUG") != nullptr;
+  if (dbg && frame % 300 == 0) {
+    for (int id = 0x1000; id <= 0x100C; ++id) {
+      if (const void* x = unit(id); x != nullptr && (rd<uint32_t>(x, 4) & 0x80000000u)) {
+        const void* msg = rd<const void*>(x, 0x64);
+        const char* nm = rd<const char*>(x, 0x7C);
+        const uintptr_t na = reinterpret_cast<uintptr_t>(nm);
+        std::fprintf(stderr, "[auto] f%u unit %x busy: flags %08x step %d msg %p name %.12s\n", frame, id, rd<uint32_t>(x, 4), rd<int32_t>(x, 0x58),
+                     msg, na >= 0x80000000u && na < 0x94000000u ? nm + 0xC : "?");
+      }
+    }
+  }
+  if (u = unit(0x1007); unit_waiting(u, 0x10071000u, 11)) {
+    return adv_choice(frame, u, "select", 0x9C, 0xB8, 0xA0, false);
+  }
+  if (u = unit(0x1004); unit_waiting(u, 0x10041000u, 11)) {
+    return adv_choice(frame, u, "nlips", 0xB8, 0xD4, 0xBC, true);
+  }
+  adv_choice_done();
+  static unsigned alipsN = 0, alipsF = 0;
+  if (u = unit(0x1005); unit_waiting(u, 0x10051000u, 11)) {
+    if (alipsF == 0) {
+      std::fprintf(stderr, "[auto] f%u alips (analog gauge): level %d, variant %u\n", frame, rd<int32_t>(u, 0x1DC), alipsN % 3);
+    }
+    ++alipsF;
+    if (dbg && alipsF % 30 == 0) {
+      const void* gauge = rd<const void*>(u, 0x9C);
+      std::fprintf(stderr, "[auto] f%u alips: level %d flags %08x time %.0f/%.0f auto-stop %d at %.2f\n", frame, rd<int32_t>(u, 0x1DC),
+                   rd<uint32_t>(u, 4), gauge ? rd<float>(gauge, 0x3C) : -1.f, rd<float>(u, 0x38), rd<int32_t>(u, 0x1EC), rd<float>(u, 0x1E8));
+    }
+    // variant 1: Up until the top level (or 15 s), variant 2: Down for 1.5 s, variant 0: as it stands
+    const int level = rd<int32_t>(u, 0x1DC);
+    if (alipsN % 3 == 1 && level > 1 && alipsF < 900) {
+      in.buttons |= kUp;
+    } else if (alipsN % 3 == 2 && alipsF < 90) {
+      in.buttons |= kDown;
+    } else if (alipsF % 30 == 0) {
+      g.pulse = 0;
+      g.cooldown = 0;
+      press(kA, 4, 8);
+    }
+    return true;
+  }
+  if (alipsF) {
+    alipsF = 0;
+    ++alipsN;
+  }
+  if (u = unit(0x100C); unit_waiting(u, 0x100C1000u, 13)) {
+    // Two gestures at once: the Nunchuk stick (+0xE4..) and the D-pad as an 8-way second stick (+0x150..). Each:
+    // token index, +4 start angle, +8 end angle (16-bit, 0 = right, 0x4000 = up), +0x40 flags (0x20000 none,
+    // 0x01000000 wiggle, 0x04000000 free turns, 0x80000000 counter-clockwise, 0x20000000 done, 0x10000000 wrong).
+    struct Side { int token = -1; int prog = 0; unsigned frames = 0; };
+    static Side sides[2];
+    static unsigned f = 0;
+    if (f++ % 120 == 0) {
+      std::fprintf(stderr, "[auto] f%u slips (stick gestures): stick token %d (%04x->%04x flags %08x), d-pad token %d (%04x->%04x flags %08x), gauge %.2f\n",
+                   frame, rd<int32_t>(u, 0xE4), rd<uint32_t>(u, 0xE8) & 0xFFFF, rd<uint32_t>(u, 0xEC) & 0xFFFF, rd<uint32_t>(u, 0x124),
+                   rd<int32_t>(u, 0x150), rd<uint32_t>(u, 0x154) & 0xFFFF, rd<uint32_t>(u, 0x158) & 0xFFFF, rd<uint32_t>(u, 0x190), rd<float>(u, 0xB4));
+    }
+    for (int k = 0; k < 2; ++k) {
+      const unsigned base = k == 0 ? 0xE4 : 0x150;
+      const int token = rd<int32_t>(u, base);
+      const int start = rd<int32_t>(u, base + 4) & 0xFFFF, end = rd<int32_t>(u, base + 8) & 0xFFFF;
+      const uint32_t fl = rd<uint32_t>(u, base + 0x40);
+      Side& sd = sides[k];
+      if (token != sd.token || (fl & 0x10000000u)) {
+        sd = Side{};
+        sd.token = token;
+      }
+      ++sd.frames;
+      if (fl & 0x00020000u) {
+        continue;  // "n": nothing on this side
+      }
+      const bool ccw = (fl & 0x80000000u) != 0;
+      int ang = start;
+      if (fl & 0x01000000u) {  // wiggle across the start direction
+        ang = (sd.frames / 8) % 2 ? start : (start + 0x8000) & 0xFFFF;
+      } else {
+        int sweep = ccw ? ((end - start) & 0xFFFF) : ((start - end) & 0xFFFF);
+        if (fl & 0x04000000u) {
+          sweep = 1 << 30;  // free turns
+        } else if (sweep == 0 && start != end) {
+          sweep = 0x10000;
+        }
+        if (k == 1 && sweep < (1 << 29)) {
+          sweep = (sweep + 0x1FFF) & ~0x1FFF;  // the D-pad has 45-degree steps: a 337.5-degree arc ends on the full turn
+        }
+        if (sd.frames > 8 && sd.prog < sweep) {
+          sd.prog += 0x500;
+          if (sd.prog > sweep) sd.prog = sweep;
+        }
+        ang = (start + (ccw ? sd.prog : -sd.prog)) & 0xFFFF;
+      }
+      if (dbg && f % 10 == 0) {
+        std::fprintf(stderr, "[auto] f%u slips side %d: want %04x game angle %04x progress %d flags %08x\n", frame, k, ang,
+                     rd<uint32_t>(u, base + 0xC) & 0xFFFF, rd<int32_t>(u, base + 0x14), fl);
+      }
+      if (k == 0) {
+        const float a = static_cast<float>(ang) * (6.2831853f / 65536.f);
+        in.stick = 1;
+        in.sx = std::cos(a);
+        in.sy = std::sin(a);
+      } else {
+        static const unsigned kDir[8] = {0x0002, 0x000A, 0x0008, 0x0009, 0x0001, 0x0005, 0x0004, 0x0006};  // right, up-right, up, ...
+        in.buttons |= kDir[((ang + 0x1000) & 0xFFFF) >> 13];
+      }
+    }
+    return true;
+  }
+  if (u = unit(0x100A); unit_waiting(u, 0x100A1000u, 1)) {
+    void* layer = rd<void*>(u, 0x2F0);
+    const int nArea = rd<int32_t>(u, 0xE8);
+    if (adv.clickArea < 0 && layer != nullptr && adv.clickFrames % 240 == 0) {
+      if (dbg) {
+        std::fprintf(stderr, "[auto] f%u click table:", frame);
+        for (int i = 0; i < nArea && i < 64; ++i) {
+          std::fprintf(stderr, " {%d,%d,%d}", rd<int16_t>(u, 0xEC + 8 * i), rd<int16_t>(u, 0xEE + 8 * i), rd<int32_t>(u, 0xF0 + 8 * i));
+        }
+        std::unordered_map<int, int> hist;
+        for (int y = 12; y < 480; y += 12) {
+          for (int x = 12; x < 640; x += 12) {
+            ++hist[MrsClickLayer_HitTestScene(layer, x, y)];
+          }
+        }
+        std::fprintf(stderr, "; hits:");
+        for (const auto& [a, n] : hist) {
+          std::fprintf(stderr, " %d(x%d)", a, n);
+        }
+        std::fprintf(stderr, "; scene %.0f,%.0f scroll %.0f,%.0f home %.0f,%.0f\n", rd<float>(u, 0xB0), rd<float>(u, 0xB4), rd<float>(u, 0xB8),
+                     rd<float>(u, 0xBC), rd<float>(u, 0xA0), rd<float>(u, 0xA4));
+      }
+      // clickable areas on screen: the one clicked least so far, at the centre of its sampled points
+      struct Acc { float x = 0, y = 0; int n = 0; };
+      std::unordered_map<int, Acc> found;
+      for (int y = 12; y < 480; y += 12) {
+        for (int x = 12; x < 640; x += 12) {
+          const int a = MrsClickLayer_HitTestScene(layer, x, y);
+          for (int i = 0; i < nArea && i < 64; ++i) {
+            if (rd<int16_t>(u, 0xEC + 8 * i) == a && rd<int16_t>(u, 0xEE + 8 * i) != 0) {
+              Acc& c = found[a];
+              c.x += x; c.y += y; ++c.n;
+            }
+          }
+        }
+      }
+      unsigned best = ~0u;
+      for (const auto& [a, c] : found) {
+        if (adv.clicked[a] < best) {
+          best = adv.clicked[a];
+          adv.clickArea = a;
+          adv.clickX = c.x / c.n;
+          adv.clickY = c.y / c.n;
+        }
+      }
+      // the centroid of a concave area can lie outside it: take the sample nearest to it
+      if (adv.clickArea >= 0 && MrsClickLayer_HitTestScene(layer, static_cast<int>(adv.clickX), static_cast<int>(adv.clickY)) != adv.clickArea) {
+        float bd = 1e9f, bx = adv.clickX, by = adv.clickY;
+        for (int y = 12; y < 480; y += 12) {
+          for (int x = 12; x < 640; x += 12) {
+            const float d = (x - adv.clickX) * (x - adv.clickX) + (y - adv.clickY) * (y - adv.clickY);
+            if (d < bd && MrsClickLayer_HitTestScene(layer, x, y) == adv.clickArea) {
+              bd = d; bx = x; by = y;
+            }
+          }
+        }
+        adv.clickX = bx; adv.clickY = by;
+      }
+      adv.clickFrames = adv.clickArea >= 0 ? 0 : adv.clickFrames;
+      std::fprintf(stderr, "[auto] f%u click: %d areas in the table, %zu clickable on screen; pointer to area %d at %.0f,%.0f (clicked %u times)\n",
+                   frame, nArea, found.size(), adv.clickArea, adv.clickX, adv.clickY, adv.clickArea >= 0 ? adv.clicked[adv.clickArea] : 0);
+      if (adv.clickArea < 0) {  // nothing found: sweep the pointer (scrolls a scene larger than the screen)
+        adv.clickX = static_cast<float>(60 + (frame / 240) % 5 * 130);
+        adv.clickY = static_cast<float>(60 + (frame / 1200) % 3 * 180);
+      }
+    }
+    swv_input_inject_pointer(1, adv.clickX / 320.f - 1.f, adv.clickY / 240.f - 1.f);
+    adv.ptrOn = true;
+    ++adv.clickFrames;
+    if (adv.clickFrames % 60 == 59) {
+      std::fprintf(stderr, "[auto] f%u click: cursor %.0f,%.0f area %d value %d lock %d\n", frame, rd<float>(u, 0x98), rd<float>(u, 0x9C),
+                   rd<int32_t>(u, 0xA8), rd<int32_t>(u, 0xAC), static_cast<int>(rd<float>(u, 0xC0)));
+    }
+    if (adv.clickArea >= 0 && rd<int32_t>(u, 0xA8) == adv.clickArea && rd<int32_t>(u, 0xAC) != 0 && rd<float>(u, 0xC0) <= 0.f &&
+        adv.clickFrames % 20 == 10) {
+      g.pulse = 0;
+      g.cooldown = 0;
+      press(kA, 4, 8);
+    }
+    if (adv.clickFrames > 300 && adv.clickArea >= 0) {  // no reaction: next area
+      if (adv.clickArea >= 0) {
+        ++adv.clicked[adv.clickArea];
+      }
+      adv.clickArea = -1;
+    }
+    return true;
+  }
+  if (adv.clickArea >= 0) {  // the click was taken
+    ++adv.clicked[adv.clickArea];
+    adv.clickArea = -1;
+  }
+  if (adv.ptrOn) {
+    adv.ptrOn = false;
+    swv_input_inject_pointer(0, 0.f, 0.f);
+  }
+  return false;
+}
+
 SwvAutoInput step(unsigned frame) {
   SwvAutoInput in{0, 0, 0.f, 0.f};
   if (g.cooldown) {
     --g.cooldown;
   }
   const int seq = gGnkSequenceId;
+  static int lastSeq = -1;
+  if (seq != lastSeq) {
+    std::fprintf(stderr, "[auto] f%u game sequence %d -> %d\n", frame, lastSeq, seq);
+    lastSeq = seq;
+  }
   static Unit units[256];
   const int n = (seq >= 2000 && seq < 3000) ? read_units(units, 256) : 0;
 
@@ -1009,7 +1329,10 @@ SwvAutoInput step(unsigned frame) {
       // face in the frame; the later photo spots of the episode accept it too), make it sharp with + / -, then Z.
       const uint32_t cf = cam ? rd<uint32_t>(cam, 4) : 0;
       const bool camOpen = camBusy && (cf & 0x8000) != 0 && (cf & 0x400) == 0;
-      if (seq < 2000 && !mesBusyAdv && !lipsBusy && amv_step(frame, in)) {
+      if (adv_step(frame, in)) {
+        // a choice, gauge or point-and-click screen has the input (battle events have them too: the analog
+        // LIPS of slg_ev0810 in battle 2012 repeats until the gauge is pushed up)
+      } else if (seq < 2000 && !mesBusyAdv && !lipsBusy && amv_step(frame, in)) {
         // the free-movement walker has the input
       } else if (camOpen && !mesBusyAdv) {
         static float tx = -900.f, ty = 500.f, tz = 1e9f;

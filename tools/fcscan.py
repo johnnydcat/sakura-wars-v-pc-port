@@ -1,7 +1,7 @@
 import re,glob,sys,collections
 root='$SWV/sakura-wars-so-long-my-love-sakens/src/'
 files=sorted(glob.glob(root+'**/*.c',recursive=True)+glob.glob(root+'**/*.cpp',recursive=True)+glob.glob(root+'**/*.h',recursive=True))
-hexre=re.compile(r'0x([0-9A-Fa-f]{8})\b')
+hexre=re.compile(r'0x([0-9A-Fa-f]{8})(?:[uU]?[lL]{0,2})\b')  # with a U/L suffix too: 0x4D434349U ("MCCI") was missed without
 def fourcc(v):
     b=v.to_bytes(4,'big')
     if not all((48<=c<=57) or (65<=c<=90) or (97<=c<=122) or c in (32,95) for c in b): return None
