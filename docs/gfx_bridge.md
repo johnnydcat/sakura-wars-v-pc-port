@@ -29,7 +29,7 @@ with the game's two-stage TEV setup (two IA8 TLUTs, swap tables, konst colours);
 converter's RGBA8 path. Middle: the converter's 16-bit path (garbled, see "Byte order"), a small TPL. Bottom:
 indexed-array mesh (left) and display-list mesh (right), the EFB copy of the top-left quad, the in-place
 animated texture, a wide TPL. `img/gfx_test_synthetic_unpatched_converter.png` is the same frame with the
-decomp's converter unchanged: the RGBA8 panel has R/B swapped and alpha taken from the wrong byte. Screenshots
+decomp's converter as it was before the byte-order fix: the RGBA8 panel has R/B swapped and alpha taken from the wrong byte. Screenshots
 with disc textures (wrist-strap TPL, a bromide HTX) are not kept in the repo.
 
 ## Layout
@@ -48,7 +48,7 @@ with disc textures (wrist-strap TPL, a bromide HTX) are not kept in the repo.
 | `platform/gfx/src/mtx.cpp` | `PSMTX*`/`PSVEC*`/`PSQUAT*`/`C_MTX*` wrappers, `C_MTX44Inverse`, `PSMTX44Scale` |
 | `platform/gfx/src/input.cpp` | KPAD/WPAD (0xB0 `KPADStatus`), WENC/WUD/PAD stubs |
 | `platform/gfx/tools/aurora_rename.py` | renames aurora's SDK symbols to `aurora_<name>` in copies of its archives |
-| `tools/gfx_test/` | test program, `sdk_abi_check.py`, `wgpipe_rewrite.py`, `patch_converter.py` |
+| `tools/gfx_test/` | test program, `sdk_abi_check.py`, `wgpipe_rewrite.py`, `ninja_link_libs.py` |
 | decomp `include/revolution/gx_wgpipe.h` | `SWV_WGP_*` macros used by the rewritten FIFO stores (TARGET_PC only) |
 
 ## Design
@@ -261,9 +261,8 @@ arrays, whose endianness is a parameter.
 | Movie frames (CRI) | `platform/cri` writes GX RGBA8 tile bytes | bytes | ok (and invalidation, see above) |
 | EFB copies | GPU-side in aurora | — | ok |
 
-**Proposed converter fix** (`text_80398158.c`, not one of F's files; for workstream A2; since applied in the
-decomp under `TARGET_PC`):
-`tools/gfx_test/patch_converter.py` applies it to a copy, `gfx_test_fixed` is built from that copy.
+**Converter fix** (`text_80398158.c`; proposed here, since applied in the decomp under `TARGET_PC`, so
+`gfx_test`, which links the decomp's converter, shows the fixed result):
 
 ```c
 /* IzTexConv_PutRGB5A3 */
@@ -329,7 +328,6 @@ cmake -S tools/gfx_test -B build-gfx32 -G Ninja -DCMAKE_TOOLCHAIN_FILE=$PWD/cmak
 ninja -C build-gfx32                      # ~20 s; reuses build-aurora32 (Dawn is not rebuilt)
 build-gfx32/gfx_test --disc ../SakuraWarsVWii/DATA/files/DISK1 --frames 600 --shot 120:/tmp/a.png
 build-gfx32/gfx_test --synthetic --shot 120:docs/img/gfx_test_synthetic.png    # no game art
-build-gfx32/gfx_test_fixed ...            # same with the proposed converter fix
 build-gfx32/gfx_test --null               # Dawn Null backend
 python3 tools/gfx_test/sdk_abi_check.py build build-gfx32   # game call sites vs bridge ABI (~5 s)
 ```

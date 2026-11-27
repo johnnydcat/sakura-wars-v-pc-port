@@ -335,6 +335,15 @@ def stage_sources(b, payload, work, windows):
         return r.returncode, r.stdout
 
     parallel(jobs, one, "pc_xform")
+    # pc_xform.py writes `#line 1 "<absolute path of the decomp source>"`: name the staged copy instead, so that no
+    # path of the packaging machine is in the shipped sources (the path is relative to payload/, where the installer
+    # runs the compiler)
+    for cmd in jobs:
+        out = Path(cmd[3])
+        text = out.read_text(errors="surrogateescape")
+        fixed = text.replace(f'"{decomp}/', '"src/decomp/')
+        if fixed != text:
+            out.write_text(fixed, errors="surrogateescape")
     return tus
 
 
@@ -555,14 +564,35 @@ def stage_docs(stage, payload, target, b):
         p = b.dir / "_deps/dawn-src" / extra
         if p.is_file():
             cands.append((p, "dawn-" + extra.split("/")[1]))
+    # the port's own code and documents (CC0 1.0) and the decompilation, whose sources are in payload/src
+    if not (PORT / "LICENSE").is_file():
+        die("the port's LICENSE file is missing")
+    cands.insert(0, (PORT / "LICENSE", "SakuraWarsV-port"))
+    cands.insert(1, (b.decomp / "LICENSE", "decompilation"))
     for p, name in cands:
         if p.is_file():
             shutil.copy(p, lic / f"LICENSE-{name}.txt")
             found.append(name)
+    # vendored single-header libraries: no separate licence file, the notice is in the header
+    plm = (PORT / "platform/cri/third_party/pl_mpeg/pl_mpeg.h").read_text(errors="replace")
+    head = plm[plm.index("/*") + 2:plm.index("-- Synopsis")].strip()
+    if "SPDX-License-Identifier: MIT" not in head:
+        die("pl_mpeg.h: licence notice not found in the header")
+    (lic / "LICENSE-pl_mpeg.txt").write_text(head + "\n\n(notice from the top of pl_mpeg.h, the version built into this port)\n")
+    stb = (PORT / "platform/gfx/third_party/stb/stb_image_write.h").read_text(errors="replace")
+    at = stb.rfind("This software is available under 2 licenses")
+    if at < 0:
+        die("stb_image_write.h: licence text not found in the header")
+    (lic / "LICENSE-stb_image_write.txt").write_text(
+        "stb_image_write (licence text from the end of stb_image_write.h)\n\n" + stb[at:stb.rindex("*/")].rstrip("-\n ") + "\n")
+    found += ["pl_mpeg", "stb_image_write"]
     (lic / "README.txt").write_text(
-        "Licences of the open-source components built into the platform part of this port.\n"
-        "The port's own code and the game source reconstruction: see the project page.\n"
-        "Also used: stb_image_write (public domain), SQLite (public domain), Dear ImGui (MIT).\n")
+        "Licences of this port and of the open-source components built into its platform part.\n"
+        "The port's own code and documents: CC0 1.0 Universal (LICENSE-SakuraWarsV-port.txt).\n"
+        "The game source reconstruction (payload/src/decomp): CC0 1.0 Universal (LICENSE-decompilation.txt).\n"
+        "Vendored in the port: pl_mpeg (MIT), stb_image_write (public domain or MIT).\n"
+        "Also used: SQLite (public domain).\n"
+        "No game data and no compiled game code is part of this archive.\n")
     shutil.copytree(lic, docs / "licences")
     log("licences: " + ", ".join(found))
 
@@ -622,6 +652,10 @@ def check_no_common_key(paths, work):
 
 def report_paths(binaries, stage):
     home = str(Path.home()).encode()
+    # sources, lists and documents must not name the packaging machine at all
+    others = [p for p in sorted(stage.rglob("*")) if p.is_file() and p not in set(binaries) and home in p.read_bytes()]
+    if others:
+        die("the packaging user's home path is in shipped non-binary files:\n  " + "\n  ".join(str(p.relative_to(stage)) for p in others[:20]))
     rows = []
     for p in binaries:
         n = p.read_bytes().count(home)

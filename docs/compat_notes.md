@@ -523,7 +523,7 @@ All three report 0 (`abi_check` also with `--O0`). Fixed:
   `((u8*)&color)[3]` -> `(color & ~0xFF) | a`; text_803926FC.c), `GXSetTevKColor` x3 (IzFrame_Begin),
   `GXInitLightColor` x4 (HyLoadLights). `GXInitTexObjLOD` in `WdcError_InitTexObj`/`SysStrap_InitTexObj`:
   (obj, min, mag, min_lod f1, max_lod f2, bias f3, bias_clamp r6 = 0, edge_lod r7, aniso r8) in the definition's order.
-- HTX converter byte order (`text_80398158.c`, F's `patch_converter.py` applied, TARGET_PC): RGBA8 load/store,
+- HTX converter byte order (`text_80398158.c`, the fix proposed in `docs/gfx_bridge.md` applied, TARGET_PC): RGBA8 load/store,
   RGB5A3 and 16-bit CLUT stores big-endian.
 - Sound (S): the 12 nw4r::snd TUs that `swv_snd` replaces are excluded from `swv_game` (`SWV_GAME_EXCLUDED_TUS` in
   `cmake/game.cmake`; llvm-nm: the 21 symbols the rest of the game took from them are all exported by

@@ -129,16 +129,27 @@ undub support, no HOME menu) and how to get the original behaviour: [docs/deviat
 
 ## Licences and third-party code
 
-- The port's own code does not have a licence file yet.
-- The decompilation is a separate repository with its own licence (CC0).
-- aurora (MIT) is a submodule. It brings in Dawn (with abseil, SPIRV-Tools and the Vulkan headers), SDL3,
-  Dear ImGui, fmt, xxHash, Tracy, SQLite, zlib, zstd, libpng and FreeType, fetched at configure time or taken
-  from the system, each under its own licence. `installer/package.py` collects the licence texts it finds
-  into every release archive; that collection still needs a manual pass before a release
+- **The port's own code and documents** (everything in this repository that is not listed below) are released
+  under [CC0 1.0 Universal](LICENSE), like the decompilation.
+- **The game is not part of this repository**: no game code, no game data, no art, no keys. The decompilation
+  is a separate repository with its own licence file (CC0 1.0); the game itself belongs to its owners, and you
+  need your own disc.
+- **Third-party code keeps its own licence:**
+
+  | Part | Where | Licence |
+  |---|---|---|
+  | aurora | submodule `extern/aurora` | MIT (`extern/aurora/LICENSE`) |
+  | pl_mpeg | `platform/cri/third_party/pl_mpeg/pl_mpeg.h` | MIT (notice at the top of the header) |
+  | stb_image_write | `platform/gfx/third_party/stb/stb_image_write.h` | public domain or MIT (text at the end of the header) |
+  | patches to aurora and Dawn | `cmake/patches/` | changes to those projects, under their licences (aurora: MIT; Dawn: BSD 3-Clause) |
+  | Dawn (with abseil, SPIRV-Tools, SPIRV-Headers, the Vulkan headers and utility libraries), fmt, xxHash, Tracy, Dear ImGui, SQLite; on Windows also SDL3, zlib, zstd, libpng, FreeType | not in the repository: aurora's build fetches them at configure time (`<build>/_deps/*-src`, each with its licence file) | each its own |
+  | SDL3, the Vulkan loader, zlib, zstd, libpng, FreeType on Linux | system libraries (`lib32-*`), linked dynamically | each its own |
+  | clang and lld-link | bundled in the Windows installer only | Apache-2.0 with LLVM exception |
+
+- `installer/package.py` puts the licence texts into every release archive (`licences/`): this port's `LICENSE`,
+  the decompilation's, aurora's, those of the fetched dependencies it finds, the pl_mpeg and stb_image_write
+  notices, and LLVM's for the Windows installer. That collection still needs a manual pass before a release
   ([docs/installer.md](docs/installer.md)).
-- In the tree: `platform/cri/third_party/pl_mpeg` (MIT) and `platform/gfx/third_party/stb/stb_image_write.h`
-  (public domain).
-- The Windows installer bundles clang and lld-link from the LLVM project (Apache-2.0 with LLVM exception).
 
 *Sakura Wars* is a trademark of SEGA. This project is not affiliated with or endorsed by SEGA, Red Entertainment
 or NIS America.

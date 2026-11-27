@@ -1,5 +1,6 @@
 // tools/rvl_test: tests for platform/rvl (workstream E). Run: build-rvl/platform/rvl/rvl_test/rvl_test
-// Optional env: SWV_TEST_DISC=<dir with DISK1/> (default ../SakuraWarsVWii/DATA/files next to the port),
+// Optional env: SWV_TEST_DISC=<dir with DISK1/> (else SWV_DATA, else ../SakuraWarsVWii/DATA/files relative to the
+//               working directory, i.e. next to the port when run from its root; no disc: those tests SKIP),
 //               SWV_TEST_FST=<sys/fst.bin> to compare entry numbers with the real disc FST.
 #include "rvl_types.h"
 #include "swv/rvl.h"
@@ -874,7 +875,7 @@ void test_runtime() {
     CHECK(__cvt_fp2unsigned(-1.5) == 0 && __cvt_fp2unsigned(3.99) == 3 && __cvt_fp2unsigned(3e9) == 3000000000u &&
           __cvt_fp2unsigned(5e9) == 0xFFFFFFFFu);
     CHECK(HBMCalc(nullptr) == 0 && HBMGetSelectBtnNum() == 0);
-    CHECK(SCGetLanguage() == 1 && SCGetAspectRatio() == 1 && SCGetSoundMode() == 1);
+    CHECK(SCGetLanguage() == 1 && SCGetAspectRatio() == 0 && SCGetSoundMode() == 1);
 }
 
 } // namespace
@@ -883,7 +884,8 @@ int main(int argc, char **argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     swv_os_init(); /* adopt main as the priority-16 Wii main thread */
     const char *disc = getenv("SWV_TEST_DISC");
-    g_disc = disc ? disc : "$SWV/SakuraWarsVWii/DATA/files";
+    if (!disc || !*disc) disc = getenv("SWV_DATA");
+    g_disc = disc && *disc ? disc : "../SakuraWarsVWii/DATA/files";
     std::string saveRoot = (argc > 1 ? std::string(argv[1]) : std::filesystem::temp_directory_path().string()) +
                            "/swv_rvl_test_save";
     test_memmap();

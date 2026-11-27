@@ -4,6 +4,11 @@ Running log of the PC bring-up of the real executable (`sakurawars5`): each cras
 fix and the layer, and the milestones reached. Screenshots contain game art and are kept only in the session
 scratchpad, never in the repo.
 
+Paths in this log are placeholders, not real locations: `<scratchpad>` ("the scratchpad") is the temporary
+directory of the working session, outside the repository; relative paths such as `../SakuraWarsVWii/DATA/files`
+start at the port checkout, which sits next to the decompilation and the extracted disc in one workspace folder;
+`~` is the home directory.
+
 ## Index
 
 The log is chronological and earlier sections are not rewritten: where a later section fixes or replaces
@@ -580,7 +585,8 @@ Helper scripts are now in the repo:
     `/tmp/swv_runs`.
   - `runsave.sh`
   - `gslg3.sh NAME FRAMES GDBSCRIPT ARGSFILE [ARGS]`: gdb run, adds `--sequence 2001`.
-  - `redirect.py` / `w1_run.sh`: composite-redirect so a covered window still screenshots.
+  - `redirect.py` / `w1_run.sh`: composite-redirect so a covered window still screenshots (removed since:
+    screenshots are read back from the GPU).
   - `dectex.py`
   - `g10.gdb`: dprintf on all `SlgEventScrInst*` functions.
   - Input files:
@@ -742,7 +748,7 @@ During the session the user started playing on the same desktop; the automated w
 display (`weston --backend=headless --renderer=gl --xwayland`, display `:1`; a second one on `:2` allows two runs
 at once) with `SDL_AUDIODRIVER=dummy`, from a private copy of the executable so `build-g` can be rebuilt while a
 run is going. Vulkan (radv) works there through DRI3. Plain `Xvfb` does not: Dawn picks another adapter and dies
-with "Produced invalid SPIRV". `runredir.sh` (redirect.py wrapper) is kept for runs on the real desktop.
+with "Produced invalid SPIRV". `runredir.sh` (redirect.py wrapper) was kept for runs on the real desktop (removed since).
 
 ### Reaching episode 2 for the regression check
 - Episode 1 with `--autobattle` (A through the text; `--fast-from 12500:300`) ends at the intermission menu

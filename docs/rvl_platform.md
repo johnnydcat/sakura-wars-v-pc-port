@@ -20,8 +20,8 @@ ninja -C build-rvl rvl_test
 ```
 
 `platform/rvl/CMakeLists.txt` also builds standalone (`cmake -S platform/rvl ...`, C++17).
-The test reads the disc from `SWV_TEST_DISC` (default `../SakuraWarsVWii/DATA/files`) and compares
-entry numbers with `SWV_TEST_FST` (default `<disc>/../sys/fst.bin`).
+The test reads the disc from `SWV_TEST_DISC` (else `SWV_DATA`, else `../SakuraWarsVWii/DATA/files` relative to
+the working directory; without a disc the DVD checks are skipped) and compares entry numbers with `SWV_TEST_FST` (default `<disc>/../sys/fst.bin`).
 
 ## Files
 
@@ -214,8 +214,8 @@ and on non-Wii threads both are no-ops. DVD synchronous reads and DVD cancel wai
   the game's /tmp-then-move save relies on. `NANDCheckAsync` reports enough space.
   `NANDInitBanner` writes the Wii format (BE `WIBN`, flag, UTF-16BE comments).
 - SC: `SCInit`, `SCCheckStatus` (0), `SCGetLanguage` (1 English; `SWV_LANGUAGE` or
-  `swv_sc_set_language`, the game's `--lang N`), `SCGetAspectRatio` (1 = 16:9; `SWV_ASPECT`; the game never
-  calls it, so the value has no effect), `SCGetSoundMode` (1 stereo; `SWV_SOUND_MODE`),
+  `swv_sc_set_language`, the game's `--lang N`), `SCGetAspectRatio` (0 = 4:3, fixed; the game never
+  calls it), `SCGetSoundMode` (1 stereo; `SWV_SOUND_MODE`),
   `SCGetProgressiveMode` (1), `SCGetEuRgb60Mode`, `SCGetScreenSaverMode`.
 - HBM: stubs. `HBMCalc` returns 0 and `HBMGetSelectBtnNum` returns `HBM_SELECT_HOMEBTN` (0), so when
   the player opens the menu the game's `GnkHbm` code immediately takes its "closed, back to the game"

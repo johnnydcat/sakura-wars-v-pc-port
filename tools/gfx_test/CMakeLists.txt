@@ -8,9 +8,6 @@
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-i686-linux.cmake -DCMAKE_BUILD_TYPE=Release
 #   ninja -C build-gfx32
 #   build-gfx32/gfx_test --disc ../SakuraWarsVWii/DATA/files/DISK1 --shot 120:/tmp/shot.png
-#
-# gfx_test links the decomp's texture converter unchanged; gfx_test_fixed links a copy with the proposed
-# TARGET_PC byte-order fix (patch_converter.py).
 cmake_minimum_required(VERSION 3.27)
 project(swv_gfx_test C CXX)
 set(CMAKE_C_STANDARD 11)
@@ -39,30 +36,15 @@ set(_game_flags -std=gnu99 -malign-double -fno-strict-aliasing -fwrapv -fno-dele
     -Wno-deprecated-non-prototype -Wno-return-mismatch -w)
 set(_game_incs "${SWV_PORT_DIR}/platform/compat/include" "${SWV_DECOMP_DIR}/include"
     "${SWV_DECOMP_DIR}/build/SAKENS/include" "${SWV_DECOMP_DIR}/src")
-set(_conv_orig "${SWV_DECOMP_DIR}/src/auto/text_80398158.c")
-set(_conv_fixed "${CMAKE_CURRENT_BINARY_DIR}/text_80398158_fixed.c")
-add_custom_command(OUTPUT "${_conv_fixed}"
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/patch_converter.py" "${_conv_orig}" "${_conv_fixed}"
-  DEPENDS "${_conv_orig}" "${CMAKE_CURRENT_SOURCE_DIR}/patch_converter.py" VERBATIM)
+add_library(gfx_test_conv OBJECT "${SWV_DECOMP_DIR}/src/auto/text_80398158.c" "${SWV_DECOMP_DIR}/src/auto/text_80399ADC.c")
+target_compile_definitions(gfx_test_conv PRIVATE TARGET_PC=1 VERSION_SAKENS BUILD_VERSION=0)
+target_include_directories(gfx_test_conv PRIVATE ${_game_incs})
+target_compile_options(gfx_test_conv PRIVATE ${_game_flags})
 
-foreach(_v orig fixed)
-  if (_v STREQUAL "orig")
-    set(_exe gfx_test)
-    set(_conv "${_conv_orig}")
-  else ()
-    set(_exe gfx_test_fixed)
-    set(_conv "${_conv_fixed}")
-  endif ()
-  add_library(${_exe}_conv OBJECT "${_conv}" "${SWV_DECOMP_DIR}/src/auto/text_80399ADC.c")
-  target_compile_definitions(${_exe}_conv PRIVATE TARGET_PC=1 VERSION_SAKENS BUILD_VERSION=0)
-  target_include_directories(${_exe}_conv PRIVATE ${_game_incs})
-  target_compile_options(${_exe}_conv PRIVATE ${_game_flags})
-
-  add_executable(${_exe} host.cpp game_side.c stubs.c $<TARGET_OBJECTS:${_exe}_conv>)
-  target_include_directories(${_exe} PRIVATE "${SWV_PORT_DIR}/extern/aurora/include")
-  # only `#include "revolution/gx_wgpipe.h"` comes from the decomp (its include/ also has a CW stdarg.h)
-  target_compile_options(${_exe} PRIVATE "-iquote${SWV_DECOMP_DIR}/include")
-  target_compile_definitions(${_exe} PRIVATE TARGET_PC=1)
-  # host.cpp includes aurora.h (aurora_initialize & co. are not renamed); game_side.c sees only game_sdk.h
-  target_link_libraries(${_exe} PRIVATE swv_gfx m)
-endforeach ()
+add_executable(gfx_test host.cpp game_side.c stubs.c $<TARGET_OBJECTS:gfx_test_conv>)
+target_include_directories(gfx_test PRIVATE "${SWV_PORT_DIR}/extern/aurora/include")
+# only `#include "revolution/gx_wgpipe.h"` comes from the decomp (its include/ also has a CW stdarg.h)
+target_compile_options(gfx_test PRIVATE "-iquote${SWV_DECOMP_DIR}/include")
+target_compile_definitions(gfx_test PRIVATE TARGET_PC=1)
+# host.cpp includes aurora.h (aurora_initialize & co. are not renamed); game_side.c sees only game_sdk.h
+target_link_libraries(gfx_test PRIVATE swv_gfx m)

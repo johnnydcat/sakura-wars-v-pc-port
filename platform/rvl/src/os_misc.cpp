@@ -17,7 +17,7 @@ int sc_env(const char *name, int def) {
     const char *e = getenv(name);
     return (e && *e) ? atoi(e) : def;
 }
-int g_scLanguage = -1, g_scAspect = -1, g_scSound = -1;
+int g_scLanguage = -1, g_scSound = -1;
 OSFontHeader *g_font = nullptr; /* last OSInitFont buffer */
 
 bool report_on() {
@@ -256,7 +256,6 @@ SWV_WEAK void LCFlushQueue(void) {}
 
 /* ---- SC (system configuration) ------------------------------------------ */
 void swv_sc_set_language(int lang) { g_scLanguage = lang; }
-void swv_sc_set_aspect(int wide) { g_scAspect = wide ? 1 : 0; }
 void swv_sc_set_sound_mode(int mode) { g_scSound = mode; }
 
 void SCInit(void) {}
@@ -265,10 +264,8 @@ u8 SCGetLanguage(void) {
     if (g_scLanguage < 0) g_scLanguage = sc_env("SWV_LANGUAGE", 1); /* 1 = English */
     return (u8)g_scLanguage;
 }
-u8 SCGetAspectRatio(void) {
-    if (g_scAspect < 0) g_scAspect = sc_env("SWV_ASPECT", 1) ? 1 : 0; /* 1 = 16:9 */
-    return (u8)g_scAspect;
-}
+/* Never called by the game (it has no widescreen mode); the picture is 4:3. */
+u8 SCGetAspectRatio(void) { return 0; /* SC_ASPECT_RATIO_4x3 */ }
 u8 SCGetSoundMode(void) {
     if (g_scSound < 0) g_scSound = sc_env("SWV_SOUND_MODE", 1); /* 1 = stereo */
     return (u8)g_scSound;

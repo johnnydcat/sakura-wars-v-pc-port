@@ -71,10 +71,9 @@ const char *swv_nand_root(void);
 
 /* ---- SC (system configuration) -----------------------------------------
  * Language: Wii ids (0 JP, 1 EN, 2 DE, 3 FR, 4 ES, 5 IT, 6 NL, ...), default 1
- * (env SWV_LANGUAGE). Aspect: 0 = 4:3, 1 = 16:9, default 1 (env SWV_ASPECT).
+ * (env SWV_LANGUAGE). SCGetAspectRatio always reports 4:3 (the game never asks).
  * Sound mode: 0 mono, 1 stereo (default), 2 surround. */
 void swv_sc_set_language(int lang);
-void swv_sc_set_aspect(int wide);
 void swv_sc_set_sound_mode(int mode);
 
 #ifdef __cplusplus

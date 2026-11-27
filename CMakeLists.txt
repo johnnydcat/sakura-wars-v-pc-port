@@ -46,7 +46,7 @@ if (SWV_WITH_AURORA AND TARGET swv_game AND TARGET swv_gfx)
   if (WIN32)
     # Windows (docs/windows_build.md): /LARGEADDRESSAWARE gives the 32-bit process the 2-4 GB range, where MEM1 /
     # MEM2 are reserved with VirtualAlloc; the image keeps its fixed base (0x400000, no ASLR relocation).
-    # The runtime DLLs (SDL3.dll from aurora's prebuilt package, webgpu_dawn.dll) are copied next to the exe.
+    # The runtime DLL (webgpu_dawn.dll; SDL3 is linked statically, cmake/aurora.cmake) is copied next to the exe.
     target_link_options(sakurawars5 PRIVATE /LARGEADDRESSAWARE /DYNAMICBASE:NO /FIXED:NO)
     # The game declares printf-family functions itself (no <stdio.h>); in the UCRT they are header inlines, so
     # the out-of-line definitions come from legacy_stdio_definitions.lib.

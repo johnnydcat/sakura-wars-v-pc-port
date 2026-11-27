@@ -21,7 +21,7 @@ const char *swv_cri_get_root(void);
 int swv_cri_resolve_path(const char *cri_path, char *out, int out_size);
 
 /* ---- audio output ----
- * The backend (SDL3 later) calls swv_cri_audio_pull from its audio thread. Output is interleaved stereo
+ * The backend (platform/snd, on SDL3 audio) calls swv_cri_audio_pull from its audio thread. Output is interleaved stereo
  * int16 at swv_cri_audio_get_rate() Hz; every ADXT and movie voice is resampled and mixed into it.
  * Always fills `frames` frames (silence when nothing plays) and returns frames. */
 void swv_cri_audio_set_rate(int hz); /* default 48000; call before playback starts */

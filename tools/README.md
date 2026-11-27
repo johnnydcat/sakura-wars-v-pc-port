@@ -24,7 +24,7 @@ Run them after changes to the decompilation or to the game's compile flags.
 | `narrow_return_scan.py BUILD_DIR [--list]` | functions that return 8- or 16-bit values and are read as a full word by a caller |
 | `localsize_scan.py DIR` | a call passes the address of a stack local that is smaller than what the callee reads or writes. `DIR` holds the LLVM IR of the game TUs (`-O1 -fno-inline -emit-llvm -S`; recipe in `docs/bringup.md`, "Resuming (commands)") |
 | `bitfield_scan.py DECOMP` | bitfield declarations without a reversed `TARGET_PC` variant (mwcc allocates bitfields from the most significant bit) |
-| `fcscan.py [sum\|CATEGORY]` | classifies every FourCC-looking 32-bit constant in the decompilation's `src/` (wrapped, compared, passed, stored, in a table) to find tags still compared in the wrong byte order. The path of the decompilation is fixed at the top of the script |
+| `fcscan.py [sum\|CATEGORY]` | classifies every FourCC-looking 32-bit constant in the decompilation's `src/` (wrapped, compared, passed, stored, in a table) to find tags still compared in the wrong byte order. The decompilation is `$SWV_DECOMP_DIR`, else the checkout next to the port |
 | `proto_mismatch.py DECOMP [--all \| --calls]` | declarations and calls with a different number of parameters than the definition |
 | `layout_diff.py REF_BUILD OTHER_BUILD [--all] [--jobs N] [--filter RE]` | record layouts of every game TU compared between two builds (Linux against Windows) |
 | `cxx_abi_scan.py BUILD_DIR OUT.json [--decomp DECOMP] [--filter SUBSTR] [-j N]` | inventory of the game's polymorphic C++ classes (input of `cxx_vconvert.py`) |
@@ -56,24 +56,33 @@ the game.
 | Directory | Tests | Described in |
 |---|---|---|
 | `aurora_smoke/` | aurora + Dawn as a 32-bit program: window, a few frames (`--null --frames N`) | `docs/aurora_build.md` |
-| `gfx_test/` | the GX bridge with real disc textures; also `ninja_link_libs.py` (reuses an existing aurora build) and `patch_converter.py` (the texture-converter fix as first proposed; it is in the decompilation now) | `docs/gfx_bridge.md` |
+| `gfx_test/` | the GX bridge with real disc textures; also `ninja_link_libs.py` (reuses an existing aurora build) | `docs/gfx_bridge.md` |
 | `rvl_test/` | OS, threads, alarms, heaps, DVD, NAND | `docs/rvl_platform.md` |
 | `cri_test/` | ADX, AFS and Sofdec decoding | `docs/cri.md` |
 | `snd_test/` | the sound archive player and mixer | `docs/sound.md` |
 
 ## `dev_runs/`: helpers for automated runs of the game
 
-Written during bring-up for one machine: the scripts `cd` into a fixed checkout path and expect the build in
-`build-g`, so adapt the paths before using them elsewhere. Output goes to `$SWV_RUN_DIR` (default
-`/tmp/swv_runs`). The game's options they pass are in `docs/controls.md`.
+Written during bring-up. The scripts find the port checkout from their own location and can be started from
+any directory. The game's options they pass are in `docs/controls.md`. Environment:
+
+| Variable | Meaning |
+|---|---|
+| `SWV_BUILD_DIR` | build directory with `sakurawars5`, relative to the checkout or absolute (default `build-g`) |
+| `SWV_RUN_DIR` | where logs, save folders and screenshots go (default `/tmp/swv_runs`) |
+| `SWV_DATA` | the game data (the disc's `files` directory); read by the game itself. Without it the game uses `sakurawars5.ini` or the data root the build was configured with (`-DSWV_DEFAULT_DATA_ROOT`) |
+| `SWV_HEADLESS_DISPLAY`, `SWV_SAVE_FROM` | `runheadless.sh` only: an existing X display `:N` to use; a save folder to start from |
+
+Other variables the tools read: `SWV_DECOMP_DIR` (`fcscan.py`: the decompilation checkout; the CMake option of the
+same name is separate), `SWV_TEST_DISC` (`rvl_test`: the disc's `files` directory; else `SWV_DATA`),
+`SWV_DATA_ROOT` / `SWV_DISC_ROOT` (the other test programs, `docs/controls.md`).
 
 | File | What it does |
 |---|---|
-| `runheadless.sh NAME FRAMES SHOT_EVERY [args...]` | runs the game on a headless weston + Xwayland display with dummy audio, a fresh save folder and a screenshot every `SHOT_EVERY` frames. `SWV_HEADLESS_DISPLAY=:N`, `SWV_SAVE_FROM=DIR`, `SWV_DATA=DIR`. The usual way to run without the desktop |
+| `runheadless.sh NAME FRAMES SHOT_EVERY [args...]` | runs the game on a headless weston + Xwayland display with dummy audio, a fresh save folder and a screenshot every `SHOT_EVERY` frames. The usual way to run without the desktop |
 | `runlong.sh NAME FRAMES SHOT_EVERY [args...]` | the same on the current display, fresh save folder |
-| `runsave.sh NAME FRAMES SHOT_EVERY [args...]` | starts from a copy of the save folder `save_ep1` |
+| `runsave.sh NAME FRAMES SHOT_EVERY [args...]` | starts from a copy of the save folder `$SWV_RUN_DIR/save_ep1` |
 | `gslg3.sh NAME FRAMES GDBSCRIPT ARGSFILE [args...]` | runs battle 2001 under gdb with a script of breakpoints |
 | `g10.gdb` | gdb script: logs the calls of the battle event-script instructions |
 | `args40.txt`, `argsb.txt`, `argse.txt`, `argsf.txt` | frame-scheduled `--input` sequences from before `--autostart` existed (title → New Game → first scenes / first battle) |
-| `runredir.sh`, `w1_run.sh`, `redirect.py` | obsolete: kept the window composite-redirected so that ImageMagick `import` could capture it. Screenshots are read back from the GPU now and need none of this |
-| `dectex.py IDX [PAL1 [PAL2]] OUT.png` | decodes a dumped CI4 / CI8 texture with its palette(s) to a PNG. It expects the file names of an earlier dump format (`..._WxH_fN.idx`); `SWV_DUMP_TEX` writes `tex_*.bin` / `tlut_*.bin` now, so rename or adapt |
+| `dectex.py TEX [TLUT1 [TLUT2]] OUT.png` | decodes a CI4 / CI8 texture dumped by `SWV_DUMP_TEX` (`tex_*.bin`) with its palette(s) (`tlut_*.bin`) to a PNG; size and formats are read from the file names. Needs ImageMagick |

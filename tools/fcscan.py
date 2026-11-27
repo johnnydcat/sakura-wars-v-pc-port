@@ -1,5 +1,11 @@
-import re,glob,sys,collections
-root='$SWV/sakura-wars-so-long-my-love-sakens/src/'
+#!/usr/bin/env python3
+# fcscan.py [sum|CATEGORY]: classifies every FourCC-looking 32-bit constant in the decompilation's src/.
+# The decompilation is $SWV_DECOMP_DIR, else ../sakura-wars-so-long-my-love-sakens next to the port checkout
+# (found from this script's location).
+import re,glob,sys,collections,os
+decomp=os.environ.get('SWV_DECOMP_DIR') or os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..','sakura-wars-so-long-my-love-sakens')
+root=os.path.join(os.path.realpath(decomp),'src','')
+if not os.path.isdir(root): sys.exit('fcscan: no decompilation sources at %s (set SWV_DECOMP_DIR)'%root)
 files=sorted(glob.glob(root+'**/*.c',recursive=True)+glob.glob(root+'**/*.cpp',recursive=True)+glob.glob(root+'**/*.h',recursive=True))
 hexre=re.compile(r'0x([0-9A-Fa-f]{8})(?:[uU]?[lL]{0,2})\b')  # with a U/L suffix too: 0x4D434349U ("MCCI") was missed without
 def fourcc(v):

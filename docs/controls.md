@@ -191,7 +191,6 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 | `SWV_WPAD_DEVICE=core\|nunchuk\|classic` | force the emulated device (default: Wii Remote + Nunchuk) |
 | `SWV_LANGUAGE=N` | system language the game is told (default 1 = English); `--lang N` is the same |
 | `SWV_SOUND_MODE=N` | system sound setting the game is told (0 mono, 1 stereo, 2 surround; default 1) |
-| `SWV_ASPECT=N` | system aspect setting (0 = 4:3, 1 = 16:9; default 1). The game never asks for it; no effect |
 | `SWV_NO_DIALOG=1` | Windows: no message box when the game data is not found (scripted runs) |
 | `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` | SDL's own: gamepad input also while the window has no focus |
 | `SWV_TRACE=gx,input,audio` | dev: trace channels on the terminal (`all` = every channel): `gx` a draw summary every 120 frames, `input` every change of the emulated remote, `audio` the output peak level per second |
