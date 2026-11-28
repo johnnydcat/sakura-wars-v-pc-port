@@ -192,6 +192,13 @@ plat_proc plat_spawn(const char* const* argv, const char* cwd, const char* out_p
     si.hStdOutput = out;
     si.hStdError = out;
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+  } else {
+    // inherit our own standard handles, also when they are pipes (a front end reading --porcelain output, which a
+    // child such as the undub builder writes to as well)
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
   }
   // extra_env entries are "NAME=value": set in our own environment (the installer is single-threaded and the
   // values are harmless for later children), inherited by the child.
@@ -207,7 +214,7 @@ plat_proc plat_spawn(const char* const* argv, const char* cwd, const char* out_p
       free(wn); free(wv);
     }
   wchar_t* wcwd = cwd ? widen(cwd) : NULL;
-  BOOL ok = CreateProcessW(NULL, cmd, NULL, NULL, out_path != NULL, CREATE_NO_WINDOW * 0, NULL, wcwd, &si, &pi);
+  BOOL ok = CreateProcessW(NULL, cmd, NULL, NULL, TRUE, 0, NULL, wcwd, &si, &pi);
   free(wcwd);
   free(cmd);
   if (out != INVALID_HANDLE_VALUE) CloseHandle(out);

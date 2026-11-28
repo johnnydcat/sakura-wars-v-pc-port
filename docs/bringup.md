@@ -53,6 +53,7 @@ something, the later section is right. The current state of the whole game is th
 - [Session 16 — seam3](#session-16--seam3): text log, 3D maps and models above 640x480: no seam, the 3D textures equal Dolphin's at 6x; the sprite-edge code is limited to orthographic draws
 - [Session 17 — sub](#session-17--sub): undub movie subtitles: flicker and the gallery's missing subtitles fixed (one cause, `mwPlyGetCurFrm`); the soft outline at 6x is the Wii's look
 - [Session 18 — font](#session-18--font): sharp text edges above 1x (deviation 11): shader edge on the font's alpha, outline copies joined; setting "Text edges"
+- [Session 18 — gui](#session-18--gui): the installer's window (tkinter wizard around `swv-install --porcelain`), the undub made from the PS2 discs into the overlay (= the image's overlay, file for file), added later or removed; Python bundled per platform
 
 ## Build and run
 
@@ -3047,3 +3048,37 @@ own primitive and the first copy of a glyph cannot be told from a glyph without 
   16 taps on the crops.
 - `tools/gfx_test` links prebuilt aurora archives (`build-aurora32`) that do not have the new aurora function; it
   needs those rebuilt with the patch before it links again (not tried).
+
+## Session 18 — gui
+
+Owner request: a GUI installer like the Sakura Wars 1 port's, with the undub installable together with the
+port or separately later (as the English there). Design, protocol, page flow, user guide and results:
+[installer.md](installer.md), section 7. In short:
+
+- `installer/gui/` (`swv_install_gui.py`, `swv_engine.py`): a tkinter wizard (Checks, Task, Game disc, Undub,
+  Wii common key, Destination, Summary, Install, Done) that runs `swv-install --porcelain` and shows its JSON
+  lines; tasks new / add the other version / remove it / repair or update / uninstall. `--selftest SCRIPT`
+  drives it for tests.
+- `swv-install` (installer version 2): `--porcelain`, `--cancel-file`, `--common-key-stdin` (the key typed into
+  the window goes through a pipe only), `--check-disc --header-only`, `--check-key`, `--check-tools`, `--status`,
+  `--remove-version`, `--start-version`, `--ps2-disc` / `--jpn-disc`; `DEST/.swv-install/installed.txt` so that
+  adding or removing a version does not rebuild the game; error codes. Windows `plat_spawn` passes its own
+  standard handles to children (the undub builder writes to the same pipe).
+- `installer/undub/swv_undub.py`: the undub from PS2 disc 2 (+ the Japanese release) with the undub patcher's
+  `recipe.json`, `lib/` and patches (vendored at packaging time from a pinned commit, `b91202bb` now), the
+  installed US files as the Wii-side inputs, no `wit`, no ISO, no `main.dol` patch; worker processes; resumable.
+  Its overlay equals the one the engine makes from the undub image, file for file, in all four variants tried
+  (with and without the Japanese release; Linux and Wine).
+- Packaging: `package.py` stages the GUI, python-build-standalone 20261110 (CPython 3.12.16 with Tcl/Tk) and the
+  undub builder; Linux `install-gui` (the system's Python with tkinter if there is one, else the bundled one),
+  Windows `SakuraWarsV-setup.exe` (`installer/win/gui_launcher.c`). All content checks pass on the new files.
+  `--reuse-payload` packages a new GUI around an earlier staged payload (used now: the platform sources were
+  being changed by the font session).
+
+Tests: Linux from the packaged artifact (new US install with cancel and resume, undub added from the image,
+new install with the undub from the discs, remove, repair, uninstall with the `.desktop` entry, the failure
+tour, clang missing), Windows package under Wine (failure tour, new install with a working start-menu `.lnk`,
+the undub from the discs added); `--game-version undub` on the installation made from the discs draws mv1000's
+subtitles. Not run: real Windows, other distributions. Run dir: `<scratchpad>/runs_gui` (own weston displays
+`:1` (pixman, GUI) and `:2` (GL, game), private Wine prefix, `t_scenario.py`, `run_gui.sh`, `run_wine.sh`,
+`ovl_compare.py`); downloads in `../inst-work/gui-dl`.

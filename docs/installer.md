@@ -323,6 +323,7 @@ Linux binary is statically linked).
   `SWV_INSTALL_DUMP_DOL=FILE` set, the image's `main.dol` is also written to FILE.
 - Uninstall: delete the folder. Saves live outside it (`docs/windows_build.md`, "Where the Windows build keeps
   things"), and the installer says where.
+- The window around this program (session 18): section 7.
 - `sakurawars5.ini` is written with the absolute path of the data folder (`main.cpp` resolves a relative
   `data=` against the working directory, not the exe). Moving the folder means editing that line or re-running
   the installer, which the README says.
@@ -359,6 +360,207 @@ object files that define game symbols), if any shipped file contains the Wii com
 `installer/keyscan.py`, section 3), or if any shipped file, binary or text, contains the home directory of
 whoever runs it or their user name as a path component (`/NAME/`, `\NAME\`; also as UTF-16; both are taken
 from the environment at run time).
+
+## 7. The graphical installer, and the undub as an add-on (session 18)
+
+Requirement (owner, verbatim): *"take inspiration from the gui installer made for this port [Sakura Wars 1], to
+create a gui installer for the Sakura Wars V PC port. A key element will be the fact that you need to be able to
+install the undub either with the full port, or separately later on (like the English version for the Sakura
+Wars 1 PC port)."*
+
+What the Sakura Wars 1 installer does that is taken over: a tkinter wizard (standard library only) with a list of
+steps on the left, every page saying in plain words what it is for and what it found; the long work on a worker
+thread that reports to the window (`Feed`: say / phase / progress) and can be stopped; failures as copyable text
+with what to do next; a Licences button; nothing of the game shipped; re-running is safe and continues; one
+download per platform with its own Python; an optional add-on (there the English, here the undub) that can be
+installed with the game or later into an installed game, from several sets of the player's own discs.
+
+What is different here: the work is not Python. Disc reading, decryption, extraction, compiling 634 TUs and
+linking stay in `swv-install` (plain C), which keeps working on its own. The GUI is a front end that runs it.
+
+### Options considered
+
+| Question | Options | Chosen |
+|---|---|---|
+| GUI toolkit | tkinter (in every Python, as in SW1); a native Win32 + GTK front end in C (two GUIs); a web page served locally | **tkinter**: one code base, standard library, the reference's look; its Python is shipped (below) |
+| GUI <-> engine | reimplement the steps in Python; load the engine as a library; run `swv-install` and read its output | **run `swv-install --porcelain`**: one JSON object per line on stdout (below). The command line and the GUI execute the same code, and a GUI bug cannot corrupt an installation |
+| The Wii common key from GUI to engine | command line (blanked, but briefly in `ps`); environment (`/proc/PID/environ`); a temporary file; **stdin** | **`--common-key-stdin`**: the GUI writes the 32 hex digits into the engine's stdin pipe and closes it. Never in an argument, a file, the environment or a log. The GUI holds it in memory only; a key file is passed by path (`--common-key-file`) |
+| Cancel | kill the process; a cancel file the engine polls | **`--cancel-file PATH`**: the engine looks for it between files / translation units, stops its compilers, says `cancelled` and exits 3. Everything written so far is in the resumable state of section 4 (files as `.part` + rename, objects as `.tmp` + rename) |
+| Undub source (b), "from my discs" | run the patcher's `apply_undub.py` (needs `wit`, packs a 6.8 GB ISO, then the engine reads it again); **port its recipe to write the overlay directly** | **directly**: `payload/undub/swv_undub.py` uses the patcher's own modules and `recipe.json` (vendored, below) and writes the undub's files into `data/undub-files` with `swv-overlay.txt`, the same format the engine writes. No `wit`, no ISO, no second 6 GB of space |
+| Getting the patcher into the installer | a copy committed in the port; a git submodule; **a pinned snapshot copied at packaging time** | **snapshot at packaging time**: `package.py --undub-repo DIR --undub-commit REV` takes `patcher/lib/*.py`, `patcher/recipe.json`, `patcher/patches/` and `LICENSE` from that commit (`git archive`, so the working tree's state does not matter) and records the commit in `payload/undub/VERSION.txt` |
+| Where (b) runs | in the GUI's process; **as a child of the engine** | **child of the engine**: `swv-install --ps2-disc ISO [--jpn-disc ISO]` runs the bundled Python on `swv_undub.py`, which speaks the same protocol on the same stdout. So the command line can do it too, and a GUI-less install with the undub from discs is one command |
+| Linux package | AppImage with Python inside (SW1's way: FUSE, read-only mount; a key file "next to the program" is impossible); **a `.tar.xz` folder with the same Python** | **`.tar.xz`**, as the engine-only artifact was: unpack, double-click `install-gui` (or run `./swv-install`). The Python is python-build-standalone's relocatable CPython with Tcl/Tk linked in (SW1 uses the same project), so nothing of the system's Python is needed; the game's build still needs the system's clang and 32-bit libraries (Checks page) |
+| Windows package | PyInstaller one-file exe (SW1; needs Windows to build); python.org's embeddable zip (has no tkinter); **python-build-standalone's Windows build (has tkinter) in the folder** | **python-build-standalone**, packaged on Linux like everything else; `SakuraWarsV-setup.exe` (a 20-line C launcher, built with the same cross toolchain as `swv-install.exe`) starts `python\pythonw.exe` on the wizard |
+
+### The protocol (`swv-install --porcelain`)
+
+Every line on stdout is one JSON object with a type `t`; nothing else is printed (the human text comes as
+`say`). Types: `start` (installer and payload version), `plan` (the phases this run will go through, in order),
+`phase` (`id`, `title`), `progress` (`id`, `done`, `total`, `unit` bytes|units, `rate`, `eta` seconds, `item`),
+`say` (`text`), `disc` (one identified image: `format`, `id`, `title`, `version` us|undub|custom, `dol_sha1`,
+`files`, `bytes`, `stage` header|full, `notes`), `key` (`ok`, `from`), `tools` (`ok`, `cc`, `help`), `status` (an
+existing installation, below), `warning`, `error` (`code`, `text`), `cancelled`, `done` (`ok`, `dest`, `exe`,
+`seconds`). Error codes the GUI turns into "what to do next": `no-key`, `bad-key`, `not-image`, `wrong-game`,
+`modified-dol`, `two-images`, `no-space`, `tools`, `compile`, `link`, `verify`, `write`, `undub`, `not-installed`,
+`usage`, `error`. Exit codes: 0 done, 1 error, 3 cancelled.
+
+New sub-commands and options, all usable on their own:
+
+| | |
+|---|---|
+| `--check-disc --header-only` | identify the image from its unencrypted header (format, game ID, title): no key |
+| `--check-key` | is the key given (by any of the usual ways) the Wii common key? (fingerprint) |
+| `--check-tools` | the Linux preflight (test link and start of a 32-bit program against the game's libraries) in a temporary folder; on failure the distribution package names |
+| `--status --dest DIR` | what an installation has: base version, second version and whether its overlay is complete (every listed file with its size), the program, the payload version that built it, `game_version` |
+| `--ps2-disc ISO [--jpn-disc ISO]` | make the undub from the PS2 disc 2 (SLUS-21930) and optionally the Japanese release (SLPM-67009) into the overlay. With `--disc US-IMAGE` in a new installation, or alone for an existing US installation (no Wii image and no key needed then: the Wii-side inputs are the installed files, each checked by SHA-1) |
+| `--remove-version` | delete the second version (overlay folder, `overlay=` and `game_version=` in the ini) |
+| `--start-version us\|undub` | write `game_version=` (which version the game starts with) |
+| `--porcelain`, `--cancel-file PATH`, `--common-key-stdin`, `--python PROGRAM` | for front ends |
+
+**Adding a version later does not rebuild the game.** A successful run writes `DEST/.swv-install/installed.txt`
+(payload version, game objects hash, program name). A later run that only adds or removes the second version
+(no image of the base version given) skips compiling, linking and the test run when that file names the same
+payload and the program is there; otherwise it rebuilds, which needs a disc image (any of the two versions:
+the parts of `main.dol` the build uses are the same). "Repair or update" is a run with the base image: data
+that is there with the right size is kept, the program is built and checked again.
+
+### The undub made from the discs (`payload/undub/swv_undub.py`)
+
+The patcher's recipe (`patcher/recipe.json`, 517 steps + 1 optional) rebuilds every file the undub changes
+from three inputs: the Wii file, the PS2 disc 2 file, a VCDIFF patch; each input with a known SHA-1 and each
+result checked against the reference build's SHA-1. `apply_undub.py` gets the Wii files from `wit extract`,
+writes the results into that tree and packs an ISO. Here:
+
+- **Wii inputs from the installed base tree** (`data/files`, extracted by the engine and checked by size against
+  the disc's file table), checked by the same SHA-1s before the long part starts (`--check`), so a modified or
+  undub base is refused with a clear message.
+- **The `main.dol` step is skipped**: the PC game has the subtitle routine built in (section 3).
+- **Only files that differ** from the base are written, to `data/undub-files`, as `.part` + rename; then files of
+  an older overlay that are no longer part of it are deleted; the list `swv-overlay.txt` is written last
+  (`version=undub`, `base=us`, `F SIZE PATH`, `complete=N`). An interrupted run leaves no list, so the game does
+  not use the half-made overlay; a re-run keeps every file that has its expected SHA-1.
+- **The Shift-JIS file name** (the README's caveat: other extractors re-encode the one non-ASCII name, which
+  changes the FST and so the ISO hash): no ISO is packed, and that file (a stray Windows shortcut) is not part
+  of the recipe, so it does not matter here.
+- The movie steps (91 descrambled movies, 17 audio swaps) are the slow part in pure Python; they run in a pool
+  of worker processes.
+- PS2 disc 2 is recognised by its CRI ROFS volumes (`rofs.py`); the Japanese release by its boot ID and the
+  SHA-1 of the one file read from it, as in `apply_undub.py`.
+
+### Page by page
+
+The left column lists the steps; those that do not apply to the chosen task are greyed out.
+
+1. **Checks** — what this computer needs. Linux: the build tools and 32-bit libraries (`--check-tools`; on failure
+   the package names for Arch, Debian/Ubuntu, Fedora that the engine already prints, copyable), a display for
+   the test run, free space. Windows: nothing to install (compiler bundled), 64-bit Windows, free space.
+2. **Task** — *new installation*; or, for an existing installation (folder + Browse, read with `--status`):
+   *add the other version* (the undub to a US installation, the US release to an undub installation), *remove the
+   second version*, *repair or update* (rebuild after a port update), *uninstall* (explained: it is deleting the
+   folder; saves and settings are elsewhere and stay; the start-menu entry is removed too).
+3. **Game disc** — the image of the US Wii disc (`.iso`, `.wbfs`, `.ciso`), identified at once from its header (no
+   key needed for that): format, game ID, title, or what is wrong (another game or region, a GameCube disc, not
+   an image; `.rvz`/`.wia`/`.gcz`/`.nkit` get "convert with Dolphin: right-click > Convert File... > ISO").
+4. **Undub** — *no undub* / *I have an undub image* (any generation the patcher made; the first one's
+   alignment defect is repaired by the PC game when it reads the files) / *make it from my discs* (PS2 disc 2
+   ISO, optional Japanese release ISO for mv3320's sound; checked at once: the ROFS volumes, the files read, the
+   Japanese disc's ID and file).
+5. **Wii common key** — what it is, why it is needed and that the installer cannot supply it; paste it (hidden
+   field) or choose a key file (or use the `common-key.txt` next to the installer when there is one). Checked at
+   once against the fingerprint; then every Wii image of the run is identified in full (decrypted, `main.dol`
+   hash, version). Skipped when no Wii image is read (adding the undub from the PS2 discs).
+6. **Destination and options** — the folder (default `~/Games/SakuraWarsV`, `%LOCALAPPDATA%\SakuraWarsV`) with
+   the space it needs and has; a start-menu entry (`.desktop` file on Linux, a shortcut on Windows); which
+   version the game starts with when both are installed.
+7. **Summary** — what will be done, the time it takes, and the same as a command line (without the key).
+8. **Install** — the phases with a progress bar, the current item, time left; Cancel (asks first; leaves a state
+   that the next run continues from); the log, copyable; on failure what went wrong and what to do next, and
+   Back to try again.
+9. **Done** — Start the game, Open the folder, where saves and settings live, the controls in a few lines, the
+   documents in the folder.
+
+`--selftest SCRIPT` runs a Python script against the open window (on the window's thread, one step at a time)
+so that a test can click through every page and take screenshots without touching a desktop.
+
+### User guide (the window)
+
+Unpack the archive. Linux: start `install-gui` (double-click, or `./install-gui`); Windows: double-click
+`SakuraWarsV-setup.exe`. Then:
+
+- **New installation**: Next on Checks; Task "New installation"; choose the `.wbfs` / `.iso` / `.ciso` of the US
+  disc; on the Undub page "No undub", "I have an undub image" (choose it) or "Make it from my discs" (PS2 disc 2
+  ISO, optionally the Japanese release ISO); paste the Wii common key (or choose a key file); choose the folder,
+  the start-menu entry and the version to start with; Install. Every page checks what it was given when Next
+  is pressed and says what is wrong in red, with what to do.
+- **The undub later**: run the window again, Task "Add the other version to an installation", choose the
+  installation's folder (the page shows what it has); the Undub page offers the image or the discs. From the
+  discs no Wii image and no key is needed. An undub installation is offered the US release instead.
+- **Remove the undub**: Task "Remove the second version". **After a new installer release**: Task "Repair or
+  update" with the disc image of the installation's version (data that is complete is kept; the game is built
+  again). **Uninstall**: Task "Uninstall" explains, and deletes the folder and the start-menu entry on request;
+  saves are kept.
+- **Stopping**: Cancel during the installation asks, then stops at the next safe point; Back and Install again
+  continue from there. A failure shows the engine's message and what to do; "Copy the log" copies the whole log
+  (it is also `install.log` in the folder).
+- **Linux, which Python**: `install-gui` uses this computer's Python 3.8+ with tkinter when it has one (its Tk
+  draws with the desktop's fonts) and the bundled one otherwise (`SWV_GUI_PYTHON=bundled` forces it: its Tk
+  has only the X server's core fonts, so the window is drawn in a plain fixed font). The undub builder always
+  runs with the bundled Python.
+
+### Results (session 18, 2026-11-28)
+
+**Artifacts** (`installer/package.py linux|windows`, into `dist/`; payload taken with `--reuse-payload` from the
+staged trees of the session-12 release build, port `ff29912`, because the port's platform sources were being
+changed by another session at the time; the installer programs, the GUI, its Python and the undub builder
+are new):
+
+| Artifact | Size | Unpacked | New in it |
+|---|---|---|---|
+| `SakuraWarsV-installer-linux-i686.tar.xz` | 22.0 MB | 100.0 MB, 2,050 files | `install-gui`, `gui/` (2 files), `python/` (CPython 3.12.16 + Tcl/Tk 9.0.4, python-build-standalone 20261110, pruned: 51.9 MB, 717 files), `payload/undub/` (`swv_undub.py`; the undub patcher's `lib/` (5 modules), `recipe.json`, 383 patches, `VERSION.txt` naming commit `b91202bb`), 22 more licence files |
+| `SakuraWarsV-installer-windows-x86.zip` | 96.4 MB | 268.1 MB, 3,101 files | `SakuraWarsV-setup.exe` (launcher, 90 kB), `gui/`, `python/` (CPython 3.12.16 + Tk 8.6, 40.7 MB, 1,739 files, with `vcruntime140*.dll`), `payload/undub/`, 13 more licence files |
+
+`package.py` passed for both with everything new inside: no game data, art, dol-derived file or game object
+code (13 / 29 binaries checked); the Wii common key in none of the 2,050 / 3,101 staged files nor in the
+archives; no home directory or user name in any file (the Python trees and the vendored patcher included;
+`__pycache__` is removed after the staged Python's self-check).
+
+**Undub from the discs = undub from the image, file for file** (`swv_undub.py` output against the overlay that
+the engine made from `SakuraWarsV_Undub.iso`, SHA-1 `e84946a9…`; lists and SHA-1 of every file):
+
+| Made from | Files | Result |
+|---|---|---|
+| US Wii + PS2 disc 2 + Japanese release (GUI, new installation) | 325, 4.03 GB | identical to the image's overlay (325 files) |
+| the same, under Wine with the Windows package (GUI, added to an installation) | 325 | identical |
+| US Wii + PS2 disc 2 (command line, the three-disc overlay made again without `--jpn-disc`) | 324 | identical to the image's overlay without `mv3320.sfd`, which was removed from the folder |
+| US Wii + PS2 disc 2 (GUI, after "Remove the second version"; and again from the final artifact, cancelled once during the undub phase and resumed) | 324 | identical to the image's overlay without `mv3320.sfd` |
+
+The image's overlay against a base the engine extracted has no `.lnk` file (the one Shift-JIS name is spelled
+the same on both images), so both sources give the same list. 517 recipe steps (518 with the Japanese
+release) make 325 files that differ from the US release and 192 that equal it. Times on the development
+machine: 13-15 s for the whole undub with 4 worker processes (discs in the page cache), 29 s under Wine.
+
+**Tests** (own headless weston + Xwayland displays, the GUI driven by `--selftest` scripts kept in the
+scratchpad, screenshots of every page there; the key read from a file outside the repositories into the test
+driver's memory and typed into the masked field). Most runs used a first build of the artifacts whose GUI files
+were then replaced in the unpacked folder as they were fixed; the final artifacts were run again with the
+Checks page without clang, the failure tour (Linux and Wine), (iii) without the Japanese release with a cancel
+in the undub phase, and uninstall:
+
+| Test | Linux (packaged artifact) | Windows package under Wine 11.22 (private prefix) |
+|---|---|---|
+| Checks page | OK, also with clang missing from `PATH` (red row, the engine's message and package hint copyable) | OK (bundled compiler, 64-bit Windows) |
+| (i) new installation, US only | 22 s, cancelled once during extraction and resumed; test run passed | 42 s through the GUI; game objects bit-identical to the reference; test run passed; start-menu `.lnk` made and starts the game |
+| (ii) add the undub from the image | 8 s, no rebuild (`installed.txt`), `game_version=undub` | not run |
+| (iii) new installation with the undub from the discs | 40 s (with the Japanese release), `.desktop` entry made | undub from the discs added to (i): 36 s, identical overlay, the game reports "Game version: Undub" |
+| remove / repair / uninstall | remove 1 s; repair 18 s (data kept, rebuilt, test run); uninstall removed folder and `.desktop` | not run |
+| undub first, then the US release added | undub image alone (25 s, `data_version=undub`), then "Add the other version" with the US image (8 s, 325 files in `data/us-files`); the game starts with "US Wii release (data root: Undub)" | not run |
+| (iv) failures | not an image, `.rvz`, a PS2 ISO as the Wii disc (says what it is), PS2 disc 1 for the undub, a Wii image as the Japanese disc, wrong key, malformed key, a file that is not a key file, a folder that is not an installation, not enough space (window: blocked on the Destination page; engine: `no-space` before anything is written), cancel in the extraction and in the undub phase then resume | the same tour, same messages |
+| (v) the game | `--game-version undub` from the installation made from the discs: "game version: Undub", subtitles on; mv1000's first subtitled line drawn (frame 11205 of an `--autostart 600` run) | `--null` run of the Wine installation: "game version: Undub", subtitle text found |
+
+Not run: a real Windows PC (dialogs, `pythonw` and the hidden engine console, a real `.lnk` in Explorer, SmartScreen
+and antivirus with an unsigned launcher); another Linux distribution, and the bundled Python on a desktop
+without the system's Tk; RVZ conversion itself; a disk that fills up during writing (only the up-front space
+check was provoked); `.ciso`.
 
 ## Results (2026-11-26)
 
@@ -645,6 +847,15 @@ python3 installer/package.py linux                       # from build-release-li
 # from the LLVM GitHub releases; on the development machine: ../inst-work/llvm-win/clang+llvm-23.1.5-x86_64-pc-windows-msvc
 python3 installer/package.py windows --llvm-win /path/to/clang+llvm-...-windows-msvc   # from build-release-windows
 ```
+
+Session 18 (the window, section 7): both commands also take `--python-archive FILE` (python-build-standalone
+20261110, `cpython-3.12.16+20261110-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz` /
+`...-x86_64-pc-windows-msvc-install_only_stripped.tar.gz`, SHA-256 pinned in `package.py`; package.py downloads
+nothing) and `--python-licences DIR` (that release's `LICENSE.*.txt` and Tk's `license.terms`, also pinned),
+`--undub-repo DIR` (default `../sakura-wars-v-wii-undub`) and `--undub-commit REV` (default `HEAD`; recorded in
+`payload/undub/patcher/VERSION.txt` and `manifest.txt`). `--no-gui` makes the command-line-only artifact.
+`--reuse-payload STAGED-TREE` (developer) takes `payload/` and `licences/` of an earlier staged tree and makes
+only the installer programs, the GUI, the Python and the undub builder new.
 
 `--build DIR` packages from another build directory (a developer build such as `build-g` works for trying the
 installer, but the path check at the end refuses the result: its third-party objects carry build paths).

@@ -28,25 +28,40 @@ the log.
 
 ## Installing (users)
 
-A release is an archive with the installer `swv-install`. Unpack it and run
+A release is one archive per platform with everything the installer needs, its own Python included; nothing is
+downloaded while installing.
+
+**With the window (recommended).** Unpack the archive and start `install-gui` (Linux) or
+`SakuraWarsV-setup.exe` (Windows). A wizard leads through the steps: what the computer needs (Linux: clang and
+the 32-bit libraries, with the package names when something is missing; Windows: nothing, a compiler is
+bundled), new installation or a change to an existing one, the disc image (your own dump of the US disc as
+`.iso`, `.wbfs` or `.ciso`; RVZ/WIA/GCZ: convert to ISO with Dolphin first), the undub, the Wii common key, the
+folder, then the installation with progress, Cancel (installing again continues where it stopped) and a log.
+About 6.5 GB of disk space is needed, 10.6 GB with the undub.
+
+**The undub** (`sakura-wars-v-wii-undub`: Japanese voices, original names, subtitled movies) can be installed
+with the game or added later by running the installer again ("Add the other version"), from either source:
+an undub **image** made with the undub patcher, or **made from your discs** — the PS2 disc 2 "Japanese Voice
+Over" (SLUS-21930) ISO, optionally the Japanese PS2 release (SLPM-67009) for one movie's sound track — with
+the patcher's own recipe, every file checked against the undub's reference, no `wit` and no ISO. The game's PC
+settings then switch between the US release and the undub. The installer can also remove the undub again,
+repair an installation or rebuild it after a new release, and explain uninstalling (deleting the folder).
+
+**The Wii common key** is needed to read the image. It is not included; the window asks for it (hidden input,
+or a key file), checks it at once and never stores or logs it.
+
+**Without the window**, the same program does the work:
 
 ```sh
-swv-install --disc PATH/TO/IMAGE --dest FOLDER
+swv-install --disc PATH/TO/IMAGE --dest FOLDER [--undub-disc UNDUB-IMAGE | --ps2-disc PS2-DISC2.iso [--jpn-disc JAPAN.iso]]
+swv-install --dest FOLDER --ps2-disc PS2-DISC2.iso        # add the undub to an installation later (no Wii image, no key)
+swv-install --dest FOLDER --status | --remove-version | --start-version us|undub
 ```
 
-or start it without arguments and it asks for both. `IMAGE` is your own dump of the US disc as `.iso`, `.wbfs`
-or `.ciso` (RVZ/WIA/GCZ: convert to ISO with Dolphin first). The installer checks the image, extracts the game
-data (about 6.5 GB of disk space is needed), compiles and links the game, and test-runs it. The `README.txt` in
-the archive says what each platform needs: on Linux clang and the 32-bit libraries, on Windows nothing (a
-compiler is bundled). `swv-install --help` lists the options.
-
-The installer also needs the **Wii common key** to read the image. The key is not included; the installer asks
-for it, or takes it from `--common-key HEX32`, `--common-key-file PATH`, the environment variable
-`WII_COMMON_KEY`, or a `common-key.bin` / `common-key.txt` file next to the program. It is never stored or logged.
-
-An undub image made with `sakura-wars-v-wii-undub` is accepted as well, alone or as a second image next to the
-US one (`--disc US-IMAGE --undub-disc UNDUB-IMAGE`, also in two runs): the game's PC settings then offer both
-versions.
+or start it without arguments and it asks. The key comes from `--common-key HEX32`, `--common-key-file PATH`,
+the environment variable `WII_COMMON_KEY`, a `common-key.bin` / `common-key.txt` file next to the program, or a
+prompt. `swv-install --help` lists the options; the window's Summary page shows the command line for what was
+chosen.
 
 How the installer works, and what it was tested with: [docs/installer.md](docs/installer.md).
 

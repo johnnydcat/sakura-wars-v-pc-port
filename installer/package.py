@@ -3,6 +3,8 @@
 
     installer/package.py linux   [--build build-release-linux]   [--work DIR] [--out dist] [--shared-libstdcxx]
     installer/package.py windows [--build build-release-windows] [--work DIR] [--out dist] --llvm-win DIR
+    ... [--python-archive PBS.tar.gz --python-licences DIR] [--undub-repo DIR] [--undub-commit REV]
+    ... [--reuse-payload STAGED-TREE]   (developer: only the installer programs, the GUI and the Python are new)
 
 It does not configure or build aurora / Dawn: it reuses the archives of an existing build directory of the
 port (BUILD; a release is packaged from the directories tools/build_release.sh makes) and takes the compile and link commands from that directory's compile_commands.json and
@@ -18,7 +20,12 @@ build.ninja. What it does itself:
      boundary, and to prove that what is staged builds and links;
   5. links the platform part: Linux, two relocatable objects (ld -r); Windows, sakurawars5.exe exporting what
      the game needs + its import library;
-  6. writes the payload lists, documentation and licences, checks that no game code, data or art and no Wii
+  6. stages the GUI (installer/gui, docs/installer.md section 7): the wizard, its own Python with Tcl/Tk
+     (python-build-standalone, --python-archive: the archive is checked against the SHA-256 pinned below), the
+     launcher (install-gui on Linux, SakuraWarsV-setup.exe on Windows), and the undub builder
+     (installer/undub/swv_undub.py + the undub patcher's lib/recipe/patches from a pinned commit of the undub
+     repository, --undub-repo / --undub-commit, recorded in payload/undub/VERSION.txt);
+  7. writes the payload lists, documentation and licences, checks that no game code, data or art and no Wii
      common key and no home directory / user name of the packaging machine is in the output (the key is never in the repository either: the user supplies it to
      swv-install; installer/keyscan.py), and packs dist/SakuraWarsV-installer-<target>.{tar.xz,zip}.
 
@@ -48,6 +55,59 @@ RETAIL_LIST_SHA1 = "204159b397f92ccaa93fa653711b5af590246007"  # swv-install --c
 DOL_SIZE = 4440800
 UNDUB_DOL_SHA1 = "5fd99ac89aaa6251d393436af581bdc585397eab"  # sakura-wars-v-wii-undub dolpatch.py applied to the retail dol
 GAME_TARGET = "swv_game"
+# The Python the GUI runs with: python-build-standalone (https://github.com/astral-sh/python-build-standalone),
+# CPython with Tcl/Tk linked in (Linux) or beside it (Windows), relocatable, needs nothing of the system's. One
+# release, named by its date; the SHA-256 are those of the release's SHA256SUMS. --python-archive gives the file,
+# downloaded beforehand (package.py does not download anything).
+PBS_RELEASE = "20261110"
+PBS_URL = f"https://github.com/astral-sh/python-build-standalone/releases/download/{PBS_RELEASE}/"
+PYTHON_ARCHIVES = {
+    "linux": ("cpython-3.12.16+20261110-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+              "6a9e62dad033790aef722dbd370e0ce76ce17b73627ba3ae679f537049350b39"),
+    "windows": ("cpython-3.12.16+20261110-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+                "355ee61b8207b91574491b1c6dc9b0ebb4408fc56bfafe498f3ef439314b52dc"),
+}
+# The licences of what is linked into that Python, from the project's repository at the release's tag
+# (https://raw.githubusercontent.com/astral-sh/python-build-standalone/20261110/LICENSE.<name>.txt) and Tk's own
+# (https://raw.githubusercontent.com/tcltk/tk/core-9-0-4/license.terms): --python-licences DIR has them.
+PBS_LICENCES = {
+    "LICENSE.bdb.txt": "3bdff06e69991c94664f2ef5c5f8096f60b7dbec071756ea6cc26b445e06ec5b",
+    "LICENSE.bzip2.txt": "1f38bbc7caacafd65169276d759c0d88c991b753b643ce35d0e45ea1971dd441",
+    "LICENSE.expat.txt": "122f2c27000472a201d337b9b31f7eb2b52d091b02857061a8880371612d9534",
+    "LICENSE.libX11.txt": "2daec087a88e7c9b8082557cdeebad5bbb8155a4137472f0b22e269cd99d0c1e",
+    "LICENSE.libXau.txt": "56abe29bb1d9806a9e04fa9f80fed2c0f18027594df3f098148d814aef6bddfa",
+    "LICENSE.libedit.txt": "29cea33c32bbc9785142386377915612a2fa786482c46843383384aded2e09b1",
+    "LICENSE.libffi.txt": "deaf3a42effb551a5b140fa9afefed183a27f1341c6d1bf430d106a5e6931fc0",
+    "LICENSE.liblzma.txt": "9a4062de0a2c388a98cf35a35d348b62fa97c838a71c3c28ee1a2d7d0a565b02",
+    "LICENSE.libuuid.txt": "122ee1f7e258f2c3c0e538a75c037684f420454bf3850ddc74ce750bbf5fe86b",
+    "LICENSE.libxcb.txt": "c5ffbfeaa501071ceeb97b7de2c0d703fdaa35de01c0fb6cbac1c28453a3e9fd",
+    "LICENSE.mpdecimal.txt": "669512af7219f58be03a398766d7c9da11a3b3df9d3f05cb74c5ceca25c8da3b",
+    "LICENSE.ncurses.txt": "87a4c4442337b8968ef956031c406b74f9cb7149b7ba87311bdaba534816201c",
+    "LICENSE.openssl-3.txt": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+    "LICENSE.sqlite.txt": "38bef3d28b24f145ea293bd3b6eb4b20396982abc8303128fb493986ea5bc719",
+    "LICENSE.tcl.txt": "c0a69a2bfd757361ec7e6143973b103c90409316b49e9c88db26ad6388e79f16",
+    "LICENSE.tix.txt": "3ac5cdd0bef6c43ce34c6a7ced452081d9e5a0bf94082b9f9147d23ec9e214f5",
+    "LICENSE.zlib-ng.txt": "6c9f0d975b41afaa34d22f55bb8986ce69e5cb7ad327cb2b28820cd425edf5ee",
+    "LICENSE.zlib.txt": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
+    "LICENSE.zstd.txt": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8",
+    "tk-9.0.4-license.terms": "2cde822b93ca16ae535c954b7dfe658b4ad10df2a193628d1b358f1765e8b198",
+}
+# what each Python has linked in (Windows: the DLLs beside python.exe; Tk 8.6's licence is in its own folder there)
+PBS_LICENCES_FOR = {
+    "linux": list(PBS_LICENCES),
+    "windows": ["LICENSE.bzip2.txt", "LICENSE.expat.txt", "LICENSE.libffi.txt", "LICENSE.liblzma.txt", "LICENSE.mpdecimal.txt",
+                "LICENSE.openssl-3.txt", "LICENSE.sqlite.txt", "LICENSE.tcl.txt", "LICENSE.tix.txt", "LICENSE.zlib.txt"],
+}
+# of the Python: what an installer has no use for (in its library; and beside it)
+PY_UNUSED = ("site-packages", "ensurepip", "idlelib", "turtledemo", "test", "lib2to3", "pydoc_data", "venv",
+             "tkinter/test", "sqlite3/test", "ctypes/test", "distutils/tests")
+PY_UNUSED_BESIDE = {"linux": ("include", "share", "lib/pkgconfig", "lib/itcl*", "lib/thread*", "lib/libpython3*",
+                              "lib/tk*/demos", "lib/tk*/images", "lib/tcl*/tcltest*"),
+                    "windows": ("include", "libs", "Scripts", "tcl/tk*/demos", "tcl/tk*/images", "tcl/tcl*/tcltest*",
+                                "DLLs/_test*.pyd", "DLLs/_ctypes_test.pyd", "DLLs/xxlimited*.pyd", "DLLs/_msi.pyd")}
+# the undub patcher's files the undub builder uses (payload/undub/patcher)
+UNDUB_PATCHER = ("patcher/lib/rofs.py", "patcher/lib/sfc.py", "patcher/lib/sfd.py", "patcher/lib/afs.py", "patcher/lib/vcdiff.py",
+                 "patcher/recipe.json", "patcher/patches", "LICENSE")
 OUR_TARGETS = ("sakurawars5", "swv_gfx", "swv_snd", "swv_cri", "swv_rvl", "swv_rvl_mem", "swv_rvl_layout")
 
 
@@ -465,6 +525,7 @@ How to install
 
     swv-install --disc PATH/TO/IMAGE --dest FOLDER
 
+(The window runs exactly this program; its Summary page shows the command line for what you chose.)
 The installer identifies the image (it must be the US release), extracts the game
 data from it, compiles the game's program for your computer, links it and test-runs it for a few seconds
 (the game's window may appear briefly).
@@ -515,6 +576,21 @@ In the game, open the PC settings (F1, or Minus on the game's Options screen) an
 "US Wii release" or "Undub"; the choice is used from the next start. The two versions are whole packages:
 Japanese voices, original names and movie subtitles come together or not at all. Save games work with both.
 With one image installed that setting shows the installed version and cannot be changed.
+
+Making the undub from your PS2 discs
+------------------------------------
+Instead of an undub image, the undub can be made by the installer itself from your PS2 disc 2 "Japanese
+Voice Over" (SLUS-21930, as an ISO) and the installed US files, with the undub patcher's own recipe (every file
+is checked against the undub's reference; no other tool, no ISO, a few minutes):
+
+    swv-install --disc US-IMAGE --ps2-disc PS2-DISC2.iso --dest FOLDER        (with a new installation)
+    swv-install --dest FOLDER --ps2-disc PS2-DISC2.iso                        (added to an installation later:
+                                                                               no Wii image and no key needed)
+
+Add --jpn-disc JAPAN.iso (the Japanese PS2 release, SLPM-67009) for the Japanese sound track of the one late
+movie (mv3320) that the US PS2 discs lack. In the window: the Undub page, "Make it from my discs".
+Other changes to an installation: --status (what it has), --remove-version (delete the second version),
+--start-version us|undub (which one the game starts with). Adding a version later does not rebuild the game.
 
 Status: work in progress, expect bugs (README.txt in the installed folder says how far the game has been
 tested).{status}
@@ -620,6 +696,196 @@ def stage_docs(stage, payload, target, b):
         "No game data and no compiled game code is part of this archive.\n")
     shutil.copytree(lic, docs / "licences")
     log("licences: " + ", ".join(found))
+
+
+def readme_parts(windows):
+    """(needs, how, inside) of the installer's README for a target"""
+    if not windows:
+        needs = ("  * clang, the 32-bit C/C++ link environment, and the 32-bit libraries the game uses (SDL 3, zlib, zstd,\n"
+                 "    libpng, FreeType, a 32-bit Vulkan driver). The installer checks this first and prints the package\n"
+                 "    names for Arch, Debian/Ubuntu and Fedora if something is missing.")
+        how = ("Unpack this archive and start install-gui in it (double-click it, or ./install-gui in a terminal):\n"
+               "a window leads through the steps (checks, disc image, undub, key, folder) and runs the installer.\n\n"
+               "Or, without the window, in a terminal:")
+        inside = ("  install-gui        the installer's window (a Python program, run with the Python in python/)\n"
+                  "  gui/               its source\n"
+                  "  python/            Python 3.12 with Tcl/Tk (python-build-standalone), used only by the installer\n"
+                  "  payload/undub      makes the undub from your PS2 discs (with the undub patcher's code and recipe)\n")
+    else:
+        needs = ("  * 64-bit Windows 10 or 11 (the bundled compiler is a 64-bit program; the game itself is 32-bit)\n"
+                 "  * a GPU with Direct3D 12, Direct3D 11 or Vulkan drivers")
+        how = ("Unpack this archive and double-click SakuraWarsV-setup.exe: a window leads through the steps (checks,\n"
+               "disc image, undub, key, folder) and runs the installer.\n\n"
+               "Or double-click swv-install.exe (it asks for the image, the key and the folder in a console window),\n"
+               "or run in a command prompt:")
+        inside = ("  payload/runtime    sakurawars5.exe (the platform part; it loads swvgame.dll, the game's program, which is\n"
+                  "                     built on your machine) and webgpu_dawn.dll\n"
+                  "  payload/toolchain  clang and lld-link from the LLVM project (Apache-2.0 with LLVM exception)\n"
+                  "  SakuraWarsV-setup.exe  starts the installer's window (gui/, with the Python in python/)\n"
+                  "  python/            Python 3.12 with Tcl/Tk (python-build-standalone), used only by the installer\n"
+                  "  payload/undub      makes the undub from your PS2 discs (with the undub patcher's code and recipe)\n")
+    return needs, how, inside
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for c in iter(lambda: f.read(1 << 22), b""):
+            h.update(c)
+    return h.hexdigest()
+
+
+def stage_python(stage, target, archive, licdir):
+    """python/ (python-build-standalone, pruned) and its licences. Returns the interpreter, relative to stage."""
+    import tarfile
+    name, want = PYTHON_ARCHIVES[target]
+    archive = Path(archive)
+    got = sha256_file(archive)
+    if got != want:
+        die(f"{archive}: SHA-256 {got}, expected {want} ({name} of python-build-standalone {PBS_RELEASE})")
+    py = stage / "python"
+    with tarfile.open(archive, "r:gz") as tar:
+        if any(not (m.name + "/").startswith("python/") for m in tar):
+            die(f"{archive.name} is not laid out as expected")
+        tar.extractall(stage, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+    lib = next(py.glob("lib/python3.*"), None) if target == "linux" else py / "Lib"
+    if not lib or not lib.is_dir():
+        die(f"{archive.name}: no Python library folder")
+    for sub in PY_UNUSED:
+        p = lib / sub
+        if p.is_dir():
+            shutil.rmtree(p)
+    for pattern in PY_UNUSED_BESIDE[target]:
+        for p in py.glob(pattern):
+            shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
+    if target == "linux":
+        interp = next((p for p in sorted(py.glob("bin/python3.*")) if not p.name.endswith("-config")), None)
+        for p in py.glob("bin/*"):
+            if p != interp:
+                p.unlink()
+        licence = lib / "LICENSE.txt"
+    else:
+        interp = py / "python.exe"
+        for need in ("pythonw.exe", "DLLs/_tkinter.pyd", "DLLs/tcl86t.dll", "DLLs/tk86t.dll"):
+            if not (py / need).exists():
+                die(f"{archive.name}: {need} is missing (no tkinter?)")
+        licence = py / "LICENSE.txt"
+    for p in list(py.rglob("__pycache__")):
+        shutil.rmtree(p)
+    if not interp or not interp.is_file() or not licence.is_file():
+        die(f"{archive.name}: no interpreter or no LICENSE.txt")
+    lic = stage / "licences"
+    shutil.copy(licence, lic / "LICENSE-Python.txt")
+    licdir = Path(licdir) if licdir else None
+    for lname in PBS_LICENCES_FOR[target]:
+        src = licdir / lname if licdir else None
+        if not src or not src.is_file():
+            die(f"--python-licences DIR: {lname} is missing (python-build-standalone {PBS_RELEASE}'s licence files)")
+        if sha256_file(src) != PBS_LICENCES[lname]:
+            die(f"{src}: SHA-256 differs from the pinned one")
+        shutil.copy(src, lic / f"LICENSE-python-{lname.replace('LICENSE.', '').replace('.txt', '')}.txt")
+    if target == "linux":
+        shutil.copy(licdir / "tk-9.0.4-license.terms", lic / "LICENSE-python-tk.txt")
+    else:
+        tkl = next(py.glob("tcl/tk8*/license.terms"), None)
+        if not tkl:
+            die(f"{archive.name}: Tk's license.terms not found")
+        shutil.copy(tkl, lic / "LICENSE-python-tk.txt")
+        (lic / "NOTICE-Microsoft-Visual-C++-runtime.txt").write_text(
+            "python/vcruntime140.dll and python/vcruntime140_1.dll are Microsoft's Visual C++ runtime, which the Python\n"
+            "in python/ is built with and needs. They are Microsoft \"Distributable Code\" (Visual C++ Runtime Files,\n"
+            "https://learn.microsoft.com/visualstudio/releases/2022/redistribution) and are passed on unchanged, as\n"
+            "python-build-standalone ships them.\n")
+    (lic / "NOTICE-Python.txt").write_text(
+        f"python/ is CPython 3.12 as built by python-build-standalone {PBS_RELEASE} ({PBS_URL}),\n"
+        f"{name}, pruned of what the installer does not use (tests, pip, IDLE, the Tk demos).\n"
+        "It runs only the installer's window and the undub builder. LICENSE-Python.txt is CPython's licence;\n"
+        "LICENSE-python-*.txt are those of the libraries linked into it (Tcl/Tk among them).\n")
+    n = sum(1 for p in py.rglob("*") if p.is_file())
+    log(f"python: {interp.relative_to(stage)} ({n} files, {sum(p.stat().st_size for p in py.rglob('*') if p.is_file()) / 1e6:.1f} MB)")
+    return interp.relative_to(stage).as_posix()
+
+
+def stage_undub(stage, payload, repo, commit):
+    """payload/undub: the undub builder and the undub patcher's code, recipe and patches from a pinned commit"""
+    import tarfile
+    import io
+    repo = Path(repo).resolve()
+    full = run(["git", "-C", repo, "rev-parse", "--verify", f"{commit}^{{commit}}"], capture=True).stdout.strip()
+    date = run(["git", "-C", repo, "show", "-s", "--format=%cs", full], capture=True).stdout.strip()
+    data = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", full, *UNDUB_PATCHER], stdout=subprocess.PIPE, check=True).stdout
+    dest = payload / "undub"
+    dest.mkdir(parents=True)
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        tar.extractall(dest, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+    shutil.move(str(dest / "LICENSE"), stage / "licences" / "LICENSE-sakura-wars-v-wii-undub.txt")
+    shutil.copy(INST / "undub" / "swv_undub.py", dest / "swv_undub.py")
+    recipe = json.loads((dest / "patcher/recipe.json").read_text())
+    (dest / "patcher" / "VERSION.txt").write_text(
+        f"sakura-wars-v-wii-undub {full[:12]} ({date}): patcher/lib (rofs, sfc, sfd, afs, vcdiff), recipe.json "
+        f"({len(recipe['steps'])} steps + {len(recipe['jpn_disc']['steps'])} optional), patches/\n"
+        f"commit {full}\n")
+    npatch = len(list((dest / "patcher/patches").glob("*")))
+    log(f"undub: patcher of sakura-wars-v-wii-undub {full[:12]} ({date}): {npatch} patches, {len(recipe['steps'])} recipe steps")
+    return full
+
+
+def stage_gui(stage, payload, target, a, work):
+    """the GUI, its Python and launcher, the undub builder. Returns the manifest entries it adds."""
+    if not a.python_archive:
+        die("--python-archive PBS.tar.gz is needed for the GUI (or --no-gui): python-build-standalone "
+            f"{PBS_RELEASE}, {PYTHON_ARCHIVES[target][0]}, from {PBS_URL}")
+    interp = stage_python(stage, target, a.python_archive, a.python_licences)
+    commit = stage_undub(stage, payload, a.undub_repo, a.undub_commit)
+    gui = stage / "gui"
+    gui.mkdir()
+    for f in ("swv_install_gui.py", "swv_engine.py"):
+        shutil.copy(INST / "gui" / f, gui / f)
+    if target == "linux":
+        tcl = next((stage / "python").glob("lib/tcl[89]*"), None)
+        tk = next((stage / "python").glob("lib/tk[89]*"), None)
+        if not tcl or not tk:
+            die("the Python has no Tcl/Tk library folders")
+        launcher = stage / "install-gui"
+        launcher.write_text(
+            "#!/bin/sh\n"
+            "# The installer's window (gui/swv_install_gui.py), with the Python that comes with the installer.\n"
+            "# Without a window: ./swv-install --help\n"
+            'here="$(dirname "$(readlink -f "$0")")"\n'
+            f'TCL_LIBRARY="$here/python/{tcl.relative_to(stage / "python").as_posix()}"\n'
+            f'TK_LIBRARY="$here/python/{tk.relative_to(stage / "python").as_posix()}"\n'
+            "export TCL_LIBRARY TK_LIBRARY\n"
+            "unset TCLLIBPATH PYTHONHOME PYTHONPATH\n"
+            "# The system's Python 3.8+ with tkinter is used when there is one: its Tk draws with the desktop's fonts\n"
+            "# (the bundled Tk has only the X server's core fonts). SWV_GUI_PYTHON=bundled always takes the bundled one.\n"
+            'if [ "${SWV_GUI_PYTHON:-auto}" != bundled ] && command -v python3 >/dev/null 2>&1 &&\n'
+            "   env -u TCL_LIBRARY -u TK_LIBRARY python3 -I -c 'import sys, tkinter; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1; then\n"
+            '    unset TCL_LIBRARY TK_LIBRARY\n'
+            '    exec python3 -I "$here/gui/swv_install_gui.py" "$@"\n'
+            "fi\n"
+            f'exec "$here/{interp}" -I "$here/gui/swv_install_gui.py" "$@"\n')
+        launcher.chmod(0o755)
+        r = subprocess.run([str(stage / interp), "-I", "-c", "import sys, tkinter, hashlib, concurrent.futures, json; "
+                            "print(sys.version.split()[0], tkinter.Tcl().eval('info patchlevel'))"],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           env={**os.environ, "TCL_LIBRARY": str(tcl), "TK_LIBRARY": str(tk)})
+        if r.returncode != 0:
+            die("the staged Python does not start or has no tkinter:\n" + r.stdout)
+        log(f"python check: Python {r.stdout.strip().replace(' ', ' with Tcl ')}")
+        for p in list((stage / "python").rglob("__pycache__")):
+            shutil.rmtree(p)
+    else:
+        xwin = a.xwin
+        inc = [f"/imsvc{xwin}/crt/include", f"/imsvc{xwin}/sdk/include/ucrt", f"/imsvc{xwin}/sdk/include/um", f"/imsvc{xwin}/sdk/include/shared"]
+        lib = [f"/libpath:{xwin}/crt/lib/x86", f"/libpath:{xwin}/sdk/lib/um/x86", f"/libpath:{xwin}/sdk/lib/ucrt/x86"]
+        obj = work / "installer-obj" / "gui_launcher.obj"
+        obj.parent.mkdir(parents=True, exist_ok=True)
+        run(["clang-cl", "--target=i686-pc-windows-msvc", "/nologo", "/O2", "/MT", "/W3", "/D_CRT_SECURE_NO_WARNINGS", "/DUNICODE", "/D_UNICODE",
+             f"/clang:-ffile-prefix-map={PORT}=.", *inc, f"/Fo{obj}", "/c", INST / "win/gui_launcher.c"])
+        run(["lld-link", "/nologo", f"/out:{stage / 'SakuraWarsV-setup.exe'}", "/subsystem:windows", "/entry:wWinMainCRTStartup", "/machine:x86",
+             "/Brepro", *lib, obj, "kernel32.lib", "user32.lib"])
+    log(f"gui: {', '.join(sorted(p.name for p in gui.iterdir()))}; launcher {'install-gui' if target == 'linux' else 'SakuraWarsV-setup.exe'}")
+    return {"python": interp, "undub_patcher": commit}
 
 
 GAME_DATA_PATTERNS = (".iso", ".wbfs", ".rvz", ".ciso", ".wia", ".gcz", ".dol", ".png", ".jpg", ".jpeg", ".bmp", ".tpl", ".brsar", ".sfd", ".adx",
@@ -826,7 +1092,16 @@ def main():
     ap.add_argument("--xwin", default=os.environ.get("XWIN_DIR", str(Path.home() / ".cache/xwin-x86")))
     ap.add_argument("--objects-sha256", default="", help="windows: SHA-256 of the game objects as built by the bundled compiler (from install.log)")
     ap.add_argument("--no-archive", action="store_true")
+    ap.add_argument("--no-gui", action="store_true", help="the command-line installer only (no window, no Python, no undub builder)")
+    ap.add_argument("--python-archive", help="python-build-standalone archive for the target (install_only_stripped; SHA-256 pinned here)")
+    ap.add_argument("--python-licences", help="folder with python-build-standalone's LICENSE.*.txt and tk-9.0.4-license.terms (SHA-256 pinned here)")
+    ap.add_argument("--undub-repo", default=str(PORT.parent / "sakura-wars-v-wii-undub"), help="the undub repository (its patcher is vendored)")
+    ap.add_argument("--undub-commit", default="HEAD", help="the commit of the undub repository to take the patcher from")
+    ap.add_argument("--reuse-payload", help="developer: take payload/ and licences/ from this staged tree of an earlier run (the platform "
+                    "part, sources, lists) instead of building them; the installer programs, the GUI and the Python are made new")
     a = ap.parse_args()
+    if a.reuse_payload:
+        return main_reuse(a)
 
     windows = a.target == "windows"
     b = Build(a.build or (PORT / ("build-release-windows" if windows else "build-release-linux")), windows)
@@ -994,11 +1269,6 @@ def main():
             "target": "linux-i686", "cc": "clang", "cc_mode": "gnu", "link_cmd": "cc", "game_out": "sakurawars5", "exe_name": "sakurawars5",
             "toolchain_help": "Install clang (Arch: clang; Debian/Ubuntu: clang; Fedora: clang).",
         }
-        needs = ("  * clang, the 32-bit C/C++ link environment, and the 32-bit libraries the game uses (SDL 3, zlib, zstd,\n"
-                 "    libpng, FreeType, a 32-bit Vulkan driver). The installer checks this first and prints the package\n"
-                 "    names for Arch, Debian/Ubuntu and Fedora if something is missing.")
-        how = "Unpack this archive and run, in a terminal:"
-        inside = ""
     else:
         llvm = Path(a.llvm_win) if a.llvm_win else None
         if not llvm or not (llvm / "bin/clang.exe").exists():
@@ -1146,13 +1416,6 @@ def main():
             "game_out": "swvgame.dll", "exe_name": "sakurawars5.exe", "clang_version": m.group(1) if m else "?",
             "objects_sha256": a.objects_sha256 or cross_hash,
         }
-        needs = ("  * 64-bit Windows 10 or 11 (the bundled compiler is a 64-bit program; the game itself is 32-bit)\n"
-                 "  * a GPU with Direct3D 12, Direct3D 11 or Vulkan drivers")
-        how = ("Unpack this archive, then either double-click swv-install.exe (it asks for the image, the key and the folder),\n"
-               "or run in a command prompt:")
-        inside = ("  payload/runtime    sakurawars5.exe (the platform part; it loads swvgame.dll, the game's program, which is\n"
-                  "                     built on your machine) and webgpu_dawn.dll\n"
-                  "  payload/toolchain  clang and lld-link from the LLVM project (Apache-2.0 with LLVM exception)\n")
 
     # ---- common payload files
     manifest.update({
@@ -1163,9 +1426,54 @@ def main():
         "known_dol." + UNDUB_DOL_SHA1: "the undub's movie-subtitle patch (the PC game has the same routine and draws the subtitles when the data has them)",
         "verify_args": "--null --frames 600", "verify_marker": "Sound Group [0] is loaded.", "verify_timeout": "300",
     })
+    finish_artifact(a, windows, work, stage, payload, name, manifest, game_def)
+
+
+def main_reuse(a):
+    """--reuse-payload: payload/ and licences/ of an earlier staged tree; the rest made new (developer runs, e.g.
+    while the port's sources are being changed by someone else and the platform part should stay the tested one)"""
+    windows = a.target == "windows"
+    src = Path(a.reuse_payload).resolve()
+    if not (src / "payload/manifest.txt").is_file():
+        die(f"{src} is not a staged installer tree (no payload/manifest.txt)")
+    work = Path(a.work or PORT / f"build-inst-{a.target}").resolve()
+    name = f"SakuraWarsV-installer-{'windows-x86' if windows else 'linux-i686'}"
+    stage = work / name
+    if stage.resolve() == src:
+        die("--reuse-payload must not be the staged tree this run writes (copy it elsewhere first)")
+    if stage.exists():
+        shutil.rmtree(stage)
+    stage.mkdir(parents=True)
+    build_installer(a.target, work, stage, a.xwin)
+    shutil.copytree(src / "payload", stage / "payload", ignore=shutil.ignore_patterns("undub"))
+    shutil.copytree(src / "licences", stage / "licences",
+                    ignore=shutil.ignore_patterns("LICENSE-Python.txt", "LICENSE-python-*", "NOTICE-*", "LICENSE-sakura-wars-v-wii-undub.txt"))
+    manifest = {}
+    for line in (src / "payload/manifest.txt").read_text().splitlines():
+        if "=" in line and not line.startswith("#"):
+            k, v = line.split("=", 1)
+            manifest[k] = v
+    manifest.pop("python", None)
+    manifest.pop("undub_patcher", None)
+    ref = work / "ref-obj"
+    objs = sorted(ref.glob("*.o" if not windows else "*.obj"))
+    if len(objs) < 600:
+        die(f"{ref}: the reference game objects of the earlier run are needed for the content check")
+    game_def, _u, _t = defined_undefined(objs)
+    log(f"reusing the payload of {src} ({manifest.get('version')}); game symbols for the content check from {len(objs)} reference objects")
+    finish_artifact(a, windows, work, stage, stage / "payload", name, manifest, game_def)
+
+
+def finish_artifact(a, windows, work, stage, payload, name, manifest, game_def):
+    """the GUI, the lists, the README, the checks, the archive"""
+    if not a.no_gui:
+        manifest.update(stage_gui(stage, payload, a.target, a, work))
     with open(payload / "manifest.txt", "w", newline="\n") as f:
         for k, v in manifest.items():
             f.write(f"{k}={v}\n")
+    needs, how, inside = readme_parts(windows)
+    if a.no_gui:
+        how = how.split("\n\n")[-1] if not windows else how
     readme = README_INSTALLER.format(target="Windows" if windows else "Linux", needs=needs, how=how, inside=inside,
                                      status=(" The Windows installer and game have so far only been run under Wine on\nLinux, "
                                              "never on a real Windows PC." if windows else ""),
@@ -1174,7 +1482,7 @@ def main():
                                             "40 s in total (extraction 11 s, compiling 12 s, test run\n16 s).") + " Expect several minutes on a slower disk or CPU."))
     (stage / "README.txt").write_text(readme.replace("\n", "\r\n") if windows else readme)
 
-    binaries = check_no_game_content(stage, game_def, windows)
+    check_no_game_content(stage, game_def, windows)
     check_no_common_key([stage], work)
     check_no_build_paths(stage)
     tree_listing(stage)
