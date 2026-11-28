@@ -130,7 +130,11 @@ disc access went through the gcCi/mfCi/ROFS devices of CVFS.
   audio, or its audio is shorter than the video, the clock runs on wall time and re-bases when audio
   resumes. Seamless lists (`mwPlyEntry*` + `StartSeamless`) and loop mode continue on one timeline; each
   entry starts at max(video, audio) length of the previous one, with the audio gap padded with silence.
-  `mwPlyGetCurFrm` returns the picture due at the clock and drops late ones. `fn_80255344` converts
+  `mwPlyGetCurFrm` returns the picture due at the clock and drops late ones. When no picture is due it
+  clears only `bufadr` and leaves the other fields as the last picture set them, as the library does
+  (`fn_8024BF14` in the decomp's `CRI/text_8024BC74.c`); besides `frmno` (pictures since start) it fills
+  `x38` (which file of a seamless list) and `x3C` (picture number within that file). `GnuMovie_Phase2Pre`
+  (movie subtitles) reads these every game frame (`docs/bringup.md`, session 17). `fn_80255344` converts
   only the frame currently held. `mwPlyGetTime` returns milliseconds (`tscale` 1000), because the
   game computes `ncount * 1000 / tscale` in 32 bits.
 * Work areas passed by the game (`ADXT_Create`, `mwPlyCalcWorkCprmSfd` and `MWSFD_CRPRM.work`) are not

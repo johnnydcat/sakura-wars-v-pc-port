@@ -51,6 +51,7 @@ something, the later section is right. The current state of the whole game is th
 - [Session 15 — seam2](#session-15--seam2): the rest of the 2D screens at 6x and 3x; battle still scene and face / body joins stitched, sprite edges, the GX survey tool
 - [Session 15 — read](#session-15--read): read marks ("skip read text") checked: not lost on PC; the owner's save started at `--sequence 2001`
 - [Session 16 — seam3](#session-16--seam3): text log, 3D maps and models above 640x480: no seam, the 3D textures equal Dolphin's at 6x; the sprite-edge code is limited to orthographic draws
+- [Session 17 — sub](#session-17--sub): undub movie subtitles: flicker and the gallery's missing subtitles fixed (one cause, `mwPlyGetCurFrm`); the soft outline at 6x is the Wii's look
 
 ## Build and run
 
@@ -2865,3 +2866,107 @@ both sides), `cmp3.py` (1x / PC 6x / Dolphin 6x crops), `pxcmp.py`; Dolphin: `ds
 - Shimmer of thin geometry (fence bars, cables) while the camera moves: no anti-aliasing on either side; not
   measured frame by frame.
 
+
+## Session 17 — sub
+
+Three owner reports about the movie subtitles of the undub version (subtitles: "Session 10 — undub"). Two of
+them had one cause in the port's Sofdec player, fixed in `platform/cri/src/mwply.cpp`; the third is the look of
+the Wii's own text at 6x. Run dir `<scratchpad>/runs_sub` (own headless weston, own ini / save folders, a copy of
+the owner's save with `s[16]` cleared for the gallery; `keep/` has the crops and sheets named below). The decomp
+was not changed. Nothing committed.
+
+### Flicker after a line (and no subtitles in the gallery): `mwPlyGetCurFrm` cleared the frame object
+
+`GnuMovie_Phase2Pre` runs every game frame and reads the movie position from the frame object that
+`MlSfdControl_FetchFrame` fills with `mwPlyGetCurFrm` (control +0x80): `frmno` for a movie of one file, and for
+a movie of two files (seamless list) `x38` = which file and `x3C` = the picture number in that file. It looks
+up the subtitle entry for that position; a higher entry index than last frame's prints the line again
+(`GnuTextGtpaInitParam` + `GnuTextGtpaPrint`, which also restart the text buffer's fade), otherwise the line is
+cleared once its end frame has passed.
+
+- The library (`mwPlyGetCurFrm` / `fn_8024BF14`, decomp `CRI/text_8024BC74.c`) clears only `bufadr` when no
+  picture is due and leaves every other field as the last picture set it; it clears the whole object only for
+  an invalid handle. The port's `mwPlyGetCurFrm` cleared all of it. The movies are 29.97 fps and the game runs
+  at 60, so every second game frame read position 0, which has no entry (index -1), and the next frame's real
+  position counted as a new line: the line was printed again every second frame. While a line is due nothing
+  shows (the reprint restarts its fade, which these lines do not use); once its end frame has passed, the frames
+  at the real position cleared it and the frames after a position-0 frame printed it again, so between the end
+  of a line and the start of the next it blinked (one frame on, three off). That is the "flicker after a line
+  has been on screen a while".
+- `x38` / `x3C` were never filled (always 0). In the story every movie is played alone, so only `frmno` is used.
+  The gallery plays two-part entries as one seamless list (`GnkMsManager_AddMovie`: 1000+1001, 1002+1003,
+  1007+1008, 1009+1024, 1010+1011, all on the first page of the list), and then the subtitles are looked up at
+  file 0, frame 0 for the whole movie: none. The other entries on the first page (1004, 1005, 1006) did show
+  theirs; the opening (0) has none in the table (its text is in the picture).
+
+Fix: when no picture is due only `bufadr` is cleared; each decoded picture carries the index of its file in the
+list (counting on through a loop, as the library's `x38` does) and its number within that file, handed out as
+`x38` and `x3C` (`docs/cri.md`). Nothing else in the game reads these fields differently: the library's own
+behaviour.
+
+### Verification
+
+- Story, New Game, mv1000 (the first movie after New Game; lines from frame ~2900 at 60 fps), every frame from
+  2650 to 5500 at 1x, subtitle band cropped as the frames come (`scripts/shrink.py`) and a line detector on it
+  (`scripts/subsig3.py`: light grey glyph fill next to its dark outline). Before: after each line's end frame
+  the line comes and goes in runs of 1-4 frames (28 runs shorter than 10 frames between 2850 and 3400). After:
+  the movie's lines are on for 248, 188, 116 and 451 frames with 30, 374 and 140 frames without text between
+  them, and no run shorter than 10 frames.
+- Dolphin 2609b, undub ISO, New Game, the same movie with frame dumping at 1x (cropped the same way): the
+  same pattern, the gap after the first line included (Dolphin's dump has about 30 pictures a second here: 128,
+  100, 60, 264 frames on, 15, 190, 70 off). So the Wii also takes the line away at its end frame; nothing else
+  is to be matched.
+- 6x: a screenshot of every frame at 3840x2880 exhausts the 32-bit program's address space for readback
+  buffers (Dawn: `vkMapMemory failed`; dev screenshots only), so 6x was checked under gdb with a breakpoint on
+  `GnuMovie_Phase3Pre` that logs the "line showing" flag of every frame (`g_p3.gdb`), and screenshots every 30
+  frames: the build before toggles it in runs of 1-12 frames after each line, the fixed build has four clean
+  runs; the sheet `keep/sheet_p3fix6.png` shows the lines.
+- The gallery (copy of the owner's save, the movie list opened as in session 15), every entry played to its end
+  at 60 Hz under gdb (`g_sub.gdb`: the movies added, every printed line, and at the end of each movie the number
+  of `Text` entries of each track it found, `GnuMovie_FindFrameIndex(..., 0x7FFFFFFF, "Text")`);
+  `scripts/vcheck.py` compares. The story's mv1000 prints its 5 lines (entries 0-4), the gallery's 1000+1001 the
+  same 5 and then the 14 of mv1001. Fixed build: all 40 entries (45 files) print exactly as many lines as their
+  tracks have entries, each once (`r_vfix.log`; 1007, 1117 and the opening have no track). Build before: the
+  five two-part entries print none, every single-file entry prints its lines hundreds of times (113 to 2171
+  prints: the reprint every second frame). Band crops every 30 frames show the lines of both parts
+  (`keep/viewer_1000_1001_bands_fixed.png`).
+
+### The Wii and the gallery
+
+The undub's dol patch only adds the draw (the same body as on PC); the lookup is the game's own and the Wii's
+library fills `x38` / `x3C`, so the Wii undub shows the two-part entries' subtitles in the gallery. Not run in
+Dolphin (it would need the gallery opened on the Wii side); argued from the library code above.
+
+### Open
+
+- The sharper-text options above, if the owner wants one.
+- 6x was not captured at every frame (see above); the flag log covers it.
+
+### The "fuzzy outline" at 6x: the Wii's text, the same in Dolphin
+
+How the line is drawn (`GnuTextBuf_DrawText`, decomp `text_800B8F94.c`): each character is a quad out of the
+game font (512x128 CI4 atlas, a cell of 20x24 texels drawn as a 15x18 rectangle at 640x480, so 0.75 texels per
+pixel at 1x and 4.5 pixels per texel at 6x), linear filter. The outline is not in the font: the outline style of
+the subtitle entries (table `lbl_803B9588`, style 2) draws the glyph eight more times, offset by 2 pixels
+(640x480 units, `glyph->f14`) in the eight directions, in RGB 0x181818 at alpha 0xB3, and the white glyph on
+top; no EFB copy. Where several of the translucent copies overlap the outline is darker, so it is banded, and
+at 6x each copy has the soft edge of a 4.5x bilinear magnification. Measured (frame 3000 of the story movie,
+same line): PC 6x and Dolphin 6x put the text on the same pixels (best shift 0,0), the same edge sharpness
+(horizontal gradient energy 4.55 / 4.64 over the line), and the difference image shows only the movie picture
+behind the translucent outline (Dolphin's movie frame was a different one) (`keep/glyph_M_1x_pc6x_dolphin6x.png`,
+`keep/word_pc6x_dolphin6x_absdiff3x.png`). The offsets scale with the resolution (they are in the projection's
+units), texel centres line up (the quads sit on .5 positions like the rest of the 2D), so there is no port
+defect here.
+
+One port difference exists, from deviation 3 (sprite edges): where a glyph reaches the bottom of its cell (the
+descender of "p"), the sprite-edge code keeps the neighbouring cell's texels out, so the outline ends there
+with a straight edge; Dolphin, like the PC with `SWV_SPRITE_CLAMP=0`, fades it out with a faint trace of the
+cell below (`keep/descender_pc6x_clampon_clampoff_dolphin6x.png`, 802 pixels of the frame differ). That makes
+the PC slightly crisper, not softer; left as it is.
+
+Not changed (it would change the look): ways to a sharper outline at high resolution would be a deliberate
+deviation with a switch, 1x unchanged: (a) sharpen the alpha of glyph textures above 1x (a steeper ramp around
+alpha 0.5 after the bilinear lookup, for the font atlas only), which gives hard glyph edges and a cleaner,
+still banded outline; (b) draw the outline copies at a fraction of the offset per render pixel step to fill the
+band evenly (changes the outline's shape); (c) a high-resolution font from outside the disc, which the port
+does not have. Waiting for the owner's choice.

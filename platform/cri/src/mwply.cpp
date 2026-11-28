@@ -23,6 +23,8 @@ struct Frame {
     int w = 0, h = 0, ys = 0, cs = 0;
     double t = 0;  // display time (s) on the player clock
     int no = 0;    // picture number since start (all entries)
+    int file = 0;  // which entry of the seamless list it belongs to (counts on through a loop)
+    int fno = 0;   // picture number within that entry
     void copy_from(const plm_frame_t* f) {
         w = (int)f->width;
         h = (int)f->height;
@@ -86,6 +88,7 @@ struct swv_mwply_obj : public Servable {
     std::unique_ptr<Frame> held;
     std::vector<std::unique_ptr<Frame>> pool;
     int next_no = 0;
+    int file_no = 0;  // entries opened since start, minus one (MWS_FRM.x38 of their pictures)
     double last_shown_t = -1;
 
     // audio
@@ -175,6 +178,7 @@ void swv_mwply_obj::teardown_locked() {
     pushed = 0;
     entry_aframes = 0;
     next_no = 0;
+    file_no = 0;
     entry_base = 0;
     entry_frames = 0;
     all_decoded = false;
@@ -277,6 +281,8 @@ void swv_mwply_obj::serve() {
         fr->copy_from(f);
         fr->t = entry_base + entry_frames / fps;
         fr->no = next_no++;
+        fr->file = file_no;
+        fr->fno = entry_frames;
         entry_frames++;
         queue.push_back(std::move(fr));
     }
@@ -308,6 +314,7 @@ void swv_mwply_obj::serve() {
         if (next < entries.size() && !stopping) {
             entry_base += len;
             cur = next;
+            file_no++;
             if (!open_entry_locked(cur)) all_decoded = true;
             else if (voice && has_audio && !cur_a_done) {
                 // pad with silence so that the next entry's audio starts with its first picture
@@ -613,9 +620,15 @@ void mwPlyGetPlayingHdrInf(MWPLY h, MWSFD_HDRINF* hi) {
 
 void mwPlyGetCurFrm(MWPLY h, MWS_FRM* frm) {
     if (!frm) return;
-    memset(frm, 0, sizeof *frm);
     auto o = lookup(h);
-    if (!o) return;
+    if (!o) {  // invalid handle: the library clears the whole object
+        memset(frm, 0, sizeof *frm);
+        return;
+    }
+    // No picture due: like the library, only bufadr is cleared and the rest keeps the last picture's values.
+    // GnuMovie_Phase2Pre (movie subtitles, vibration) reads frmno / x38 / x3C every game frame, also on frames
+    // without a new picture; zeroing them made it re-print the line and clear it in turn (flicker).
+    frm->bufadr = nullptr;
     std::lock_guard<std::mutex> lk(o->m);
     if (o->stat.load() != MWE_PLY_STAT_PLAYING) return;
     if (!o->held) {
@@ -646,6 +659,11 @@ void mwPlyGetCurFrm(MWPLY h, MWS_FRM* frm) {
     frm->time = (int32_t)lround(f->t * 1000.0);
     frm->tunit = 1000;
     frm->frmno = f->no;
+    // the library's seamless-list fields (mwPlyGetCurFrm, fn_8024BF14): x38 = which file of the list, x3C = the
+    // picture number within it. GnuMovie_Phase2Pre uses them for a movie of two files (the gallery's two-part
+    // entries): the subtitle track of file x38 at frame x3C.
+    frm->x38 = f->file;
+    frm->x3C = f->fno;
 }
 
 void mwPlyRelCurFrm(MWPLY h) {
