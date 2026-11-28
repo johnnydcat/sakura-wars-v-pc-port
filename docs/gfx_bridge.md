@@ -15,8 +15,9 @@ decomp (`sdk_abi_check.py`: 0 mismatches); the decomp edits are committed on `pc
 changed (always Wii Remote + Nunchuk, see "Input"); EFB copies can be read back by the CPU
 (`swv_gfx_copy_readback`, Cameratron photos); the picture is fitted 4:3 and rendered at an integer multiple of
 640x480 (`SWV_RENDER_SCALE`, `vi.cpp`); `screenshot.cpp` saves the game picture by GPU readback
-(`swv_gfx_screenshot`). Environment switches read here: `SWV_RENDER_SCALE`, `SWV_SOFT_ADDITIVE`
-(`docs/deviations/README.md`), `SWV_WPAD_DEVICE`, `SWV_TRACE=gx|input`, `SWV_DUMP_PRIMS=N[-M]`,
+(`swv_gfx_screenshot`); the tiles of the game's 2D pictures are stitched above 640x480 (`stitch.cpp`, see
+"Textures: tile stitching"). Environment switches read here: `SWV_RENDER_SCALE`, `SWV_SOFT_ADDITIVE`,
+`SWV_TILE_STITCH` (`docs/deviations/README.md`), `SWV_WPAD_DEVICE`, `SWV_TRACE=gx|input`, `SWV_DUMP_PRIMS=N[-M]`,
 `SWV_DUMP_TEX=DIR` (with a dump frame: raw texel data of each loaded texture); the full list is in
 `docs/controls.md`.
 
@@ -44,6 +45,7 @@ with disc textures (wrist-strap TPL, a bromide HTX) are not kept in the repo.
 | `platform/gfx/src/gx_bridge.cpp` | the other GX entry points, `GXSetFog`, `GXGetDither`, render-mode data |
 | `platform/gfx/src/vi.cpp` | VI, `swv_frame_present`, 59.94 Hz pacing, retrace callbacks, window events, 4:3 fit and render scale |
 | `platform/gfx/src/screenshot.cpp` | `swv_gfx_screenshot`: EFB readback at `GXCopyDisp`, PNG through vendored `stb_image_write` (`third_party/stb`) |
+| `platform/gfx/src/stitch.cpp` | `swv_gfx_stitch_*`: copies of picture tiles with a border of their neighbours' texels, for filtering across tile borders above 640x480 |
 | `platform/gfx/src/tpl.cpp` | `TPLBind` / `TPLGet` / `TPLGetGXTexObjFromPalette` |
 | `platform/gfx/src/mtx.cpp` | `PSMTX*`/`PSVEC*`/`PSQUAT*`/`C_MTX*` wrappers, `C_MTX44Inverse`, `PSMTX44Scale` |
 | `platform/gfx/src/input.cpp` | KPAD/WPAD (0xB0 `KPADStatus`), WENC/WUD/PAD stubs |
@@ -174,6 +176,60 @@ pending eviction. This caused the missing ADV message window after New Game (see
 `SWV_DUMP_PRIMS=N` also logs every pass-through GX call of frame N with its arguments (`[gx] ...`), plus
 `GXLoadTexObj`/`GXLoadTlut` with the object's data pointer, size, format and TLUT entries, so two runs can be
 diffed call by call.
+
+### Textures: tile stitching (session 14)
+
+The game's 2D pictures (`DivCg`: story backgrounds, event CGs, standing characters and their faces) are 256x256
+CI8 texture pages of 64x64-texel cells. `DivCg_Draw` has two ways to draw one:
+
+* all strips of the picture are quads (most pictures): the pages are cut into sixteen tiles in memory
+  (`IzTex_Split4x4`) and drawn one tile per quad. `HyPrimList_Draw` points the page's image header at the tile
+  (`IzTex_SelectTile`), binds it clamped with the linear filter, draws four vertices with texture coordinates
+  0..1 and restores the header;
+* any strip is another polygon (a triangle fan with an odd number of vertices): the strips are drawn straight
+  out of the whole pages with their own texture coordinates.
+
+Above 640x480 the filter cannot blend across a tile border in the first case (a step on every border), and
+blends with an unrelated cell of the page in the second (a line on every border). See deviation 3.
+
+`stitch.cpp` builds the replacement: `swv_gfx_stitch_build(tiles, n)` gets one record per tile (the image and
+the rectangle of it that is the tile, its palette group, the rectangle it covers in the picture and optionally
+the triangle fan inside it that is drawn, whether it belongs to the picture itself or to a "backdrop" picture,
+a 256-entry opacity table of its palette) and
+returns, per tile of the picture, a CI8 image of (w+2) x (h+2) texels: the tile, and around it the texels that
+lie there in the picture. A border texel's position is computed in picture coordinates and looked up in the
+tiles that touch the tile; it is taken only from a tile of the same palette group with the same texel pitch and
+an aligned texel grid, and from a backdrop tile only if both the tile's edge texel and the found texel are
+opaque. Otherwise the tile's own edge texel is repeated (the clamp). The texels stay palette indices, so
+palettes (including the game's two-table 32-bit ones), TEV setup and blending are the game's.
+`swv_gfx_stitch_refresh` redoes, in place, only the border texels that have no neighbour in the picture itself
+(remembered at the build), for when the backdrop pictures change.
+
+Game side (decomp, `TARGET_PC`): `DivCg_Draw` asks `swv_gfx_stitch_enabled()` (render size above 640x480 and
+`SWV_TILE_STITCH` not 0) and keeps one set of copies per object and picture number in a small table
+(`DivCg_Stitch_PC`; freed in `DivCg_dtor`, least recently drawn first when the table is full). In the first
+drawing mode `DivCg_DrawGrid` queues list node 0x58 (`HyPrimList_AddStitchTile_PC`: image pointer, size) with
+texture coordinates 1/(w+2) .. (w+1)/(w+2) in place of the tile node; in the second, a strip whose corners
+sit where its texture coordinates say (an upright, evenly mapped piece of whole texels: a rectangle, or one
+of the fans round a cell's centre with an extra corner on an edge that these pictures contain) gets node 0x58
+for the copy of the texel rectangle around it and its texture coordinates mapped into that copy; a strip that
+is not gets a node 0x58 without an image, which binds the page again, and keeps the pulled-in texture
+coordinates of `DivCg_InsetCellUV_PC`. A strip that is not its whole rectangle passes its fan along, and only
+lends the texels inside it. `HyPrimList_Draw` handles 0x58 like the tile node, with the copy as the image.
+
+Backdrops: an event CG has holes where the faces are, and each face is a separate object (one picture per
+expression or mouth shape) with the same palette object, drawn in the same place; the standing characters work
+the same way. The pictures drawn in the last four presented frames (story scenes inside a battle draw every
+second frame) with the same palette object, upright and at the same size, are therefore passed as backdrop,
+and a picture's open border texels are refreshed when that set changes, which is every few frames while a
+character speaks. Cost, measured over the first story scenes at 6x: a build of a 108-tile background 0.8 ms on
+average (once per picture; 6 to 8 ms for the first one of a run), a refresh 0.3 ms. `swv_gfx_stitch_free` keeps a block for three more frames,
+because draw lists of the current frame may still point into it. The bridge's texture table sees the copies as
+ordinary game textures (same slot, another data pointer), exactly as it sees the tiles.
+`SWV_TRACE=gx` logs every build and refresh (`stitch build: ...`).
+
+Not covered: textures of other draw paths (sprites of the menus and the battle interface, fonts, effect
+models, movie frames), which are single textures and have no tile borders.
 
 **`emulateXfb` must be true.** With `emulateXfb = false` aurora presents the EFB at `aurora_end_frame` and
 ignores `GXCopyDisp`. `IzFrame_End` does `GXCopyDisp(xfb, 0)` and then `IzGxCopyEfbToTexture`, a full-EFB

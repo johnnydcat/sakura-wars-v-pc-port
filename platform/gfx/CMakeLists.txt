@@ -73,6 +73,7 @@ add_library(swv_gfx STATIC
   src/mtx.cpp
   src/input.cpp
   src/screenshot.cpp
+  src/stitch.cpp
   "${_names_h}")
 add_dependencies(swv_gfx swv_aurora_rename)
 set_target_properties(swv_gfx PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)

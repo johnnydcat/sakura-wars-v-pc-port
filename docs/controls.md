@@ -216,13 +216,14 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 | `SWV_BACKEND=d3d11\|d3d12\|vulkan\|null` | graphics backend (default: aurora's choice; on Windows D3D12 first). Also `backend=` in `sakurawars5.ini` |
 | `SWV_RENDER_SCALE=N` | internal resolution N x 640x480 (1 = native; 0 = the window's own size). Default: the smallest multiple that covers the picture in the window, at most 6. Overrides `render_scale=` of the ini for the run. `docs/deviations/README.md` entry 2 |
 | `SWV_SOFT_ADDITIVE=0` | glow edges as on the Wii (default: soft). Overrides `soft_glow=`. `docs/deviations/README.md` entry 1 |
+| `SWV_TILE_STITCH=0` | 2D pictures are drawn from the game's own tiles at every internal resolution (default: above 640x480 the tiles are filtered across their borders). `docs/deviations/README.md` entry 3 |
 | `SWV_GAME_VERSION=us\|undub` | as `--game-version` |
 | `SWV_WPAD_DEVICE=core\|nunchuk\|classic` | force the emulated device (default: Wii Remote + Nunchuk) |
 | `SWV_LANGUAGE=N` | system language the game is told (default 1 = English); `--lang N` is the same |
 | `SWV_SOUND_MODE=N` | system sound setting the game is told (0 mono, 1 stereo, 2 surround; default 1) |
 | `SWV_NO_DIALOG=1` | Windows: no message box when the game data is not found (scripted runs) |
 | `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` | SDL's own: gamepad input also while the window has no focus |
-| `SWV_TRACE=gx,input,audio` | dev: trace channels on the terminal (`all` = every channel): `gx` a draw summary every 120 frames, `input` every change of the emulated remote, `audio` the output peak level per second |
+| `SWV_TRACE=gx,input,audio` | dev: trace channels on the terminal (`all` = every channel): `gx` a draw summary every 120 frames and every build / refresh of stitched picture tiles, `input` every change of the emulated remote, `audio` the output peak level per second |
 | `SWV_OSREPORT=0` | dev: drop the game's own log output (`OSReport`) |
 | `SWV_OS_VERBOSE=1` | dev: also log the SDK library version strings the game registers |
 | `SWV_DVD_LOG=1` | dev: log every file access through the DVD API |

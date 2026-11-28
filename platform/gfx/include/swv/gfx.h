@@ -92,6 +92,40 @@ int swv_gfx_screenshot(const char *path);
 /* Screenshots requested but not yet written to disk (wait for 0 before exiting the process). */
 int swv_gfx_screenshots_pending(void);
 
+/* Tile stitching (stitch.cpp; game side: DivCg_Draw, docs/deviations/README.md entry 3). A picture drawn as a
+ * mosaic of separately textured tiles shows the tile grid when it is rendered larger than on the Wii, because
+ * the linear filter cannot blend across a tile border. swv_gfx_stitch_build copies every tile with a one-texel
+ * border taken from the tiles next to it in the picture (matched by position: same `group`, same texel pitch,
+ * aligned texel grids; the tile's own edge texel elsewhere). Tiles with `backdrop` set belong to a picture this
+ * one is laid over or set into: they get no copy and only lend texels, and only where the edge texel and the
+ * lent texel are both opaque (`opaque`). List the picture's own tiles first. The copy of tile i is
+ * swv_gfx_stitch_images(handle)[i]: a GX CI8 image of (w+2) x (h+2) texels to draw with texture coordinates
+ * 1/(w+2) .. (w+1)/(w+2), or NULL if the tile was left out (group < 0, no data, empty rectangle). The images
+ * stay valid until three frames after swv_gfx_stitch_free.
+ * swv_gfx_stitch_enabled: non-zero while the picture is rendered larger than 640x480 (and SWV_TILE_STITCH is
+ * not 0); the game draws its own tiles otherwise. Game code declares these itself. */
+typedef struct swv_stitch_tile {
+    const unsigned char *data; /* GX CI8 image (8x4 blocks), sw texels wide */
+    unsigned short sw;         /* width of that image */
+    unsigned short sx, sy;     /* where the tile starts in it (0, 0 for an image that is one tile) */
+    unsigned short w, h;       /* size of the tile in texels */
+    int group;                 /* tiles of one group share a palette; texels are never taken across groups */
+    float x0, y0, x1, y1;      /* the rectangle the tile covers in the picture (texel 0,0 at x0,y0) */
+    int backdrop;              /* non-zero: a tile of another picture in the same place */
+    const unsigned char *opaque; /* 256 flags by texel value: non-zero = opaque (NULL: no texels across pictures) */
+    const float *poly;         /* NULL, or npoly corners (x, y): the part of the rectangle that is drawn, as a
+                                * triangle fan round the first corner */
+    int npoly;
+} swv_stitch_tile;
+int swv_gfx_stitch_enabled(void);
+void *swv_gfx_stitch_build(const swv_stitch_tile *tiles, int n);
+/* The backdrop changed: redo the border texels that do not come from the picture itself, in place. `tiles` as
+ * for the build, with the backdrop tiles of now. Returns 0 if the picture's tiles differ from the build's. */
+int swv_gfx_stitch_refresh(void *handle, const swv_stitch_tile *tiles, int n);
+const unsigned char *const *swv_gfx_stitch_images(void *handle);
+void swv_gfx_stitch_free(void *handle);
+unsigned swv_gfx_stitch_frame(void); /* frames presented so far (to tell which pictures are on screen together) */
+
 /* Statistics for debugging overlays / logs. */
 typedef struct SwvGfxStats {
     unsigned int frames;          /* frames presented */

@@ -8,7 +8,7 @@ Development aids that are off unless asked for (cheats, autoplay, tracing) are i
 |---|---|---|---|
 | 1 | Soft edges on additive glows | on | PC settings "Glow edges: As on the Wii", or `SWV_SOFT_ADDITIVE=0` |
 | 2 | Internal resolution above 640x480 | on | PC settings "Internal resolution: 1x", or `SWV_RENDER_SCALE=1` |
-| 3 | Event-CG tile sampling inset above native resolution | on | automatic at 640x480 |
+| 3 | 2D pictures (backgrounds, event CGs, character sprites) filtered across their tile borders above native resolution | on | automatic at 640x480; `SWV_TILE_STITCH=0` at any resolution |
 | 4 | Keyboard, mouse and gamepad as one Wii Remote + Nunchuk | on | n/a |
 | 5 | Mod data only: movie subtitles and chunk-alignment repair for the fan undub | automatic, never with retail data | subtitles: none without the undub's program patch; repair: the Wii crashes on that data |
 | 6 | No HOME Button Menu and no "HOME not available" icon; HOME opens the PC settings | always | n/a |
@@ -60,14 +60,39 @@ own size. Implemented in
 `platform/gfx/src/vi.cpp`. Also a row of the PC settings ("Internal resolution: Automatic, 1x … 6x",
 `render_scale=` in `sakurawars5.ini`); the environment variable wins over the file.
 
-## 3. Event-CG tile sampling
+## 3. Tile borders of 2D pictures (`SWV_TILE_STITCH`)
 
-**Original:** event CGs are drawn as 64-texel cells of shared 256x256 atlases with linear filtering, edge to
-edge. At 640x480 the neighbouring cell contributes about 3 % to a cell's edge pixels.
+**Original:** every 2D picture of the story parts (backgrounds, event CGs, the standing characters and their
+faces) is stored as 256x256 texture pages of 64x64-texel cells and drawn cell by cell with the linear filter.
+Most pictures are drawn with each cell bound as a texture of its own, clamped at its edges; some (pictures
+that contain a piece with an odd number of corners) are drawn straight out of the pages, where the cell next
+door is some unrelated part of the picture. At 640x480 a screen pixel sits on a texel centre, so the filter has nothing
+to blend and neither the cuts nor the neighbouring cells can be seen.
 
-**Port:** above native resolution that bleed would grow into a visible line on every cell border, so each
-cell's texture coordinates are pulled in by the amount its edge pixel centres have moved outwards. At 640x480
-the inset is zero. Implemented in the decomp (`src/auto/text_800AC25C.c`, `TARGET_PC`).
+**Port:** above 640x480 the filter blends neighbouring texels everywhere except across a cell border. With
+clamped cells the outer half texel of each cell is flat and the picture jumps from one cell's last texel to the
+next cell's first: at 6x a one-pixel step on a 384-pixel grid over every background, and a visible rectangle
+around every face (a face is a separate picture set into the body or the CG). Out of whole pages the wrong
+neighbour bleeds in instead, a line on every border. So when the picture is rendered larger than 640x480, each
+cell is drawn from a copy that carries a one-texel border of the texels that lie next to it *in the picture*,
+taken from the neighbouring cell of the same picture or, where both sides are opaque, of a picture it is set
+into or that is set into it (same palette, same place). The cell's own texels are sampled in exactly the same
+places; only the filter now sees the right neighbour. Where a cell has no neighbour (the picture's edge, the
+outline of a character) the border repeats the cell's own edge, which is what the clamp did. Implemented in
+`platform/gfx/src/stitch.cpp` (the copies) and in the decomp under `TARGET_PC` (`src/auto/text_800AC25C.c`
+`DivCg_Stitch_PC`, `src/auto/text_803926FC.c` list node 0x58).
+
+At 640x480 the game's own cells are drawn (the copies are not made). `SWV_TILE_STITCH=0` draws them at every
+resolution, which shows the grid again.
+
+A piece drawn out of a page that is not an upright, evenly mapped cut of whole texels (none is known) keeps
+the earlier measure: its texture coordinates are pulled in by the distance its edge pixel centres have moved
+outwards, so that the neighbouring page content does not bleed in. That removes the line but leaves the flat
+half texel along that piece's edges.
+
+**Measured** (`docs/bringup.md`, "Session 14 — seam"): the colour step across a tile border, relative to the
+steps between neighbouring pixels around it, is 5 to 27 at 6x with the game's tiles and 0.9 to 2.2 (no
+different from the rest of the picture) with the port's.
 
 ## 4. Input devices
 

@@ -46,6 +46,7 @@ something, the later section is right. The current state of the whole game is th
 - [Session 11 — key (the installer no longer contains the Wii common key)](#session-11--key-the-installer-no-longer-contains-the-wii-common-key)
 - [Session 12 — b9](#session-12--b9): battle 2009 won, mission 2010 rules, statues / stick LIPS / sequence 1007 against Dolphin
 - [Session 13 — opt](#session-13--opt): the PC settings screen, volumes, two installed game versions
+- [Session 14 — seam](#session-14--seam): tile grid on 2D pictures above 640x480; tiles stitched with their neighbours' texels
 
 ## Build and run
 
@@ -2269,3 +2270,169 @@ line means the key never arrived.
 
 `dist/`: both archives are from before this addendum (stale).
 
+## Session 14 — seam
+
+Owner report, internal resolution 6x: "while it is more slight, there is still visible seams/blocking on large
+background images", with three screenshots (an event CG of the first battle, and two frames of the pan over the
+theatre front). Result: fixed for every picture drawn by `DivCg_Draw`, which is every 2D picture of the story
+parts; 640x480 output is unchanged. Deviation 3 is rewritten; design in `docs/gfx_bridge.md`, "Textures: tile
+stitching". Run dir `<scratchpad>/runs_seam` (own headless weston; `scripts/` has the helpers named below).
+Nothing committed. Decomp `main.dol` SHA-1 unchanged (`bcac2ab2…`); `abi_check.py` (also `--platform`),
+`indirect_call_scan.py`, `narrow_return_scan.py`, `bitfield_scan.py`, `gfx_test/sdk_abi_check.py`: no findings;
+`localsize_scan.py` on the two changed files: 0.
+
+### What the seams were
+
+Measured in the owner's 3840x2880 screenshots (mean absolute colour step between two neighbouring pixel rows or
+columns, in 8-bit levels, against the same between the rows / columns around them):
+
+| Screenshot | Lines | Step on the line | Elsewhere |
+|---|---|---|---|
+| event CG | rows 479 + 384 n, columns 383 + 384 n: every 64 logical pixels both ways | 2.2 to 11 | 0.4 to 1.8 |
+| theatre pan (two frames) | rows every 384 (64 logical), columns 767 + 768 n (128 logical: this background has half the horizontal texel density) | 7 to 23 | 0.8 to 2.2 |
+
+The lines run the whole length of the picture and vanish only where the art is flat. They are not lighter or
+darker lines, not a repeated or missing texel and not a level difference between tiles: across a border the
+profile is a flat run of half a texel, one full texel step, and another flat half texel (`59 59 59 59 59 59 | 52
+52 52 52 52 52` where the picture has a slope of about one level per pixel everywhere else). That is a clamped
+texture edge on both sides: each tile is filtered on its own and nothing blends across the cut.
+
+### Cause
+
+`DivCg_Draw` (decomp `text_800AC25C.c`) draws all story pictures: backgrounds, event CGs, standing characters,
+faces. The art is 256x256 CI8 pages of 64x64 cells (some pages 128 wide, some pictures 64 texels across 128
+pixels). Two ways of drawing, chosen per picture:
+
+1. all strips are quads: `IzTex_Split4x4` rearranges each page into sixteen tile images, and every tile is bound
+   as a texture of its own (`HyPrimList_Draw` node 8), clamped, linear filter, texture coordinates 0..1. This is
+   the common case (every picture of sequences 1010, 1011 and the start of chapter 2). The session 8 fix did not
+   touch it: there was no bleed to remove, but the clamp gives exactly the profile above;
+2. a strip with an odd vertex count exists: strips are drawn out of the whole pages. This is the case session 8
+   looked at (the first battle's event CGs); its texture-coordinate inset removed the bleed from the unrelated
+   neighbouring cell and left the same clamped profile.
+
+A third source, same look: faces. An event CG has holes where the faces are and each face (one picture per
+expression, another for the mouth) is a separate `DivCg` object with the same palette object, drawn in the same
+place; standing characters likewise. Their outlines were tile borders with nothing across them, a visible
+rectangle round a face at 6x.
+
+Checked and not involved: the scale used (`swv_gfx_content_scale()` is the render size / 640: 6 with
+`render_scale=6` in a 640x480 window); vertex positions (neighbouring quads share exact coordinates, multiples
+of 64 and of 480/7); palettes (one 32-bit palette per picture, as two IA8 tables); the final scale to the
+window (the screenshots are readbacks of the internal picture and show the grid already). Other draw paths
+(title, main menu, Options, battle interface, movies) use single textures: no grid there (detector below).
+Dolphin was not needed.
+
+### Fix
+
+Above 640x480 every tile is drawn from a copy with a one-texel border holding the texels that lie next to it in
+the picture; texture coordinates leave the border out, so the tile's own texels land where they did and the
+filter finds the true neighbour. Parts:
+
+- `platform/gfx/src/stitch.cpp` (new; `swv_gfx_stitch_*` in `swv/gfx.h`): builds the copies from a list of
+  tiles (texel rectangle, palette group, rectangle in the picture, optional fan outline, opacity table,
+  own / backdrop). Neighbours are found by position; a texel is taken only from a tile with the same palette,
+  texel pitch and grid alignment, from another picture only where both texels are opaque; otherwise the tile's
+  own edge repeats (the clamp). `swv_gfx_stitch_refresh` redoes only the border texels that come from other
+  pictures.
+- decomp `text_800AC25C.c` (`TARGET_PC`): `DivCg_Stitch_PC` keeps the copies per object and picture number
+  (dropped in `DivCg_dtor`), passes the pictures with the same palette object drawn in the last four presented
+  frames as backdrop, and refreshes when that set changes. `DivCg_DrawGrid` (way 1) and the strip loop (way 2:
+  any strip whose corners sit where its texture coordinates say, i.e. rectangles and the fans with an extra
+  corner on an edge that these pictures contain) emit the new list node instead of the tile / page binding.
+  `DivCg_InsetCellUV_PC` stays for strips that fit neither.
+- decomp `text_803926FC.c` (`TARGET_PC`): list node 0x58 (`HyPrimList_AddStitchTile_PC`), handled in
+  `HyPrimList_Draw` like the tile node with the copy as the image; without an image it binds the page again.
+- `SWV_TILE_STITCH=0` turns it off (`docs/controls.md`); `SWV_TRACE=gx` logs builds and refreshes.
+
+Three things found on the way: the palette a unit is drawn with is the palette object's, not the unit's own
+record (`HyTexUnit_InitTexObj`'s choice had to be repeated; the bound pointers at unit + 0x14 are not set yet at
+the first draw); story scenes inside a battle draw their pictures only every second presented frame, so "drawn
+last frame" had to become "in the last four frames"; and the odd strips of way 2 are fans round the *centre* of
+a cell with one extra corner on an edge, not cut-off cells.
+
+Cost at 6x over the first 8800 frames of a New Game (`SWV_TRACE=gx`): 83 builds, 0.8 ms on average (a 108-tile
+background; 6 to 8 ms for the very first picture), and 413 refreshes of 0.28 ms, at most 0.6 ms (lip movement
+changes the set of pictures every few frames).
+
+### Detector
+
+`scripts/seamdet.py IMAGE...` (in the run dir): for each boundary between two pixel rows (columns) the mean
+absolute colour difference across it, divided by the median of the 51 boundaries around it; then, for tile
+pitches of 16 to 137 logical pixels and every phase, the median of that ratio on the grid lines ("seam energy")
+against the median on all other lines. A grid of clamped tiles at Nx gives about N or more; a picture without
+one gives 1 to 2 for whatever grid scores best (often an edge of the message window, up to 3.5).
+`--pair BEFORE AFTER` measures AFTER on the grid found in BEFORE.
+
+Seam energy, rows / columns. "Before" is the build of HEAD `0d1dbfd`. Frames up to 12000 of a New Game run
+(`scripts/adv.sh`) show the same picture in both builds and are measured on the same grid; the later ones
+differ in timing between any two runs and are measured each on its own best grid.
+
+| Scene | 6x before | 6x after | 3x before | 3x after | 2x before | 2x after |
+|---|---|---|---|---|---|---|
+| battle event CG of screenshot 1 (owner's file: 5.37 / 4.74) | 5.37 / 5.41 | 0.96 / 0.95 | | | | |
+| theatre pan, three frames (owner's files: 6.12 / 12.17, 6.53 / 15.85) | 5.96 to 6.45 / 11.7 to 17.5 | 1.17 to 1.27 / 1.17 to 1.36 | 3.05 to 3.49 / 5.8 to 9.4 | 1.27 to 1.39 / 1.29 to 1.44 | 2.27 to 2.49 / 4.6 to 6.6 | 1.36 to 1.42 / 1.37 to 1.64 |
+| event CG of sequence 1010 (two faces set in) | 5.70 / 5.08 | 0.94 / 1.01 | 2.93 / 3.02 | 0.96 / 1.11 | 1.98 / 2.22 | 1.01 / 1.29 |
+| daytime background alone | 6.64 / 26.81 | 1.07 / 1.82 | 3.66 / 14.03 | 1.21 / 1.89 | 2.83 / 8.63 | 1.37 / 2.00 |
+| room with a standing character | 5.67 / 6.42 | 0.97 / 1.18 | 2.58 / 3.24 | 0.92 / 1.08 | 2.17 (window edge) / 2.66 | 2.17 / 1.13 |
+| title, main menu | 1.2 to 2.6 in both builds (no `DivCg` picture: no stitch activity in the trace, Options included) | | | | | |
+
+The 1.8 to 2.0 left in the columns of the background alone is the picture (a wall edge on a border): the
+profile across it is a straight ramp. Non-integer scale (`--window 1000x700 --set render_scale=0`, render size
+933x700, 1.46x): the background alone 1.70 / 6.39 before, 1.07 / 2.06 after; the theatre pan 1.47 to 1.74 /
+3.44 to 4.87 before, 1.31 to 1.45 / 1.36 to 1.59 after; at that scale the other scenes do not rise above the
+message window's edges in either build. Fifty frames of chapter 2 story scenes at 6x
+(`scripts/bat.sh`, unthrottled, so not the same frames in the two builds): before, median 6.7 / 7.1 and every
+frame above 3; after, median 1.36 / 1.45, maximum 2.5 (the choice bars).
+
+### 640x480 is unchanged
+
+At 640x480 `swv_gfx_stitch_enabled()` is 0: no copies are made, no node 0x58 is queued, and both ways of drawing
+run the code they ran before (way 2 still calls `DivCg_InsetCellUV_PC`, which does nothing at 1x for a picture
+shown at its own size). Checks, on pictures drawn the first way:
+`SWV_DUMP_PRIMS` of the same frame of the 1010 event CG in both builds: every primitive, texture and palette
+line equal (1183 lines; the new build's run has four more, one 16x16 texture with its two palette tables: the
+blinking wait mark of the message window). Screenshots of two runs side by side at 1x: see the table below; a
+frame differs between the builds only where two runs of the *same* build differ as well (movie frames and pans
+a frame apart, lip and eye positions, the title's sparkles: voices and movies keep real time, so runs drift
+against each other).
+
+| Frame of the New Game run | Old build against new, differing pixels (of 307200) | Old build against itself (second run) |
+|---|---|---|
+| 1560, 1600, 1640: title | 2431, 2145, 708 (sparkles) | 2228, 2114, 1535 |
+| 3000: opening movie | 0 | 0 |
+| 5400: event CG with two faces | 7044, all inside the two faces (lip movement) | 5132, same place |
+| 6000: background alone | 0 | 0 |
+| 8700: room, standing character | 2449, the eyes (blink) | 1104, same place |
+| 12000: movie | 16889 (a frame apart) | 111013 |
+| 16500, 21000: movie, chapter title | 0, 0 | 0, 286708 |
+| 25200 to 25500: theatre pan | about 279000 (pan a frame apart) | about 283000 |
+| 25650, 27900: characters with message window | 65053, 56660 | 106221, 124833 |
+
+Battle and movies: one unthrottled 6x run of the final build through battle 2001 (`scripts/bat.sh`, 49 frames
+6000 apart; contact sheet `keep/sheet_final_6x_battle_ch2.png` in the run dir, with the 6x story frames in
+`keep/sheet_final_6x_adv.png`): 3D battle, interface, attack movies and the event CGs in between look as
+before; seam energy median 1.69 / 1.43, and the four frames above 3 are interface rows and a nearly black frame.
+`SWV_TILE_STITCH=0` at 6x gives the old build's picture exactly (background frame 6000: 0 differing pixels).
+
+Fades: frames 5840 to 6015 of the same run (message window closing, the event CG cross-fading into the next
+background) at 3x, every 5 frames, both builds: phase correlation between the builds and against the 1x frames
+is (0, 0) throughout, so nothing moves or shrinks; the differences are the grid lines (0.2 to 0.4 % of the
+pixels above 8 levels). Movie frames at 6x are identical in both builds (0 differing pixels in three frames).
+
+### Run helpers (run dir `scripts/`)
+
+`run.sh NAME BIN FRAMES EVERY[:FROM] ARGS...` (private binary copy, own ini, screenshots); `adv.sh NAME BIN
+SCALE WINDOW` (New Game with the autoplay at 60 fps, fixed list of frames: title, movie, event CG, backgrounds,
+theatre pan, standing characters); `bat.sh` / `hunt.sh` (battle 2001 with the win cheat, unthrottled; `hunt.sh`
+runs `watch_keep.py`, which deletes every screenshot that does not look like a reference picture: unthrottled
+runs do not repeat their frame numbers, and 6x screenshots are 7 MB each); `seamdet.py`.
+
+### Open
+
+- A strip of way 2 that is not an evenly mapped fan keeps the inset. Whether the game has such strips was not
+  searched for; the first battle's event CGs have none.
+- Pictures of different palettes never lend each other texels, and a soft (transparent) edge keeps the clamp:
+  that is intended (a character's outline over a background), not a gap.
+- With `render_scale=0` the pictures are filtered correctly but the frame is still resampled by the fades'
+  feedback copy (deviation 2), as before.
