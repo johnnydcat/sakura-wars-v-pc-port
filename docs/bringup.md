@@ -50,6 +50,7 @@ something, the later section is right. The current state of the whole game is th
 - [Session 15 — save](#session-15--save): the save format, `tools/save_unlock.py`, the gallery viewers of the Free & Easy Day (four fixes)
 - [Session 15 — seam2](#session-15--seam2): the rest of the 2D screens at 6x and 3x; battle still scene and face / body joins stitched, sprite edges, the GX survey tool
 - [Session 15 — read](#session-15--read): read marks ("skip read text") checked: not lost on PC; the owner's save started at `--sequence 2001`
+- [Session 16 — seam3](#session-16--seam3): text log, 3D maps and models above 640x480: no seam, the 3D textures equal Dolphin's at 6x; the sprite-edge code is limited to orthographic draws
 
 ## Build and run
 
@@ -2771,3 +2772,96 @@ frame-scheduled input, `survg.sh` under gdb for the gallery), `all.sh SURVEY SCA
   shows it too.)
 - 3D-mapped textures (maps, models) were not surveyed: their filtering does not change character at 640x480.
 - The picture files were not scanned offline for strips the stitcher would refuse (finding 4).
+
+## Session 16 — seam3
+
+Owner request: look at the text log, the 3D maps and the model textures for stitching (the three areas session
+15 left unopened). Result: no seam or filtering defect in any of them; one guard added so that the sprite-edge
+code can never touch a 3D draw (it never had, measured). 640x480 output is unchanged. Run dir
+`<scratchpad>/runs_seam3` (own headless weston; `scripts/` has the helpers named below, `keep/` the crops).
+Nothing committed. The decomp was not changed.
+
+### Text log (message backlog)
+
+Opened with **Minus** (`MrsPad_IsTrigger(0x82000)`, remote Minus → 0x80000 in `IzPadServer_MapButtons`) while
+a message waits for input with the window fully shown (`AdvMessage`, text_80205688.cpp, state 10: the message
+window fades out and the log unit 0x1003, `AdvLogWin`, gets command 0x10031000 "display"); Minus or A closes
+it, D-pad Up / Down and the stick (W / S) scroll it smoothly (by fractions of a line). Driven at 60 fps from a
+New Game (`--autostart --autobattle --autobattle-quiet 5400:1500 --input 5800:minus --input 5880:up:30 --input
+5940:down:30 --key 6000:W:30 --key 6060:S:30`: the log opens at frame ~5810 with five entries of sequence 1010,
+the same frames at every scale). Surveyed with `SWV_DUMP_VERTS` + `gxsurvey.py`: frames 5870/5871 (open, still)
+at 6x and 3x, 5892/5893 (scrolling) at 6x and at `render_scale=0` in a 1000x700 window (1.46x).
+
+What is drawn: a background of 22 whole 128x128 CI8 tiles (the clock pattern), the frame and its ornaments and
+scroll bar (128x128 / 256x256 CI8 atlases), name plates and the selection bar (pieces of one 256x256 atlas), the
+text (the 512x128 CI4 glyph atlas at 0.75). No scissor: the lines leaving at the top fade out by vertex alpha.
+Survey: every edge with a step above 5 levels faces transparent texels (fades: glyph cells up to 21, frame
+pieces up to 39) or is the background tiles meeting each other (`abut` with step 0.00: the pattern continues
+across, so the clamp is invisible). The only edges between two opaque pieces are two sides of the selection
+bar (5.3 levels, the same as the step inside). 3x and 1.46x: none. Contrast-boosted 6x picture: no line on the
+tile grid. Crops: `keep/lg6_*.png`, `keep/lg_namebar_1x_3x_6x.png`. Nothing to fix.
+
+### 3D: what the game asks for
+
+Every texture of the 3D scenes is set up by `HyTev_SetupTexture` (decomp `text_803926FC.c`): no mipmaps,
+`GXInitTexObjLOD(linear, linear, 0, 0, 0, bias clamp, edge LOD, GX_ANISO_1)`, wrap repeat or clamp per axis
+from the material (`HySetTexWrap`). The few other `GXInitTexObj*` callers are 2D or render targets (glare,
+screen effects, TPL error screens, the debug font). So mip levels, LOD bias, edge LOD and anisotropy cannot
+differ from the Wii: there are none to use. Checked at run time: `scripts/surv.sh` (as session 15's, plus a
+`[gx] GXCallDisplayList` line in dumps, new) and `scripts/ana3d.py` (texture objects sampled by each draw in a
+perspective projection) over 215 dumped frames at 6x of sequences 1020, 1030 (with battle 2003), 1082 and
+battle 2008 (`--god --win-battle 2`), 146 of them with 3D, 29190 3D draws: three sampler states only, all
+without mipmaps, linear min / mag, LOD 0..0, bias 0, anisotropy 1 (repeat / repeat, clamp / clamp, and the
+glare chain's render targets). aurora maps that to linear filtering, no mipmap filter, LOD clamp 0, anisotropy
+1 (`TextureBind::get_descriptor`). Above 640x480 such a texture is magnified more and minified less, the
+same as in Dolphin at the same internal resolution.
+
+### 3D against Dolphin at 6x
+
+Dolphin 2609b, private user dir, GDB stub, `InternalResolution = 6`, on a weston with **`--shell=kiosk`
+--width=3840 --height=2880**: the kiosk shell makes the render window fullscreen at 0,0, so a grab of the
+window (`dscripts/xgrab.py`, XGetImage through ctypes; ImageMagick's `import` fails on windows of that size)
+is the internal picture 1:1. (With the desktop shell the window was placed partly off screen.) The save on the
+image was continued with A presses and the jump through the stub (`dscripts/g.sh "seq N"`, session 8's
+recipe); `dscripts/tomap.sh` presses A until the free-movement map's clock is on screen.
+
+| Scene | PC 6x against Dolphin 6x (mean abs difference, 8-bit levels; horizontal gradient energy PC / Dolphin) | Crops (1x enlarged, PC 6x, Dolphin 6x) |
+|---|---|---|
+| 1023 "Shinjiro's Place" map, start of the first walk (same camera, shift 0,0) | brick wall 0.92 (1.092 / 1.091), road 1.10, fence 0.88 (2.101 / 2.103), sky 0.69; bush (alpha-tested foliage) 1.49 (4.36 / 4.07, leaves move); café with people and flags 5.7 (animation) | `keep/map1023_{wall,fence,cafe,tree}_1x_pc6_dol6.png` |
+| battle 2001, the four STARs on the deck (same frame) | purple STAR 0.83 (3.87 / 3.89), red STAR 1.03 (3.98 / 3.98), sky 0.09 | `keep/b2001_star_{purple,red}_1x_pc6_dol6.png` |
+
+No seam between meshes or UV islands, no wrap / clamp difference, the same edges on alpha-tested foliage and
+the fence, no z-fighting in either, and the same sharpness. What the 6x picture shows that 640x480 hides
+(magnified texels on close surfaces, hard alpha-test edges on leaves) is the art, the same on Dolphin.
+
+### The 2D code never touches 3D
+
+`SWV_TRACE=gx` counts (new, dev only): quads the sprite-edge code changed while a perspective projection was
+set, and primitives that sample a stitched copy in a perspective projection, from a display list or with
+indexed vertices (`clamp_audit_prim`, logged as `stitched copy in a 3D draw`). Over all runs of this session
+at 6x (5160 + 42 periods of 120 frames: the surveys above, battle 2001 at 60 fps): 0 and 0. The sprite-edge
+code did accept a perspective quad that faces the camera squarely (equal w at its corners), which no draw of
+the game produced; it now requires an orthographic projection (`sprite_clamp.cpp`; the trace line counts such
+quads as "in a perspective projection"), as `docs/gfx_bridge.md` already said.
+
+### 640x480 is unchanged; the switches
+
+Build before (HEAD `2e201ca`) against after, same inputs at 60 fps: 1x text-log run, frames 5300, 5870, 5950:
+0 of 307200 pixels differ (two runs of the old build: 0 as well); 1x and 6x battle 2001, frames 6500 and 9000:
+0 differing pixels (frame 4500, an animation, differs as two runs of one build do). 6x text log frame 5870:
+0 of 11059200 pixels differ, also with `SWV_SPRITE_CLAMP=0` in both; the switch still changes 74022 pixels.
+
+### Run helpers (run dir `scripts/`, `dscripts/`)
+
+`run.sh NAME BIN SCALE FRAMES ARGS...` (60 fps New Game with the autoplay, own save and ini), `surv.sh` +
+`ana3d.py` + `agg3d.py` (3D sampler survey), `cand.py` (gxsurvey records that could be a visible line: opaque on
+both sides), `cmp3.py` (1x / PC 6x / Dolphin 6x crops), `pxcmp.py`; Dolphin: `dstart.sh` (kiosk weston),
+`gdbd.py` / `g.sh` (stub), `tomap.sh`, `xgrab.py`, `dshot.sh`.
+
+### Open
+
+- The theatre grounds of episode 3 and the epilogue map were seen in the sampled dumps only (the sampler states
+  above), not compared with Dolphin; they are drawn by the same code with the same states.
+- Shimmer of thin geometry (fence bars, cables) while the camera moves: no anti-aliasing on either side; not
+  measured frame by frame.
+

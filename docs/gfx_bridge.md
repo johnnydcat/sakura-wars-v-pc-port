@@ -179,7 +179,8 @@ pending eviction. This caused the missing ADV message window after New Game (see
 diffed call by call. With `SWV_DUMP_VERTS=1` every immediate primitive is followed by a `[primbt]` line (the
 return addresses of who drew it, for `addr2line -f -e sakurawars5`; Linux) and a `[primv]` line (where the
 position and the first texture coordinate sit in a vertex, then all vertex bytes), and the primitive logged is
-the one drawn, after `sprite_clamp.cpp`. `tools/dev_runs/gxsurvey.py` reads such a dump together with the
+the one drawn, after `sprite_clamp.cpp`; display-list calls are logged as `[gx] GXCallDisplayList` (3D models
+are drawn that way). `tools/dev_runs/gxsurvey.py` reads such a dump together with the
 textures of `SWV_DUMP_TEX` and lists, for every magnified upright rectangle, what the linear filter blends in on
 each of its four edges (see "Textures: sprite edges").
 
@@ -269,8 +270,8 @@ matters:
 
 `sprite_clamp.cpp` handles the last case with geometry only. `finish_prim` (gx_vertex.cpp) offers it every
 immediate primitive whose vertices are a direct f32 position, an optional RGBA8 colour and a direct f32
-texture coordinate. For quads that are upright rectangles on screen (position matrix, projection and viewport
-are shadowed from the GX calls) with texture coordinates along the screen axes, sampled with the linear filter
+texture coordinate. For quads drawn with an orthographic projection that are upright rectangles on screen
+(position matrix, projection and viewport are shadowed from the GX calls) with texture coordinates along the screen axes, sampled with the linear filter
 through an identity texture-coordinate generator, each edge is examined: magnified (more than one render pixel
 per texel), on a whole texel, inside the texture (or on the edge of a repeating one), not continued by a
 rectangle drawn earlier in this frame or anywhere in the previous one (same texture, same texel scale,
@@ -282,12 +283,32 @@ middle one with the original mapping, the pieces of the outer half texel with th
 edge texel's centre. That is what a clamped texture of the sprite alone would give, and what 640x480 shows.
 Positions at the corners are the original ones (the outline does not move), colours are interpolated.
 
-Left alone: stitched picture tiles, primitives in display lists, indexed vertices, rectangles that are rotated,
-in perspective or mapped with a second coordinate set, edges at a fraction of a texel (animated crops), and
-everything at 640x480 (`swv_gfx_stitch_enabled()`), or with `SWV_TILE_STITCH=0` or `SWV_SPRITE_CLAMP=0`.
-`SWV_TRACE=gx` prints the counts every 120 frames (`sprite clamp, 120 frames: ...`).
+Left alone: stitched picture tiles, primitives in display lists, indexed vertices, anything drawn with a
+perspective projection (3D: effect cards and billboards, even when one faces the camera squarely; until session
+16 such a quad was examined like a 2D one, though none was ever changed), rectangles that are rotated or mapped
+with a second coordinate set, edges at a fraction of a texel (animated crops), and everything at 640x480
+(`swv_gfx_stitch_enabled()`), or with `SWV_TILE_STITCH=0` or `SWV_SPRITE_CLAMP=0`.
+`SWV_TRACE=gx` prints the counts every 120 frames (`sprite clamp, 120 frames: ...`), with a check of the
+stitcher's side: primitives that sample one of `stitch.cpp`'s copies in a perspective projection, from a
+display list or with indexed vertices (none expected; the first ones are logged as `stitched copy in a 3D
+draw`).
 `SWV_SPRITE_CLAMP_TEST=MIN,RATIO[,alt]` (dev) sets the two thresholds; with `alt` the code runs in every second
 frame only, so the two frames of a `SIGUSR1` dump show the same scene with and without it.
+
+### Textures: 3D models and maps (session 16)
+
+The game sets up every texture of its 3D scenes (battle units and fields, free-movement maps, event models,
+effects) in `HyTev_SetupTexture` (decomp `text_803926FC.c`): `GXInitTexObj` / `GXInitTexObjCI` without mipmaps,
+then `GXInitTexObjLOD(min, mag, 0, 0, 0, bias clamp on, edge LOD on, GX_ANISO_1)` with the linear filter (the
+nearest filter only when the material asks for it, `HySetTexFilter(0)`), and the wrap mode from the material's
+PS2 `CLAMP` word (`HySetTexWrap`: repeat or clamp per axis). The textures carry no mip levels on the disc. So
+there is nothing for LOD, mipmap or anisotropy handling to get wrong: the bridge passes the fields through
+(`rebuild` in gx_texobj.cpp, Wii register layout), and aurora's sampler (`TextureBind::get_descriptor`) becomes
+linear min / mag, no mipmap filter, LOD clamped to 0, anisotropy 1, clamp-to-edge or repeat. Above 640x480 a
+3D texture is simply sampled at more points: less minification (less shimmer than at 640x480), more
+magnification (bilinear), the same as Dolphin at the same internal resolution. Seen in 215 dumped frames of
+sequences 1020, 1030, 1082 and battle 2008 at 6x (29190 3D draws): only these sampler states occur. Compared
+with Dolphin at 6x (`docs/bringup.md`, "Session 16 — seam3"): the same picture to within one level.
 
 **`emulateXfb` must be true.** With `emulateXfb = false` aurora presents the EFB at `aurora_end_frame` and
 ignores `GXCopyDisp`. `IzFrame_End` does `GXCopyDisp(xfb, 0)` and then `IzGxCopyEfbToTexture`, a full-EFB

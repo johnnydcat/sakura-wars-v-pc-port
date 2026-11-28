@@ -216,7 +216,7 @@ f32 s_foreignMin = 10.0f, s_foreignRatio = 2.5f;
 bool s_alternate = false;
 unsigned s_frame = ~0u;
 // SWV_TRACE=gx: what happened to the textured primitives offered, summed over 120 frames
-enum { kNotQuads, kState, kNoTexture, kNotRect, kNoEdge, kClamped, kEdges, kCounters };
+enum { kNotQuads, kState, kNoTexture, kNotRect, kNoEdge, kClamped, kEdges, kPersp, kStitch3D, kCounters };
 unsigned s_count[kCounters];
 
 bool enabled() {
@@ -438,9 +438,10 @@ bool clamp_sprite_prim(u8 prim, u32 n, u32 vsize, int posOff, bool posXY, int cl
     if (trace_gx() && s_frame % 120 == 0) {
       log("sprite clamp, 120 frames: %u quads with %u edges kept inside; untouched: %u quads without such an edge, "
           "%u not upright rectangles, %u primitives of another kind, %u with other texture coordinate state, %u "
-          "without a linear-filtered texture",
+          "without a linear-filtered texture, %u in a perspective projection; %u primitives with a stitched copy in "
+          "a perspective projection, a display list or indexed (none expected)",
           s_count[kClamped], s_count[kEdges], s_count[kNoEdge], s_count[kNotRect], s_count[kNotQuads], s_count[kState],
-          s_count[kNoTexture]);
+          s_count[kNoTexture], s_count[kPersp], s_count[kStitch3D]);
       std::memset(s_count, 0, sizeof s_count);
     }
   }
@@ -485,6 +486,12 @@ bool clamp_sprite_prim(u8 prim, u32 n, u32 vsize, int posOff, bool posXY, int cl
     ++s_count[kNoTexture];
     return false;
   }
+  // 2D only: a quad in a perspective projection is part of a 3D scene (effect cards, billboards), even when it
+  // happens to face the camera; its texture is the model's business, as on the Wii and at 640x480
+  if (s_st.projType != GX_ORTHOGRAPHIC) {
+    ++s_count[kPersp];
+    return false;
+  }
   const f32 scale = swv_gfx_content_scale();
   const f32(*M)[4] = s_st.pos[s_st.cur];
   const f32(*P)[4] = s_st.proj;
@@ -506,7 +513,7 @@ bool clamp_sprite_prim(u8 prim, u32 n, u32 vsize, int posOff, bool posXY, int cl
       const int idx = type == GX_TRIANGLESTRIP ? stripOrder[k] : k;
       v[k] = in + (qi * 4 + idx) * vsize;
     }
-    f32 px[4], py[4], pz[4], sx[4], sy[4], tu[4], tv[4], w0 = 0.0f;
+    f32 px[4], py[4], pz[4], sx[4], sy[4], tu[4], tv[4];
     bool ok = true;
     for (int k = 0; k < 4 && ok; ++k) {
       px[k] = rd_f32(v[k] + posOff);
@@ -514,24 +521,11 @@ bool clamp_sprite_prim(u8 prim, u32 n, u32 vsize, int posOff, bool posXY, int cl
       pz[k] = posXY ? 0.0f : rd_f32(v[k] + posOff + 8);
       const f32 ex = M[0][0] * px[k] + M[0][1] * py[k] + M[0][2] * pz[k] + M[0][3];
       const f32 ey = M[1][0] * px[k] + M[1][1] * py[k] + M[1][2] * pz[k] + M[1][3];
-      const f32 ez = M[2][0] * px[k] + M[2][1] * py[k] + M[2][2] * pz[k] + M[2][3];
-      f32 cx, cy, cw;
-      if (s_st.projType == GX_ORTHOGRAPHIC) {
-        cx = P[0][0] * ex + P[0][3];
-        cy = P[1][1] * ey + P[1][3];
-        cw = 1.0f;
-      } else {
-        cx = P[0][0] * ex + P[0][2] * ez;
-        cy = P[1][1] * ey + P[1][2] * ez;
-        cw = -ez;
-      }
-      if (!(cw > 1e-6f) || (k > 0 && !near(cw, w0, 1e-5f * std::fabs(w0)))) {
-        ok = false;
-        break;
-      }
-      w0 = cw;
-      sx[k] = s_st.vp[0] + (cx / cw + 1.0f) * 0.5f * s_st.vp[2];
-      sy[k] = s_st.vp[1] + (1.0f - cy / cw) * 0.5f * s_st.vp[3];
+      // orthographic (checked above): depth does not move the vertex on screen
+      const f32 cx = P[0][0] * ex + P[0][3];
+      const f32 cy = P[1][1] * ey + P[1][3];
+      sx[k] = s_st.vp[0] + (cx + 1.0f) * 0.5f * s_st.vp[2];
+      sy[k] = s_st.vp[1] + (1.0f - cy) * 0.5f * s_st.vp[3];
       tu[k] = rd_f32(v[k] + texOff) * tex->w;
       tv[k] = rd_f32(v[k] + texOff + 4) * tex->h;
     }
@@ -717,6 +711,30 @@ bool clamp_sprite_prim(u8 prim, u32 n, u32 vsize, int posOff, bool posXY, int cl
   }
   *outVerts = count;
   return true;
+}
+
+// SWV_TRACE=gx, above 640x480: every primitive that samples one of stitch.cpp's copies while it is not a plain 2D
+// draw (perspective projection, display list, indexed vertices) is counted and the first ones logged. The copies
+// are meant for upright 2D picture tiles only; none is expected.
+void clamp_audit_prim(u8 prim, u32 n, bool inDL, bool indexed) {
+  init();
+  if (!trace_gx() || !swv_gfx_stitch_enabled()) {
+    return;
+  }
+  const bool persp = s_st.projType >= 0 && s_st.projType != GX_ORTHOGRAPHIC;
+  if (!persp && !inDL && !indexed) {
+    return;
+  }
+  for (u32 s = 0; s < s_st.numStages && s < 16; ++s) {
+    const u8 m = s_st.stageMap[s];
+    if (m >= 8 || !s_tex[m].data || !swv_gfx_stitch_owns(s_tex[m].data)) {
+      continue;
+    }
+    ++s_count[kStitch3D];
+    SWV_LOG_LIMITED(16, "stitched copy in a 3D draw: frame %u, primitive %#x of %u vertices, %s%s%s", g_stats.frames,
+                    unsigned(prim), n, persp ? "perspective " : "", inDL ? "display list " : "", indexed ? "indexed" : "");
+    return;
+  }
 }
 
 }  // namespace swv::gfx

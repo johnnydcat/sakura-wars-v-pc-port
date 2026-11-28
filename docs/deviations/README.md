@@ -98,7 +98,9 @@ outwards, so that the neighbouring page content does not bleed in. That removes 
 half texel along that piece's edges.
 
 **Sprites.** Everything else that is 2D (windows, gauges, buttons, portrait frames, the battle interface,
-fonts) is drawn as upright rectangles cut out of texture atlases. At 640x480 a pixel centre is a texel centre.
+fonts) is drawn as upright rectangles cut out of texture atlases, with the screen's own (orthographic)
+projection; nothing drawn in a perspective projection (the 3D scenes, their effect cards and billboards) is
+touched. At 640x480 a pixel centre is a texel centre.
 Above, the outer half texel of a rectangle blends with the texel beyond its edge in the atlas. Mostly that is
 harmless or even right (transparent texels; the same drawing going on, where the atlas was packed with a row of
 surroundings or the next rectangle continues the texture), but where the texel beyond belongs to another

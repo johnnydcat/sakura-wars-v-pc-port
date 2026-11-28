@@ -88,6 +88,7 @@ void clamp_note_texture(u32 map, const void* data, u16 w, u16 h, u8 wrapS, u8 wr
 void clamp_note_tlut(u32 name, const void* data, u8 fmt, u16 n);
 bool clamp_sprite_prim(u8 prim, u32 n, u32 vsize, int posOff, bool posXY, int clrOff, int texOff, const u8* in,
                        std::vector<u8>& out, u32* outVerts);
+void clamp_audit_prim(u8 prim, u32 n, bool inDL, bool indexed);  // SWV_TRACE=gx: stitched copies in 3D draws
 
 // screenshot.cpp
 void shot_capture();             // the EFB holds the frame about to be presented (GXCopyDisp): serve requests

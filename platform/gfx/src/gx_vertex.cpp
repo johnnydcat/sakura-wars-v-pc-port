@@ -366,6 +366,10 @@ void finish_prim() {
                                    s_prim.buf.data(), s_clamped, &clampedVerts);
     }
   }
+  static const bool s_audit = trace_gx();
+  if (s_audit) [[unlikely]] {
+    clamp_audit_prim(s_prim.prim, s_prim.nverts, s_inDL, s_prim.nidx != 0);
+  }
   if (dump_prims_now()) [[unlikely]] {  // what is drawn
     if (replaced) {
       dump_prim(GX_QUADS, s_prim.fmt, static_cast<u16>(clampedVerts), s_prim.vsize, s_clamped.data());
@@ -618,5 +622,8 @@ SWV_GAME(void, GXCallDisplayList, (const void* list, u32 nbytes)) {
     }
   }
   ++g_trace.dlCalls;
+  if (dump_prims_now()) [[unlikely]] {
+    std::fprintf(stderr, "[gx] GXCallDisplayList %p %u\n", list, n);
+  }
   GXCallDisplayList(list, n);
 }

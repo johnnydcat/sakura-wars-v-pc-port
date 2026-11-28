@@ -224,7 +224,7 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 | `SWV_SOUND_MODE=N` | system sound setting the game is told (0 mono, 1 stereo, 2 surround; default 1) |
 | `SWV_NO_DIALOG=1` | Windows: no message box when the game data is not found (scripted runs) |
 | `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` | SDL's own: gamepad input also while the window has no focus |
-| `SWV_TRACE=gx,input,audio` | dev: trace channels on the terminal (`all` = every channel): `gx` a draw summary every 120 frames, every build / refresh of stitched picture tiles, every piece of a picture drawn without a stitched copy (`stitch fallback`) and the sprite-edge counts, `input` every change of the emulated remote, `audio` the output peak level per second |
+| `SWV_TRACE=gx,input,audio` | dev: trace channels on the terminal (`all` = every channel): `gx` a draw summary every 120 frames, every build / refresh of stitched picture tiles, every piece of a picture drawn without a stitched copy (`stitch fallback`) and the sprite-edge counts (with the check that no stitched copy is drawn in 3D), `input` every change of the emulated remote, `audio` the output peak level per second |
 | `SWV_OSREPORT=0` | dev: drop the game's own log output (`OSReport`) |
 | `SWV_OS_VERBOSE=1` | dev: also log the SDK library version strings the game registers |
 | `SWV_DVD_LOG=1` | dev: log every file access through the DVD API |
