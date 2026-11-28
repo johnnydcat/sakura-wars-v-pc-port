@@ -84,6 +84,12 @@ direction registers at d + 0.5 x (1 - d) of the stick's travel, which is 50 % at
 20 %; full deflection always arrives as full. Where the game uses the analog value itself, the port's dead
 zone is the one that shapes it; which screens read which value was not traced.
 
+On the free-movement maps (walking around the theatre, the city) that dead zone of the game also shapes the
+direction, on the Wii as well: the host walks along the stick's vector after each axis below 37.5 % has been set
+to 0. Near an axis the walk therefore snaps to that axis, and at part deflection only a narrow band around the
+diagonals is left, so the walk feels like eight directions; it is the same on the Wii (`docs/bringup.md`,
+"Session 19 — walk"). The port's dead zone setting does not change this.
+
 ### Game version: US Wii release or Undub
 
 Two versions of the game data can be installed side by side, and this row chooses between them:

@@ -248,6 +248,7 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 | `SWV_AUTO_CAM=X,Y,Z` | dev, with `--autobattle`: where the Cameratron viewfinder is aimed (default -900,500) |
 | `SWV_AUTO_CAM_DUMP=N` | dev: frame dump of the N frames after each automatic Cameratron shot |
 | `SWV_AUTO_AMV_SHOTS=N[:EVERY]` | dev: screenshots of the first N frames of each automatic walk on the free-movement map |
+| `SWV_WALK_PROBE=log\|inject\|vpad` | dev: on the free-movement map, logs the host and the stick as the game reads it every frame (`[walk] f ...`) and replaces the autoplay's input there; `inject` plays a stick schedule (`SWV_WALK_ANGLES`, `SWV_WALK_RADII`, `SWV_WALK_HOLD`) through the dev stick injection, `vpad` the same schedule on an SDL virtual gamepad inside the process (the real gamepad path; run with `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` and `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x1209/0x5753`), `log` injects nothing (session 19, "walk") |
 | `SWV_AUTO_GRID=1`, `SWV_AUTO_VERBOSE=1`, `SWV_AUTO_ADV_DEBUG=1` | dev: more autoplay output (path grid as text; unit state every 6 frames; waiting story units) |
 
 `SWV_DATA_ROOT` and `SWV_DISC_ROOT` are read by the platform libraries only when nothing set their data root,

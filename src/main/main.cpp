@@ -375,6 +375,7 @@ extern "C" void swv_dev_shot_burst(unsigned n, unsigned every) {
 bool g_autostart = false;      // DEV --autostart [HZ]
 double g_autostartHz = -1.0;
 extern "C" int swv_autotitle_step(unsigned frame, unsigned* buttons);  // dev_autobattle.cpp
+extern "C" int swv_walk_probe_step(unsigned frame, unsigned* buttons, int* stick, float* sx, float* sy);  // dev_autobattle.cpp
 extern "C" int lbl_8056FEE8;   // decomp text_800DCA10.cpp: the logos have been shown once (A / + may skip)
 // DEV SWV_SCRIPT_LOG=1: the game's own script log (instructions of the ADV / SLG event scripts with arguments and
 // result, ScrInst_LogCall / ScrInst_LogResult -> GnkLogPuts channel 4), which the release build's channel table
@@ -464,6 +465,15 @@ void on_present(unsigned frame) {
       if (g_autostartHz >= 0.0) {
         swv_gfx_set_retrace_rate(g_autostartHz);
       }
+    }
+  }
+  if (!uiOpen) {  // DEV SWV_WALK_PROBE: on the free-movement map the probe replaces the automatic input
+    unsigned pb = 0;
+    int pst = 0;
+    float px = 0.f, py = 0.f;
+    if (swv_walk_probe_step(frame, &pb, &pst, &px, &py)) {
+      hold = pb;
+      swv_input_inject_stick(pst, px, py);
     }
   }
   swv_input_inject(hold);

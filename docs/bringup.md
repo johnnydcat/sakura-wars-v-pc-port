@@ -54,6 +54,7 @@ something, the later section is right. The current state of the whole game is th
 - [Session 17 — sub](#session-17--sub): undub movie subtitles: flicker and the gallery's missing subtitles fixed (one cause, `mwPlyGetCurFrm`); the soft outline at 6x is the Wii's look
 - [Session 18 — font](#session-18--font): sharp text edges above 1x (deviation 11): shader edge on the font's alpha, outline copies joined; setting "Text edges"
 - [Session 18 — gui](#session-18--gui): the installer's window (tkinter wizard around `swv-install --porcelain`), the undub made from the PS2 discs into the overlay (= the image's overlay, file for file), added later or removed; Python bundled per platform
+- [Session 19 — walk](#session-19--walk): "free movement is locked to 8 directions": the Wii walks the same way (the game's own per-axis dead zone), no port bug; Dolphin and PC tables, the walk probe
 
 ## Build and run
 
@@ -3101,3 +3102,89 @@ subtitles. Not run: real Windows, other distributions. Run dir: `<scratchpad>/ru
 - README, the Windows installer's README and installer.md: SmartScreen ("More info" > "Run anyway"; unblocking
   the zip avoids it; `swv-install.exe` as the command-line alternative; no `install.ps1`, Wine has no
   PowerShell to test it with) and how to check the download against `SHA256SUMS`.
+
+## Session 19 — walk
+
+Owner report: on the free-movement maps (the theatre in "The Free & Easy Day in N.Y.") the host walks in 8
+directions only, though a slight push walks slowly, so the stick is read as analog. Owner: Xbox controller,
+`stick_deadzone=5` in their ini. Result: **the Wii does the same**; the quantisation is the game's own and the
+PC gives the game the same values. Nothing in the game or the bridge was changed. Decomp untouched.
+
+### What the game does (decomp text_801F3EF4.cpp, PPC asm checked)
+
+`AmvPuppet_UpdatePad` (0x801F6468): `+0xAC` = ±1 if D-pad up/down (low word of the hold mask, bits 8/4) else 0,
+then `+= IzPadClient_GetAxisRawF(pad, 1)`; `+0xB0` the same with bits 1/2 and axis 0. The stick's own direction
+bits (`IzPadAxis_ToButtons`) go to the *high* word of the mask on both machines (Dolphin RAM: `f4C` = 0x80000000 /
+0x40000000 with the stick right / left, never 1/2/4/8), so the stick adds no digital ±1. The move
+(`fn_801F5948`, state 1): `dir = camRight * x + camForward * y`; length ≥ 0.93 runs (speed 2), ≥ 0.2 walks (0.5),
+the direction is normalised: an atan2-free 360-degree vector. What makes it 8-way is the axis value itself:
+`IzPadAxis_ToButtons` sets `raw = value = 0` when |raw| ≤ `deadZone` (48 of 128, `text_800147A0.c`), *per axis*,
+before `IzPadAxis_CalcFloat` scales raw to the float the puppet reads. So any component below 37.5 % is dropped:
+at full deflection the walk snaps to the axis within about 22 degrees of it and follows the stick only between
+22 and 68 degrees of each quadrant; at three quarters only around the diagonals; at half deflection only the four
+axes (the diagonal components are both under 37.5 %). Also by design: 22 / 68 degrees at full deflection walk
+(length 0.92 < 0.93) instead of running. The KPAD stick reaches the game as `(s16)(128 * stick)`
+(`IzPadServer_MapSticks`); the game never sets a stick clamp (`f30B0` stays 0). The battle stick uses its own pad
+client with dead zone 0 (`SlgPadSys_ctor`, text_80187CF0.cpp): analog, not affected. `IzPadClient_GetRawAxis`'s
+session-8 fix returns the s16 field sign-extended: negative values are right.
+
+### Evidence: Dolphin and PC, same stick vectors
+
+Dolphin 2609b (headless, own weston and user dir, GDB stub; the image's save, sequence 1031 written through the
+stub, A until `AmvPuppet_UpdatePad` is hit; the Nunchuk stick through the pipe, `SET MAIN`): host puppet
+(`r3` of that breakpoint) and pad client 0 read through the stub while the stick is held. PC: new dev probe
+`SWV_WALK_PROBE` (src/main/dev_autobattle.cpp, docs/controls.md), `--autostart 600 --autobattle --sequence 1031`,
+the same map; `inject` = the dev KPAD injection, `vpad` = an SDL virtual gamepad inside the process (SDL → aurora's
+binding and its 24.4 % per-axis cut → the bridge's dead zone → KPAD), with `stick_deadzone` standard and 5 (the
+owner's). Dolphin's pipe input is scaled by Dolphin's stick emulation, so its rows are given by the KPAD value the
+game got (raw of 128). "heading" = direction of the game's move input (`atan2(+0xB0, +0xAC)`; 0 = right, 90 =
+forward); the walked heading from the position agrees wherever the host was not sliding along a wall.
+
+| KPAD stick (angle, length) | Wii (Dolphin): raw x, y → heading, speed | PC inject, standard | PC vpad, standard | PC vpad, 5 % |
+|---|---|---|---|---|
+| 15°, 1.0 | 123, 0 → 0°, run | 123, 0 → 0°, run | 123, 0 → 0°, run | 123, 0 → 0°, run |
+| 22°, 1.0 | 118, 0 → 0°, walk | 118, 0 → 0°, walk | 118, 0 → 0°, walk | 118, 0 → 0°, walk |
+| 25°, 1.0 | 115, 54 → 25.2°, run | 116, 54 → 25.0°, run | 115, 54 → 25.2°, run | 115, 54 → 25.2°, run |
+| 30°, 1.0 | 111, 63 → 29.6°, run | 110, 64 → 30.2°, run | 109, 64 → 30.4°, run | 109, 64 → 30.4°, run |
+| 45°, 1.0 | 90, 90 → 45°, run | 90, 90 → 45°, run | 90, 90 → 45°, run | 90, 90 → 45°, run |
+| 60°, 1.0 | 64, 110 → 59.8°, run | 63, 110 → 60.2°, run | 63, 109 → 60.0°, run | 63, 109 → 60.0°, run |
+| 68°, 1.0 | 0, 118 → 90°, walk | 0, 118 → 90°, walk | 0, 118 → 90°, walk | 0, 118 → 90°, walk |
+| 100°, 1.0 | 0, 126 → 90°, run | 0, 126 → 90°, run | 0, 126 → 90°, run | 0, 126 → 90°, run |
+| 135° / 225° / 315°, 1.0 | ±90, ±90 → 135 / 225 / 315°, run | same | same | same |
+| 30°, 0.88 (Dolphin pipe 0.5) | 96, 55 → 29.8°, walk | — | — | — |
+| 30°, 0.75 | — | 83, 0 → 0°, walk | 82, 0 → 0°, walk | (same) |
+| 45°, 0.75 | — | 67, 67 → 45°, walk | 68, 68 → 45°, walk | (same) |
+| 60°, 0.75 | — | 0, 83 → 90°, walk | 0, 82 → 90°, walk | (same) |
+| 45°, 0.5 | — | 0, 0 → stands | 0, 0 → stands | (same) |
+| any of 15–68°, 0.4 | — | 0, 0 → stands | 0, 0 → stands | (same) |
+
+(Dolphin's pipe saturates the KPAD stick at 0.75 of the pipe range, so its 0.75 and 1.0 rows are both full
+deflection; the rows the two sides share are identical to the raw unit, the rest follow the same rule.) Speed: `+0xD8`
+2.0 / 0.5 on both. Keyboard: W A S D are ±1 per axis, i.e. 8 directions, as before. Logs:
+`<scratchpad>/runs_walk/dw1.txt` (Dolphin), `pi_std2/`, `pv_std/`, `pv_5/` (`run.log`), `tools/ana.py`,
+`tools/dana.py`, `dscripts/` (`dstart.sh`, `gdbd.py` + `cmds.py` `host` / `samp`, `dwalk.py`).
+
+### What is still different from a Wii (not changed)
+
+aurora's KPAD clamp is per axis (square) with no radial dead zone and full scale at the physical maximum (71 of
+71); the SDK's own KPAD clamps the Nunchuk stick to a circle with a radial dead zone and saturates before the
+end of travel (defaults believed to be 15..71 raw units; not verified here, Dolphin's emulated stick is not a
+measurement of a real Nunchuk). So the same *physical* push may give a slightly longer vector on a Wii, which
+widens the band around the diagonals a little. That does not change the snapping, which is the game's.
+
+### Proposal (not implemented): optional 360-degree free movement
+
+A PC setting (off by default, a deviation entry): in `AmvPuppet_UpdatePad` under `TARGET_PC`, read the axes
+before the game's dead zone (`IzPadClient_GetRawAxis` / 128 through `IzPadClient_MapAxis`) and apply one radial
+dead zone of the same 37.5 % instead of the per-axis one, keeping the vector's angle and length (walk below 0.93,
+run above, as now); the D-pad's ±1 stays. Only the host's walk on the maps changes; menus, LIPS, the Cameratron
+and battles read other paths. Risks: it is not the Wii's feel (the snap helps to walk straight along streets and
+into doors; with 360 degrees a stick held slightly off drifts into walls, which the game's collision slide
+mostly absorbs), the 22 / 68-degree walk quirk disappears, and a radius-based run threshold makes the run start
+a little later on diagonals than now. Needs the owner's decision.
+
+### Not tested
+
+A physical controller (the virtual SDL gamepad covers SDL → aurora → bridge, not a device's own calibration);
+the Free & Easy Day theatre itself (same `AmvPuppet` code; the tests used the episode 3 theatre grounds of
+1031); a real Wii.

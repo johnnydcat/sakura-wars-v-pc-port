@@ -23,6 +23,8 @@
 //     +0x0094  s32               character id (< 100: player side, >= 100: enemies)
 //     +0x00BC  f32[4]            position (x, y, z, 1)
 //     +0x0400  SlgUnitStateBase *current state task (+0x50 = state id, index into SlgUnitStateNames)
+#include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_joystick.h>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -2157,5 +2159,118 @@ extern "C" int swv_autotitle_step(unsigned frame, unsigned* buttons) {
   holdUntil = frame + 4;
   nextAt = frame + 30;
   *buttons = held;
+  return 1;
+}
+
+// DEV: SWV_WALK_PROBE=log|inject (session 19, "walk"): on the free-movement map, log the host puppet and the
+// stick as the game reads it, every frame:
+//   [walk] f FRAME in SX SY axes RAW0 RAW1 (pad client axis 0 / 1 raw, after the game's dead zone) dir AC B0
+//   (AmvPuppet +0xAC / +0xB0, the direction input the puppet uses) spd D8 pos X Z cam RX RZ FX FZ
+// `inject` also plays a schedule with the injected stick (SWV_WALK_ANGLES, degrees, 0 = right, 90 = up;
+// SWV_WALK_RADII; each vector is held SWV_WALK_HOLD frames (default 40), then its opposite as long, so the host
+// comes back). `log` injects nothing (a real or virtual gamepad drives). Either way the autoplay's input is
+// replaced on the map. Reads only.
+// SWV_WALK_PROBE=vpad: the same schedule, played on an SDL virtual gamepad (vendor 1209, product 5753) inside the
+// process, so the stick takes the real gamepad path (SDL, aurora's binding and dead zone, the bridge); nothing is
+// created on the system. Run it with SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 (headless: no focus) and
+// SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x1209/0x5753 so that no connected controller takes part.
+extern "C" void* gGnkPads[4];
+namespace {
+SDL_Joystick* walk_vpad() {
+  static SDL_Joystick* j = nullptr;
+  static bool tried = false;
+  if (!tried) {
+    tried = true;
+    SDL_VirtualJoystickDesc d;
+    SDL_INIT_INTERFACE(&d);
+    d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    d.vendor_id = 0x1209;
+    d.product_id = 0x5753;
+    d.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    d.name = "SWV walk probe pad";
+    const SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
+    j = id ? SDL_OpenJoystick(id) : nullptr;
+    std::fprintf(stderr, "[walk] virtual gamepad %u %s\n", static_cast<unsigned>(id), j ? "attached" : SDL_GetError());
+  }
+  return j;
+}
+}  // namespace
+extern "C" int swv_walk_probe_step(unsigned frame, unsigned* buttons, int* stick, float* sx, float* sy) {
+  static const char* mode = std::getenv("SWV_WALK_PROBE");
+  if (mode == nullptr) {
+    return 0;
+  }
+  const bool vpad = std::strcmp(mode, "vpad") == 0;
+  const bool inject = vpad || std::strcmp(mode, "inject") == 0;
+  if (vpad) {
+    walk_vpad();
+  }
+  void* c = reinterpret_cast<void*>(static_cast<intptr_t>(MrsGetUnit(0x1014)));
+  if (c == nullptr || rd<int32_t>(c, 0x500) != 0x11 || !AmvConductor_IsControllable(c)) {
+    return 0;
+  }
+  void* host = reinterpret_cast<void*>(static_cast<intptr_t>(AmvConductor_GetHostPuppet(c)));
+  if (host == nullptr) {
+    return 0;
+  }
+  static std::vector<float> angles, radii;
+  static unsigned start = 0, hold = 40;
+  static float isx = 0.f, isy = 0.f;
+  if (start == 0) {
+    start = frame + 60;
+    auto parse = [](const char* s, std::vector<float>& v, const char* def) {
+      std::string t = s ? s : def;
+      for (size_t p = 0; p < t.size();) {
+        size_t q = t.find(',', p);
+        v.push_back(std::strtof(t.substr(p, q - p).c_str(), nullptr));
+        p = q == std::string::npos ? t.size() : q + 1;
+      }
+    };
+    parse(std::getenv("SWV_WALK_ANGLES"), angles, "0,15,30,45,60,75,90,100,135,180,225,270,315");
+    parse(std::getenv("SWV_WALK_RADII"), radii, "1,0.5");
+    if (const char* h = std::getenv("SWV_WALK_HOLD")) {
+      hold = static_cast<unsigned>(std::atoi(h));
+    }
+    std::fprintf(stderr, "[walk] probe %s from frame %u: %zu angles x %zu radii, %u frames each way\n", mode, start,
+                 angles.size(), radii.size(), hold);
+  }
+  if (inject) {
+    isx = isy = 0.f;
+    if (frame >= start) {
+      const unsigned k = (frame - start) / (2 * hold + 20), ph = (frame - start) % (2 * hold + 20);
+      if (k < angles.size() * radii.size()) {
+        const float a = angles[k % angles.size()] * 3.14159265f / 180.f, r = radii[k / angles.size()];
+        if (ph < 2 * hold) {
+          const float s = ph < hold ? 1.f : -1.f;
+          isx = s * r * std::cos(a);
+          isy = s * r * std::sin(a);
+        }
+        if (ph == 0) {
+          std::fprintf(stderr, "[walk] test %u angle %.1f r %.2f\n", k, angles[k % angles.size()], r);
+        }
+      } else if (ph == 0 && k == angles.size() * radii.size()) {
+        std::fprintf(stderr, "[walk] schedule done\n");
+      }
+    }
+  }
+  const uint8_t* pad = static_cast<const uint8_t*>(gGnkPads[0]);
+  const int16_t r0 = pad ? rd<int16_t>(pad, 0x70 + 0x18) : 0, r1 = pad ? rd<int16_t>(pad, 0x70 + 0x28 + 0x18) : 0;
+  std::fprintf(stderr,
+               "[walk] f %u in %.3f %.3f axes %d %d dir %.3f %.3f spd %.3f pos %.3f %.3f cam %.4f %.4f %.4f %.4f\n",
+               frame, isx, isy, r0, r1, rd<float>(host, 0xAC), rd<float>(host, 0xB0), rd<float>(host, 0xD8),
+               rd<float>(host, 0xE0), rd<float>(host, 0xE8), rd<float>(host, 0xF0), rd<float>(host, 0xF8),
+               rd<float>(host, 0x100), rd<float>(host, 0x108));
+  if (vpad) {
+    if (SDL_Joystick* j = walk_vpad()) {
+      auto ax = [](float v) { return static_cast<Sint16>(std::lround(std::fmax(-1.f, std::fmin(1.f, v)) * 32767.f)); };
+      SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, ax(isx));
+      SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTY, ax(-isy));  // SDL: down is positive
+    }
+  }
+  *buttons = 0;  // the probe owns the input on the map (`log`, `vpad`: nothing injected, the stick is read)
+  *stick = inject && !vpad ? 1 : 0;
+  *sx = isx;
+  *sy = isy;
   return 1;
 }
