@@ -17,7 +17,7 @@ changed (always Wii Remote + Nunchuk, see "Input"); EFB copies can be read back 
 640x480 (`SWV_RENDER_SCALE`, `vi.cpp`); `screenshot.cpp` saves the game picture by GPU readback
 (`swv_gfx_screenshot`); the tiles of the game's 2D pictures are stitched above 640x480 (`stitch.cpp`, see
 "Textures: tile stitching"). Environment switches read here: `SWV_RENDER_SCALE`, `SWV_SOFT_ADDITIVE`,
-`SWV_TILE_STITCH` (`docs/deviations/README.md`), `SWV_WPAD_DEVICE`, `SWV_TRACE=gx|input`, `SWV_DUMP_PRIMS=N[-M]`,
+`SWV_TILE_STITCH`, `SWV_TEXT_EDGES` (`docs/deviations/README.md`), `SWV_WPAD_DEVICE`, `SWV_TRACE=gx|input`, `SWV_DUMP_PRIMS=N[-M]`,
 `SWV_DUMP_TEX=DIR` (with a dump frame: raw texel data of each loaded texture); the full list is in
 `docs/controls.md`.
 
@@ -295,6 +295,55 @@ draw`).
 `SWV_SPRITE_CLAMP_TEST=MIN,RATIO[,alt]` (dev) sets the two thresholds; with `alt` the code runs in every second
 frame only, so the two frames of a `SIGUSR1` dump show the same scene with and without it.
 
+### Textures: text edges (session 18)
+
+All text the game draws as text goes through `GnuText` (`GnuTextBuf_DrawText`, decomp `text_800B8F94.c`) and one
+font, `HyFont` (`src/Izumi/text_80363E1C.c`): glyph cells of 20x24 texels with 2-bit coverage, kept in two CI4
+textures, the ASCII atlas (`HyFont_BuildAsciiTexture`, 512x128) and the glyph cache for everything else
+(`HyFont_CreateCacheTexture`, square). Their palette (`gHyFontPalettes`, set 7) is white with an alpha ramp,
+split by the game into two IA8 TLUTs; the text TEV samples the texture twice (map 0 with TLUT 0, map 1 with TLUT 1,
+swap tables), and the coverage reaches the output through the alpha of the map-1 sample. A glyph is a 15x18 quad
+at 640x480 (0.75 pixels per texel; 4.5 at 6x), one triangle strip per quad, in the order the outline style puts
+them out (`lbl_803B9588`: none, one shadow copy, four or eight copies 2 pixels round the glyph, then the glyph).
+
+Above 640x480 (and unless switched off: `text_edges=original`, `SWV_TEXT_EDGES=0`, deviation 11) the alpha of
+the font textures gets a sharp edge:
+
+* **Which textures.** `HyFont` registers the texel buffers of both textures with `swv_gfx_glyph_texture(data,
+  bytes)` when it creates them (and with `bytes = 0` before it frees them; decomp `TARGET_PC`). `GXLoadTexObj`
+  (`gx_texobj.cpp`) checks the data pointer of every load against them and tells aurora which texture maps hold
+  a glyph texture: `GXSetTexAlphaEdges(mask, mode)`, an aurora command added by
+  `cmake/patches/aurora-0005-text-alpha-edges.patch` (`GX_AURORA_SET_TEX_ALPHA_EDGES`). A load of any other
+  texture clears that map's bit. The command is sent only when the mask or the mode changes (a few times per frame
+  with text, never without).
+* **The shader.** aurora copies the mask, restricted to the maps the TEV stages of the draw use, into the shader
+  configuration (`ShaderConfig::texAlphaEdgeMask` / `texAlphaEdgeMode`, two former padding fields: every other
+  configuration, and so every other shader and pipeline, is as before). For a flagged map, after the
+  ordinary filtered sample, `a = clamp((a - 0.5) / |grad a| + 0.5, 0, 1)` with the screen-space gradient
+  (`dpdxFine`, `dpdyFine`): the 0.5 crossing of the bilinear ramp becomes an edge one output pixel wide, wherever
+  the ramp is. Colour channels are untouched, and an alpha that is flat (the TLUT-0 sample, whose alpha is 1, the
+  inside of a glyph) stays what it was.
+* **Outline copies.** With hard edges the eight copies of an outline no longer blur into one band: strokes are
+  about 1.5 texels wide and the copies 2.67 texels apart, so the background shows between them in stripes. The
+  game's text draw therefore marks its quads (decomp `TARGET_PC`, only while `swv_gfx_text_edges_active()`): it
+  hands them to `HyPrim` in runs, outline copies (styles with two or more copies) and the rest, each run after a
+  new list node 0x59 (`HyPrimList_AddTextEdge_PC`) that `HyPrimList_Draw` turns into
+  `swv_gfx_text_outline(on)`. For outline copies the bridge sends mode 2, in which the shader takes the maximum of
+  the alpha at eight points half a texel round the sample before the edge (the shape widened by half a texel),
+  which closes the stripes. Vertices and draw order are the game's; a single shadow copy keeps mode 1. Half a
+  texel was chosen on the 6x subtitle crops among 0, 0.5, 0.6, 0.75 (0: stripes; above 0.5: heavier outline).
+* **Scope checks.** `SWV_DUMP_PRIMS` prints `[gx] text edges: maps M mode N` at every change; replaying a dump
+  with the TEV orders of each draw shows which loaded textures were drawn with the treatment (`docs/bringup.md`,
+  "Session 18 — font": only the 512x128 CI4 font texture). At 640x480 no command is ever sent and the list nodes
+  are not made.
+* `SWV_TEXT_EDGES=point` (dev) draws the flagged maps with point sampling instead, for comparisons (mode 3).
+
+Candidates that were compared (session 18): point sampling (blocky texel squares), a one-time 4x upscale of the
+glyph textures (bicubic, edge squeezed; modelled offline: the same shapes as the shader edge, but needs replacement
+textures that follow the glyph cache, and still a soft edge of about one pixel at 4.5x), a bicubic reconstruction
+of the alpha before the edge (16 taps; curves very slightly rounder, otherwise the same as bilinear on the crops),
+and the bilinear edge, which was taken.
+
 ### Textures: 3D models and maps (session 16)
 
 The game sets up every texture of its 3D scenes (battle units and fields, free-movement maps, event models,
@@ -511,8 +560,8 @@ For the PC settings screen (`docs/options.md`; API in `swv/gfx.h`):
   ImGui frame open. While it returns non-zero, `swv_frame_present` keeps presenting the game's last picture
   (aurora's XFB) with the UI on top and does not return to the game; the present hook still runs per pass, the
   VI clock is moved on by the time held, and the frame buffer is not resized while held.
-- `swv_gfx_set_render_scale`, `swv_gfx_set_soft_additive`: what `SWV_RENDER_SCALE` / `SWV_SOFT_ADDITIVE` set,
-  changeable at run time.
+- `swv_gfx_set_render_scale`, `swv_gfx_set_soft_additive`, `swv_gfx_set_text_edges`: what `SWV_RENDER_SCALE` /
+  `SWV_SOFT_ADDITIVE` / `SWV_TEXT_EDGES` set, changeable at run time.
 - `swv_input_poll`, `swv_input_last_hold`, `swv_input_suppress_until_release`: the emulated remote for the UI
   while the game does not read it, and "no buttons for the game until all are released" after the UI closes
   (also used for Alt+Enter, whose Enter is the game's Plus).

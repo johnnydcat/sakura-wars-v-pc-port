@@ -52,6 +52,17 @@ void swv_gfx_set_ui_callback(int (*fn)(void));
  * swv_gfx_set_soft_additive: 1 = soft glow edges, 0 = as on the Wii, -1 = unset. */
 void swv_gfx_set_render_scale(int n);
 void swv_gfx_set_soft_additive(int on);
+/* Text edges (docs/deviations/README.md entry 11): 1 = above 640x480 the font's glyph textures are drawn with
+ * sharp alpha edges, 0 = filtered as on the Wii, -1 = unset (SWV_TEXT_EDGES decides; default sharp).
+ * Game side (the game code declares these itself): swv_gfx_glyph_texture registers the texel buffers of the
+ * font's glyph textures (bytes 0 when one is freed); only textures whose data lies in one of them are treated.
+ * swv_gfx_text_edges_active: non-zero while they are (setting on, render size above 640x480).
+ * swv_gfx_text_outline: the text quads drawn from now on are (1) or are not (0) copies of an outline style; their
+ * edge is put at a lower alpha, so that the copies join into one outline (GX thread, while drawing). */
+void swv_gfx_set_text_edges(int on);
+void swv_gfx_glyph_texture(const void *data, unsigned int bytes);
+int swv_gfx_text_edges_active(void);
+void swv_gfx_text_outline(int outline);
 
 /* Input for the host's UI. swv_input_poll: reads the emulated Wii Remote of channel 0 the way the game does
  * (keyboard, mouse, gamepad and injected input merged) and returns its held buttons (WPAD_BUTTON_* bits); the

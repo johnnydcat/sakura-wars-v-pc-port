@@ -67,7 +67,7 @@ struct Row {
   const char* help;
 };
 enum {
-  R_MODE, R_SCALE, R_GLOW, R_VSYNC, R_MASTER, R_VOICE, R_MUSIC, R_SFX, R_MOVIE, R_DEADZONE, R_VERSION, R_DEFAULTS,
+  R_MODE, R_SCALE, R_GLOW, R_TEXT, R_VSYNC, R_MASTER, R_VOICE, R_MUSIC, R_SFX, R_MOVIE, R_DEADZONE, R_VERSION, R_DEFAULTS,
   R_CLOSE, R_EXIT, R_COUNT
 };
 const Row kRows[R_COUNT] = {
@@ -80,6 +80,9 @@ const Row kRows[R_COUNT] = {
     {nullptr, "Glow edges", CHOICE, R_GLOW,
      "Soft: additive glows fade out to nothing. As on the Wii: their faint outer part is cut off, which leaves a "
      "thin outline around some glows."},
+    {nullptr, "Text edges", CHOICE, R_TEXT,
+     "Above 1x. Sharp: the game's text and its outline keep crisp edges at any resolution. Original: the font is "
+     "magnified with the soft edges of the Wii's filtering."},
     {nullptr, "VSync", CHOICE, R_VSYNC,
      "Off: the game paces itself at 59.94 frames per second. On: frames are also synchronised with the display."},
     {"Volume", "Master", SLIDER, R_MASTER, "Everything. 100 % is the game's original level."},
@@ -93,7 +96,7 @@ const Row kRows[R_COUNT] = {
      "0-50 %: a round dead zone, the rest of the travel rescaled. Raise it until the cross stays in the centre."},
     {"Game", "Game version", CHOICE, R_VERSION, ""},
     {nullptr, "Defaults", BUTTON, R_DEFAULTS,
-     "Windowed, automatic resolution, soft glow edges, VSync off, every volume at 100 %, standard stick deadzone. "
+     "Windowed, automatic resolution, soft glow edges, sharp text edges, VSync off, every volume at 100 %, standard stick deadzone. "
      "The game version is not changed."},
     {nullptr, "Close", BUTTON, R_CLOSE, "Back to the game. Settings are saved in sakurawars5.ini."},
     {nullptr, "Exit game", BUTTON, R_EXIT,
@@ -122,6 +125,7 @@ Field field_of(int id) {
   case R_MODE: return F_FULLSCREEN;
   case R_SCALE: return F_RENDER_SCALE;
   case R_GLOW: return F_SOFT_GLOW;
+  case R_TEXT: return F_TEXT_EDGES;
   case R_VSYNC: return F_VSYNC;
   case R_MASTER: return F_VOL_MASTER;
   case R_VOICE: return F_VOL_VOICE;
@@ -200,6 +204,7 @@ std::string choice_text(int id) {
     std::snprintf(b, sizeof b, "%dx  (%dx%d)", s.renderScale, 640 * s.renderScale, 480 * s.renderScale);
     return b;
   case R_GLOW: return s.softGlow ? "Soft" : "As on the Wii";
+  case R_TEXT: return s.textEdges ? "Sharp" : "Original";
   case R_VSYNC: return s.vsync ? "On" : "Off";
   case R_VERSION:
     return pending_version() == "undub" ? "Undub (Japanese voices)" : "US Wii release (English voices)";
@@ -238,6 +243,7 @@ void change(int id, int dir) {
     break;
   }
   case R_GLOW: s.softGlow = !s.softGlow; break;
+  case R_TEXT: s.textEdges = !s.textEdges; break;
   case R_VSYNC: s.vsync = !s.vsync; break;
   case R_VERSION: s.gameVersion = pending_version() == "undub" ? "us" : "undub"; break;
   case R_DEADZONE:
@@ -269,10 +275,11 @@ void defaults() {
   }
   s.renderScale = d.renderScale;
   s.softGlow = d.softGlow;
+  s.textEdges = d.textEdges;
   s.vsync = d.vsync;
   s.volMaster = s.volVoice = s.volMusic = s.volSfx = s.volMovie = 100;
   s.stickDeadzone = d.stickDeadzone;
-  for (int f : {F_FULLSCREEN, F_RENDER_SCALE, F_SOFT_GLOW, F_VSYNC, F_VOL_MASTER, F_VOL_VOICE, F_VOL_MUSIC, F_VOL_SFX,
+  for (int f : {F_FULLSCREEN, F_RENDER_SCALE, F_SOFT_GLOW, F_TEXT_EDGES, F_VSYNC, F_VOL_MASTER, F_VOL_VOICE, F_VOL_MUSIC, F_VOL_SFX,
                 F_VOL_MOVIE, F_STICK_DEADZONE}) {
     touch(static_cast<Field>(f));
   }

@@ -45,6 +45,7 @@ keyboard, right mouse button), HOME, Esc, F1, L3 + R3, the "Close" button or a c
 | Display mode | Windowed / Fullscreen | Windowed | Fullscreen is a borderless window of the desktop's size; the desktop's resolution is not changed and the picture keeps its 4:3 shape (bars at the sides). **F11** and **Alt+Enter** (either Alt key, either Enter key) switch at any time; that Enter does not reach the game. The window's size is remembered |
 | Internal resolution | Automatic, 1x … 6x | Automatic | the resolution the game is rendered at before it is scaled to the window, in multiples of 640x480. Automatic: the smallest multiple that covers the picture. 1x is the Wii's ([deviation 2](deviations/README.md)) |
 | Glow edges | Soft / As on the Wii | Soft | [deviation 1](deviations/README.md) |
+| Text edges | Sharp / Original | Sharp | above 1x only: Sharp draws the game's text with crisp edges and a joined outline, Original magnifies the font with the Wii's soft filtering. 1x is the same either way ([deviation 11](deviations/README.md)) |
 | VSync | Off / On | Off | off: the game paces itself at 59.94 frames per second, as before |
 | Master | 0–100 % | 100 % | everything |
 | Voices | 0–100 % | 100 % | what the game plays on its two voice players: the spoken lines of story scenes and battles |
@@ -53,7 +54,7 @@ keyboard, right mouse button), HOME, Esc, F1, L3 + R3, the "Close" button or a c
 | Movies | 0–100 % | 100 % | the sound track of the animated movies (voices, music and effects in one track) |
 | Stick deadzone | Standard, 0–50 % | Standard | see "Controller" below. While the row is selected the panel shows the left stick live |
 | Game version | US Wii release / Undub | what was installed first | see below. Takes effect at the next start |
-| Defaults | | | display, volume and controller rows back to the defaults; the game version is left alone |
+| Defaults | | | display (text edges included), volume and controller rows back to the defaults; the game version is left alone |
 | Close | | | back to the game |
 | Exit game | | | asks "Exit the game? Unsaved progress will be lost." (No is selected; Left / Right, A; B or Esc = No), then quits the way closing the window does. A save that is being written is finished first |
 
@@ -115,6 +116,7 @@ written the settings last for the run, and the log says so.
 | `window` | `WxH` | size of the window when not fullscreen |
 | `render_scale` | `auto`, `1`…`8`, `0` | internal resolution; `0` = the window's own size (not offered in the screen) |
 | `soft_glow` | `0`, `1` | glow edges |
+| `text_edges` | `sharp`, `original` (also `1`, `0`) | text edges |
 | `vsync` | `0`, `1` | |
 | `volume_master`, `volume_voice`, `volume_music`, `volume_sfx`, `volume_movie` | `0`…`100` | per cent |
 | `stick_deadzone` | `standard`, `0`…`50` | stick dead zone, per cent |
@@ -123,7 +125,8 @@ written the settings last for the run, and the log says so.
 
 A key that is absent has its default. For one run, a value can be overridden without changing the file:
 `--fullscreen`, `--windowed`, `--window WxH`, `--game-version us|undub`, or `--set KEY=VALUE` for any key above;
-the environment variables `SWV_RENDER_SCALE`, `SWV_SOFT_ADDITIVE` and `SWV_GAME_VERSION` do the same. An
+the environment variables `SWV_RENDER_SCALE`, `SWV_SOFT_ADDITIVE`, `SWV_TEXT_EDGES` and `SWV_GAME_VERSION` do the
+same. An
 overridden value is shown in the screen and is written to the file only if it is then changed there.
 
 ## Design
@@ -211,7 +214,9 @@ Fullscreen is SDL's desktop fullscreen (`SDL_SetWindowFullscreen` with no fullsc
 window of the desktop's size). The 4:3 letterboxing is aurora's viewport policy, as before. Internal resolution
 and glow edges were environment variables only (`SWV_RENDER_SCALE`, `SWV_SOFT_ADDITIVE`); they are settings now
 and can be changed while the game runs (`swv_gfx_set_render_scale`, `swv_gfx_set_soft_additive`); the variables
-still work and win over the file. VSync is aurora's `aurora_enable_vsync`.
+still work and win over the file. VSync is aurora's `aurora_enable_vsync`. Text edges (added in session 18,
+`swv_gfx_set_text_edges`, `SWV_TEXT_EDGES`) work the same way and take effect at the next text drawn; the
+default is Sharp because the owner asked for it ("sharpen the font texture's edges above 1x").
 
 ### B.1b Controller
 

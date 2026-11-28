@@ -12,6 +12,7 @@ struct Settings {
   int windowW = 640, windowH = 480;  // size of the window when not fullscreen
   int renderScale = -1;           // internal resolution: -1 automatic, N = N x 640x480, 0 = the window's own size
   bool softGlow = true;           // soft edges on additive glows (deviation 1); false = as on the Wii
+  bool textEdges = true;          // sharp edges of the game's text above 640x480 (deviation 11); false = original
   bool vsync = false;
   int volMaster = 100, volVoice = 100, volMusic = 100, volSfx = 100, volMovie = 100;  // per cent
   std::string gameVersion;        // "us" | "undub"; empty = the version of the base data tree
@@ -31,7 +32,7 @@ struct DataInfo {
 // Field ids for the override / touched bookkeeping.
 enum Field {
   F_FULLSCREEN, F_WINDOW, F_RENDER_SCALE, F_SOFT_GLOW, F_VSYNC, F_VOL_MASTER, F_VOL_VOICE, F_VOL_MUSIC, F_VOL_SFX,
-  F_VOL_MOVIE, F_GAME_VERSION, F_STICK_DEADZONE, F_COUNT
+  F_VOL_MOVIE, F_GAME_VERSION, F_STICK_DEADZONE, F_TEXT_EDGES, F_COUNT
 };
 
 // Reads the ini (path "" = sakurawars5.ini in the working directory, then next to the executable). Unknown
@@ -57,7 +58,7 @@ void detect_data(const std::string& dataRoot);
 std::string active_version();
 const char* version_label(const std::string& v);  // "US Wii release" / "Undub"
 
-// Pushes the values into the platform layers (volumes, render scale, glow edges, VSync). Safe to call often.
+// Pushes the values into the platform layers (volumes, render scale, glow and text edges, VSync). Safe to call often.
 void apply_runtime();
 
 }  // namespace swvpc

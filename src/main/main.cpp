@@ -75,7 +75,7 @@
 // Environment: SWV_DATA (data root), SWV_TRACE (comma list of trace channels: gx, input, audio, or all; read in
 // platform/gfx and platform/snd), SWV_BACKEND (d3d11|d3d12|vulkan|null), SWV_SAVE_DIR (save folder, as --save),
 // SWV_NO_DIALOG (Windows: no error dialog). The platform layers read more (SWV_RENDER_SCALE, SWV_SOFT_ADDITIVE,
-// SWV_WPAD_DEVICE, SWV_LANGUAGE, logging and dump switches): the full table is in docs/controls.md.
+// SWV_TEXT_EDGES, SWV_WPAD_DEVICE, SWV_LANGUAGE, logging and dump switches): the full table is in docs/controls.md.
 // DEV: SWV_SCRIPT_LOG=1 prints the game's own script log (ADV / SLG event script instructions with arguments and
 // result; seen to print the call text only for the outermost script level, nested calls show the result only).
 // DEV autoplay switches (src/main/dev_autobattle.cpp): SWV_AUTO_CHOICE=N (story choices start at row N),
@@ -873,6 +873,10 @@ int main(int argc, char** argv) {
   }
   if (const char* e = std::getenv("SWV_SOFT_ADDITIVE")) {
     swvpc::override_value("soft_glow", std::atoi(e) != 0 ? "1" : "0");
+  }
+  if (const char* e = std::getenv("SWV_TEXT_EDGES")) {
+    swvpc::override_value("text_edges", std::strcmp(e, "0") == 0 || std::strcmp(e, "original") == 0 ? "original"
+                                                                                                         : "sharp");
   }
   if (const char* e = std::getenv("SWV_GAME_VERSION")) {
     overrides.insert(overrides.begin(), {"game_version", e});

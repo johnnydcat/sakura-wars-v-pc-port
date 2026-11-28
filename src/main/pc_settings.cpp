@@ -27,7 +27,7 @@ bool g_saveFailed = false;
 
 const char* const kKeys[] = {"fullscreen", "window",       "render_scale", "soft_glow",   "vsync",        "volume_master",
                              "volume_voice", "volume_music", "volume_sfx",  "volume_movie", "game_version",
-                             "stick_deadzone"};
+                             "stick_deadzone", "text_edges"};
 
 int clamp_pct(int v) { return v < 0 ? 0 : (v > 100 ? 100 : v); }
 
@@ -81,6 +81,13 @@ int set_field(Settings& s, const std::string& key, const std::string& v) {
   }
   if (key == "soft_glow") {
     return parse_bool(v, &b) ? (s.softGlow = b, F_SOFT_GLOW) : -1;
+  }
+  if (key == "text_edges") {
+    if (v == "sharp" || v == "original") {
+      s.textEdges = v == "sharp";
+      return F_TEXT_EDGES;
+    }
+    return parse_bool(v, &b) ? (s.textEdges = b, F_TEXT_EDGES) : -1;
   }
   if (key == "vsync") {
     return parse_bool(v, &b) ? (s.vsync = b, F_VSYNC) : -1;
@@ -138,6 +145,7 @@ std::string field_text(const Settings& s, Field f) {
   case F_VOL_MOVIE: return std::to_string(s.volMovie);
   case F_GAME_VERSION: return s.gameVersion;
   case F_STICK_DEADZONE: return s.stickDeadzone < 0 ? "standard" : std::to_string(s.stickDeadzone);
+  case F_TEXT_EDGES: return s.textEdges ? "sharp" : "original";
   default: return "";
   }
 }
@@ -427,12 +435,15 @@ void apply_runtime() {
   if (first || s.volSfx != applied.volSfx) {
     swv_snd_set_gain(static_cast<float>(s.volSfx) / 100.0f);
   }
-  // (SWV_RENDER_SCALE / SWV_SOFT_ADDITIVE in the environment arrive here as overrides: main.cpp)
+  // (SWV_RENDER_SCALE / SWV_SOFT_ADDITIVE / SWV_TEXT_EDGES in the environment arrive here as overrides: main.cpp)
   if (first || s.renderScale != applied.renderScale) {
     swv_gfx_set_render_scale(s.renderScale);
   }
   if (first || s.softGlow != applied.softGlow) {
     swv_gfx_set_soft_additive(s.softGlow ? 1 : 0);
+  }
+  if (first || s.textEdges != applied.textEdges) {
+    swv_gfx_set_text_edges(s.textEdges ? 1 : 0);
   }
   if (first || s.stickDeadzone != applied.stickDeadzone) {
     swv_input_set_stick_deadzone(s.stickDeadzone < 0 ? -1.0f : static_cast<float>(s.stickDeadzone) / 100.0f);

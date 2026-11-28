@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -324,6 +325,116 @@ extern "C" int swv_gfx_copy_readback(void* dest) {
   return 0;
 }
 
+// ---- Text edges (docs/deviations/README.md entry 11, docs/gfx_bridge.md "Textures: text edges")
+// The game's font is two CI4 textures with an alpha ramp (HyFont: the ASCII atlas and the glyph cache), which
+// the decomp registers here by their texel buffers. Above 640x480, a texture map that has one of them loaded
+// is flagged to aurora (GXSetTexAlphaEdges), whose shader then draws the 0.5 crossing of the filtered alpha
+// as an edge one output pixel wide instead of the magnified ramp; the outline copies of a glyph, which the game's
+// text draw marks (swv_gfx_text_outline), are widened by half a texel first so that they join. Nothing else is
+// ever flagged.
+namespace {
+struct GlyphBuf {
+  uintptr_t lo, hi;
+};
+std::vector<GlyphBuf> s_glyphBufs;            // under s_mutex
+std::atomic<int> s_textEdgesSetting{-1};      // swv_gfx_set_text_edges: -1 = unset (SWV_TEXT_EDGES decides)
+u8 s_edgeMask = 0, s_edgeMode = 0;            // GX thread: what aurora was told last
+
+bool glyph_texture_locked(uintptr_t data) {
+  for (const GlyphBuf& b : s_glyphBufs) {
+    if (data >= b.lo && data < b.hi) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The mode as aurora takes it (GX_AURORA_SET_TEX_ALPHA_EDGES): 0 = off, 1 = sharp, 2 = sharp for the outline
+// copies of a glyph (swv_gfx_text_outline), 3 = point sampling (SWV_TEXT_EDGES=point, a dev comparison).
+int text_edges_mode() {
+  static const int env = [] {
+    const char* v = std::getenv("SWV_TEXT_EDGES");
+    if (!v || !*v) {
+      return -1;
+    }
+    if (!std::strcmp(v, "0") || !std::strcmp(v, "original")) {
+      return 0;
+    }
+    return std::strcmp(v, "point") == 0 ? 3 : 1;
+  }();
+  const int set = s_textEdgesSetting.load(std::memory_order_relaxed);
+  if (set == 0 || (set < 0 && env == 0)) {
+    return 0;
+  }
+  return env > 0 ? env : 1;  // the dev comparison replaces "sharp"
+}
+
+bool s_edgeOutline = false;  // GX thread: the draws now are outline copies
+
+void text_edges_send(u8 mask, u8 base) {
+  u8 mode = mask != 0 ? base : 0;
+  if (s_edgeOutline && mode == 1) {
+    mode = 2;
+  }
+  if (mask != s_edgeMask || mode != s_edgeMode) {
+    GXSetTexAlphaEdges(mask, mode);
+    s_edgeMask = mask;
+    s_edgeMode = mode;
+    if (dump_prims_now()) [[unlikely]] {
+      std::fprintf(stderr, "[gx] text edges: maps %#x mode %u\n", mask, mode);
+    }
+  }
+}
+u8 s_edgeBase = 0;  // GX thread: the mode of the flagged maps, outline copies aside
+
+// GX thread, right before aurora's GXLoadTexObj of map `id`
+void text_edges_load(GXTexMapID id, bool glyph) {
+  if (id >= 8) {
+    return;
+  }
+  const u8 bit = static_cast<u8>(1u << id);
+  u8 mask = static_cast<u8>(s_edgeMask & ~bit);
+  if (glyph) {
+    const int m = text_edges_mode();
+    u32 w = 0, h = 0;
+    AuroraGetRenderSize(&w, &h);
+    if (m > 0 && (w > 640 || h > 480)) {
+      mask |= bit;
+      s_edgeBase = static_cast<u8>(m);
+    }
+  }
+  text_edges_send(mask, s_edgeBase);
+}
+}  // namespace
+
+// The game's text draw marks the outline copies of its glyphs (decomp: GnuText_AddQuads_PC, list node 0x59).
+extern "C" void swv_gfx_text_outline(int outline) {
+  if (s_edgeOutline != (outline != 0)) {
+    s_edgeOutline = outline != 0;
+    text_edges_send(s_edgeMask, s_edgeBase);
+  }
+}
+
+extern "C" int swv_gfx_text_edges_active(void) {
+  if (text_edges_mode() == 0) {
+    return 0;
+  }
+  u32 w = 0, h = 0;
+  AuroraGetRenderSize(&w, &h);
+  return w > 640 || h > 480;
+}
+
+extern "C" void swv_gfx_glyph_texture(const void* data, unsigned int bytes) {
+  const auto lo = reinterpret_cast<uintptr_t>(data);
+  std::lock_guard lk(s_mutex);
+  std::erase_if(s_glyphBufs, [lo](const GlyphBuf& b) { return b.lo == lo; });
+  if (data && bytes) {
+    s_glyphBufs.push_back({lo, lo + bytes});
+  }
+}
+
+extern "C" void swv_gfx_set_text_edges(int on) { s_textEdgesSetting.store(on < 0 ? -1 : (on ? 1 : 0)); }
+
 extern "C" void swv_gfx_invalidate_range(const void* addr, unsigned int len) {
   const auto lo = reinterpret_cast<uintptr_t>(addr);
   tex_invalidate_range(lo, lo + len);
@@ -455,7 +566,9 @@ SWV_GAME(void, GXLoadTexObj, (void* obj, GXTexMapID id)) {
                        static_cast<u8>(bits(g.mode0, 0, 2)), static_cast<u8>(bits(g.mode0, 2, 2)), bits(g.mode0, 4, 1) != 0,
                        static_cast<u8>(g.fmt), g.tlutName);
   }
+  const bool glyph = !s_glyphBufs.empty() && glyph_texture_locked(e.snap.image3);
   lk.unlock();
+  text_edges_load(id, glyph);
   GXLoadTexObj(&copy, id);
 }
 

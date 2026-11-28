@@ -1,0 +1,162 @@
+diff --git a/include/dolphin/gx/GXAurora.h b/include/dolphin/gx/GXAurora.h
+index 60a64be..1e4e9e2 100644
+--- a/include/dolphin/gx/GXAurora.h
++++ b/include/dolphin/gx/GXAurora.h
+@@ -151,6 +151,16 @@ extern "C" {
+  */
+ #define GX_AURORA_CLEAR 0x0052
+ 
++/**
++ * Edge treatment of the alpha of sampled textures (port addition, SWV text edges).
++ * Followed by a u8 texture map mask and a u8 mode: 0 = off (the hardware's filtering, as before); 1 = the
++ * filtered alpha of the textures on the masked maps is a coverage ramp, redrawn as an edge one output pixel wide
++ * where it crosses 0.5 (sharp edges at any magnification); 2 = the same after widening the shape by half a texel
++ * (the maximum of eight samples round the point): for the outline copies of text, so that they join into one band;
++ * 3 = point sampling (for comparisons). Applies to subsequent draws.
++ */
++#define GX_AURORA_SET_TEX_ALPHA_EDGES 0x0060
++
+ #define GX2_SET_POLYGON_OFFSET 0x1000
+ 
+ /*
+@@ -221,6 +231,11 @@ void GX2SetPolygonOffset(f32 mFrontOffset, f32 mFrontScale, f32 mBackOffset, f32
+  */
+ void GXSetProjectionFull(const void* mtx);
+ 
++/**
++ * See GX_AURORA_SET_TEX_ALPHA_EDGES. mapMask: bit n = GX_TEXMAPn; mode 0 turns it off.
++ */
++void GXSetTexAlphaEdges(u8 mapMask, u8 mode);
++
+ /**
+  * Create an offscreen framebuffer and switch rendering to it.
+  * All subsequent GX rendering will target this framebuffer until GXRestoreFrameBuffer() is called.
+diff --git a/lib/dolphin/gx/GXAurora.cpp b/lib/dolphin/gx/GXAurora.cpp
+index 6cfb354..1368a1d 100644
+--- a/lib/dolphin/gx/GXAurora.cpp
++++ b/lib/dolphin/gx/GXAurora.cpp
+@@ -56,6 +56,12 @@ void AuroraSetDrawsBlocking(bool blocking) {
+   GX_WRITE_U8(blocking);
+ }
+ 
++void GXSetTexAlphaEdges(u8 mapMask, u8 mode) {
++  GX_WRITE_AURORA(GX_AURORA_SET_TEX_ALPHA_EDGES);
++  GX_WRITE_U8(mode != 0 ? mapMask : 0);
++  GX_WRITE_U8(mapMask != 0 ? mode : 0);
++}
++
+ void GXSetViewportRender(f32 left, f32 top, f32 wd, f32 ht, f32 nearz, f32 farz) {
+   GX_WRITE_AURORA(GX_AURORA_LOAD_VIEWPORT_RENDER);
+   GX_WRITE_F32(left);
+diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
+index e846a89..9f124e5 100644
+--- a/lib/gx/command_processor.cpp
++++ b/lib/gx/command_processor.cpp
+@@ -714,6 +714,14 @@ void handle_aurora(ByteReader& reader) noexcept {
+       g_gxState.clamp = clamp;
+       g_gxState.dirty |= DirtyPipeline;
+     }
++  } else if (subCmd == GX_AURORA_SET_TEX_ALPHA_EDGES) {
++    const u8 mask = reader.read<u8>();
++    const u8 mode = reader.read<u8>() & 3;
++    if (g_gxState.texAlphaEdgeMask != mask || g_gxState.texAlphaEdgeMode != mode) {
++      g_gxState.texAlphaEdgeMask = mask;
++      g_gxState.texAlphaEdgeMode = mode;
++      g_gxState.dirty |= DirtyPipeline;
++    }
+   } else if (subCmd == GX_AURORA_SET_DRAWS_BLOCKING) {
+     const bool blocking = reader.read<u8>() != 0;
+     if (g_gxState.drawsBlocking != blocking) {
+diff --git a/lib/gx/gx.cpp b/lib/gx/gx.cpp
+index 490de4c..7416862 100644
+--- a/lib/gx/gx.cpp
++++ b/lib/gx/gx.cpp
+@@ -438,6 +438,17 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
+     config.shaderConfig.tevStages[i] = g_gxState.tevStages[i];
+   }
+   config.shaderConfig.tevStageCount = g_gxState.numTevStages;
++  if (g_gxState.texAlphaEdgeMask != 0 && g_gxState.texAlphaEdgeMode != 0) {
++    u8 used = 0;
++    for (u8 i = 0; i < g_gxState.numTevStages; ++i) {
++      const auto map = g_gxState.tevStages[i].texMapId;
++      if (map != GX_TEXMAP_NULL) {
++        used |= static_cast<u8>(1u << (underlying(map) & 7));
++      }
++    }
++    config.shaderConfig.texAlphaEdgeMask = g_gxState.texAlphaEdgeMask & used;
++    config.shaderConfig.texAlphaEdgeMode = config.shaderConfig.texAlphaEdgeMask != 0 ? g_gxState.texAlphaEdgeMode : 0;
++  }
+   for (u8 i = 0; i < g_gxState.numIndStages; ++i) {
+     config.shaderConfig.indStages[i] = g_gxState.indStages[i];
+   }
+diff --git a/lib/gx/gx.hpp b/lib/gx/gx.hpp
+index 257f127..32e3cea 100644
+--- a/lib/gx/gx.hpp
++++ b/lib/gx/gx.hpp
+@@ -415,6 +415,8 @@ struct GXState {
+ 
+   // Cache state
+   bool drawsBlocking = false;
++  u8 texAlphaEdgeMask = 0; // GX_AURORA_SET_TEX_ALPHA_EDGES
++  u8 texAlphaEdgeMode = 0;
+   std::array<gfx::TextureBind, MaxTextures> textures;
+   u16 lastVtxSize = 0;
+   GXVtxFmt lastVtxFmt = GX_MAX_VTXFMT;
+@@ -504,8 +506,9 @@ struct ShaderConfig {
+   u8 vtxStride = 0;
+   u8 lineMode : 2 = 0; // 1 = GX_LINES, 2 = GX_LINESTRIP, 3 = GX_POINTS
+   u8 fogRangeEnabled : 1 = false;
+-  u8 pad1 : 5 = 0;
+-  u8 pad2 = 0;
++  u8 texAlphaEdgeMode : 2 = 0; // GX_AURORA_SET_TEX_ALPHA_EDGES mode for the maps in texAlphaEdgeMask
++  u8 pad1 : 3 = 0;
++  u8 texAlphaEdgeMask = 0;
+   std::array<AttrConfig, MaxVtxAttr> attrs;
+   std::array<TevSwap, MaxTevSwap> tevSwapTable;
+   std::array<TevStage, MaxTevStages> tevStages;
+diff --git a/lib/gx/shader.cpp b/lib/gx/shader.cpp
+index 2d10095..9799a1c 100644
+--- a/lib/gx/shader.cpp
++++ b/lib/gx/shader.cpp
+@@ -1485,9 +1485,40 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
+       // No indirect texturing
+       uvIn = fmt::format("tex{0}_uv", underlying(stage.texCoordId));
+     }
++    const u32 sampledMap = underlying(stage.texMapId);
++    const u32 edgeMode = ((config.texAlphaEdgeMask >> (sampledMap & 7)) & 1) != 0 ? config.texAlphaEdgeMode : 0;
++    if (edgeMode == 3) {
++      // GX_AURORA_SET_TEX_ALPHA_EDGES 3: point sampling (comparisons only)
++      fragmentFnPre += fmt::format(
++          "\n    var sampled{0} = textureSampleLevel(tex{1}, tex{1}_samp, (floor({2} * ubuf.tex{1}_size_bias.xy) + "
++          "0.5) / ubuf.tex{1}_size_bias.xy, 0.0);",
++          i, sampledMap, uvIn);
++      continue;
++    }
+     fragmentFnPre +=
+         fmt::format("\n    var sampled{0} = textureSampleBias(tex{1}, tex{1}_samp, {2}, ubuf.tex{1}_size_bias.z);", i,
+-                    underlying(stage.texMapId), uvIn);
++                    sampledMap, uvIn);
++    if (edgeMode == 0) {
++      continue;
++    }
++    if (edgeMode == 2) {
++      // outline copies: the shape widened by half a texel, the maximum of eight samples round the point
++      fragmentFnPre += fmt::format(
++          "\n    for (var ae_k = 0; ae_k < 8; ae_k++) {{"
++          "\n        let ae_r = f32(ae_k) * 0.7853982;"
++          "\n        sampled{0}.a = max(sampled{0}.a, textureSampleLevel(tex{1}, tex{1}_samp, {2} + 0.5 * "
++          "vec2f(cos(ae_r), sin(ae_r)) / ubuf.tex{1}_size_bias.xy, 0.0).a);"
++          "\n    }}",
++          i, sampledMap, uvIn);
++    }
++    // the filtered alpha is a coverage ramp: its crossing of 0.5 becomes an edge one output pixel wide (the length
++    // of the alpha's screen-space gradient), so a magnified edge stays sharp
++    fragmentFnPre += fmt::format(
++        "\n    {{"
++        "\n        let ae_g = length(vec2f(dpdxFine(sampled{0}.a), dpdyFine(sampled{0}.a)));"
++        "\n        sampled{0}.a = clamp((sampled{0}.a - 0.5) / max(ae_g, 1e-4) + 0.5, 0.0, 1.0);"
++        "\n    }}",
++        i);
+   }
+   if (info.usesPTTexMtx.any()) {
+     uniBufAttrs += fmt::format("\n    postmtx: array<mat3x4f, {}>,", MaxPTTexMtx);

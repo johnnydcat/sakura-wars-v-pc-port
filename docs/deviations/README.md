@@ -16,6 +16,7 @@ Development aids that are off unless asked for (cheats, autoplay, tracing) are i
 | 10 | Stick dead zone setting | "Standard" = the input handling as before | leave it at Standard |
 | 8 | Volume settings: master, voices, music, sound effects, movies | 100 % each = the original mix | leave them at 100 % |
 | 9 | Two installed game versions (US Wii release / undub) chosen by a setting | the version installed first; a one-image installation has no choice | install one image |
+| 11 | Above native resolution: the game's text (its font) drawn with sharp edges; the copies that make a text outline joined into one band | on | automatic at 640x480; PC settings "Text edges: Original", or `SWV_TEXT_EDGES=0` |
 
 ## 1. Soft edges on additive glows (`SWV_SOFT_ADDITIVE`)
 
@@ -171,7 +172,7 @@ save.
 
 **Port:** that screen is unchanged and still stores its values with the save. The port adds a second screen for
 what belongs to the PC installation: display mode (window / borderless fullscreen; also F11 and Alt+Enter),
-internal resolution (deviation 2), glow edges (deviation 1), VSync, the volumes (deviation 8) and the game
+internal resolution (deviation 2), glow edges (deviation 1), text edges (deviation 11), VSync, the volumes (deviation 8) and the game
 version (deviation 9), and the stick dead zone (deviation 10). It is drawn by the port with Dear ImGui, not
 with game art, opened with HOME (deviation 6), F1, both stick buttons of a gamepad held, or from the game's
 Options screen (Minus, or a click on the "PC settings" label the port draws in that screen's empty lower left
@@ -214,6 +215,38 @@ reads directions.
 before (each axis cut below 24.4 %). A value of 0–50 % replaces that, for the left stick, by a round dead zone
 with the remaining travel rescaled to the full range, and uses the same percentage per axis for the pointer
 stick. The game's own handling is untouched. `docs/options.md`, "Controller".
+
+## 11. Sharp text edges (`SWV_TEXT_EDGES`)
+
+**Original:** all text of the game (messages, movie subtitles, choices, menus drawn as text, the text log, names
+in it) comes from one font: glyphs of 20x24 texels with four levels of coverage, kept in two 4-bit textures (an
+atlas of the ASCII characters and a cache for the others) whose palette is white with a ramp of alpha. A glyph
+is drawn as a 15x18 rectangle at 640x480 with the linear filter; an outline, where a text style has one (movie
+subtitles), is the same glyph drawn eight more times 2 pixels off in each direction in dark grey at 70 % alpha,
+under the glyph; a drop shadow is one such copy. At 640x480 that is the Wii's look. At a higher internal resolution
+the same 20x24 texels are magnified (4.5 screen pixels per texel at 6x), so every edge is a ramp several pixels
+wide: the letters look out of focus, and the outline is a soft dark smear with lighter streaks where the copies do
+not overlap. Dolphin at 6x shows exactly this (`docs/bringup.md`, "Session 17 — sub").
+
+**Port:** above 640x480 the alpha of the font textures is treated as a coverage ramp: after the linear filter,
+the point where it crosses one half becomes an edge one output pixel wide, at any magnification. The glyph shapes
+are the font's (the edge sits where the filtered alpha is one half, the middle of the original ramp, so letters keep
+their weight), the colours, the outline method and the drawing order are the game's. Copies that belong to an
+outline (a style with two or more copies) are widened by half a texel before their edge is drawn, so that the eight
+copies join into one evenly dark band instead of showing as separate stamps; a single shadow copy is drawn like the
+glyph. Before / after at 6x: soft letters in a blurred halo, against crisp letters in a crisp dark outline whose
+outer rim is a little lighter where only one copy covers it (the same 70 % alpha as on the Wii). The outline is
+slightly darker on average (mean brightness of the subtitle band 175 against 186 of 255 on the measured line),
+because the streaks between the copies are now covered.
+
+Only the two font textures are touched: the game's font registers their texel buffers with the graphics bridge
+(decomp `TARGET_PC`), and the text draw marks which of its quads are outline copies. Art that shows text (title
+and main menu, Options, name plates, the battle interface) is pictures and stays as it is. At 640x480 nothing is
+changed (identical frames). Implemented in `platform/gfx/src/gx_texobj.cpp`, aurora patch
+`cmake/patches/aurora-0005-text-alpha-edges.patch` (the shader), and in the decomp `src/Izumi/text_80363E1C.c`,
+`src/auto/text_800B8F94.c`, `text_8036E288.c`, `text_803926FC.c`. Also a row of the PC settings ("Text edges:
+Sharp / Original", `text_edges=` in `sakurawars5.ini`); the environment variable wins over the file.
+Details: `docs/gfx_bridge.md`, "Textures: text edges".
 
 ## Not listed: what a PC needs instead of a Wii
 

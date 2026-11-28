@@ -52,6 +52,7 @@ something, the later section is right. The current state of the whole game is th
 - [Session 15 — read](#session-15--read): read marks ("skip read text") checked: not lost on PC; the owner's save started at `--sequence 2001`
 - [Session 16 — seam3](#session-16--seam3): text log, 3D maps and models above 640x480: no seam, the 3D textures equal Dolphin's at 6x; the sprite-edge code is limited to orthographic draws
 - [Session 17 — sub](#session-17--sub): undub movie subtitles: flicker and the gallery's missing subtitles fixed (one cause, `mwPlyGetCurFrm`); the soft outline at 6x is the Wii's look
+- [Session 18 — font](#session-18--font): sharp text edges above 1x (deviation 11): shader edge on the font's alpha, outline copies joined; setting "Text edges"
 
 ## Build and run
 
@@ -2970,3 +2971,79 @@ alpha 0.5 after the bilinear lookup, for the font atlas only), which gives hard 
 still banded outline; (b) draw the outline copies at a fraction of the offset per render pixel step to fill the
 band evenly (changes the outline's shape); (c) a high-resolution font from outside the disc, which the port
 does not have. Waiting for the owner's choice.
+
+## Session 18 — font
+
+Owner decision after session 17: at high internal resolution the text, and most of all the subtitle outline,
+looks fuzzy; of the three ways offered, (a) "sharpen the font texture's edges above 1x". Done as deviation 11,
+default on, setting "Text edges: Sharp / Original" (`text_edges=`, `SWV_TEXT_EDGES`). Design:
+`docs/gfx_bridge.md`, "Textures: text edges". Run dir `<scratchpad>/runs_font` (own headless weston, own ini copied
+from the owner's and own save folders; `keep/` has the crops named below, `scripts/` the helpers). Decomp `main.dol`
+SHA-1 unchanged (`bcac2ab2…`); `abi_check.py`: 0. Nothing committed.
+
+### What the game's text is
+
+One font (`HyFont`), two CI4 textures (the 512x128 ASCII atlas, the glyph cache), white with an alpha ramp; the
+glyphs use 4 of the 16 levels (0, 1/3, 0.6, 1: 2-bit art). Drawn by `GnuText` only, one triangle strip per glyph
+quad, two samples of the texture per pixel (two IA8 TLUTs; the coverage is the alpha of the map-1 sample). Outline
+styles (`lbl_803B9588`): none; one shadow copy (+1,+1 or 0,+1: messages and choices have a light one); four or
+eight copies at 2 pixels (subtitles: eight, RGB 0x181818 at alpha 0xB3, then the glyph in 0xD8D8D8). Not text:
+title and main menu, Options, name plates of the message window, the battle interface (pictures; unchanged).
+
+### Candidates, compared on crops
+
+First offline (`scripts/sim.py`, `sim2.py`, `sim3.py`: the real atlas from a texture dump, drawn at 4.5 pixels per
+texel with the eight outline copies), then in the game at 6x on the first subtitle line of mv1000 (frame 3000 of a
+New Game at 60 fps), Original against each:
+
+| Candidate | Glyph | Outline |
+|---|---|---|
+| point sampling (dev mode `SWV_TEXT_EDGES=point`) | blocky, texel squares and the 2-bit levels visible | blocky |
+| one-time 4x upscale (bicubic, edge squeezed), modelled offline | same shapes as the shader edge, edge still ~1 pixel soft; needs replacement textures that follow the glyph cache | same stripes as below |
+| shader edge on the alpha, bilinear (chosen) | crisp, the font's shapes, weight kept (edge at alpha 0.5) | **striped**: strokes ~1.5 texels wide, copies 2.67 texels apart, so the background shows between the hard-edged copies |
+| shader edge, bicubic (Catmull-Rom, 16 taps) | curves very slightly rounder, otherwise the same | same |
+
+So the edge alone did not give the evenly dark outline that was expected: the copies separate. Two ways to join
+them were tried: a lower threshold for the copies (0.25: helps, stripes remain where the gap is wider than the ramp),
+and widening each copy by a distance (maximum of eight samples at radius d texels, then the 0.5 edge): d = 0 stripes,
+0.5 joined, 0.6 and 0.75 joined and visibly heavier. Mean brightness of the subtitle band (6x, same movie frame;
+lower = more dark ink): Original 186.0, Dolphin 6x 185.9, edge only 188.0, d 0.5 174.8, 0.6 173.1, 0.75 170.8.
+Taken: d = 0.5 for outline copies (styles with two or more copies), plain edge for glyphs and single shadow copies.
+Copies have to be told apart explicitly: the text draw (decomp `TARGET_PC`) marks them with list node 0x59 between
+runs of quads; a classification by colour inside the bridge was written first and dropped, because each quad is its
+own primitive and the first copy of a glyph cannot be told from a glyph without looking ahead.
+
+### Verification
+
+- Crops, each with 1x, 3x Original / Sharp, a 1000x750 window (`render_scale=0`, 1.5625x) Original / Sharp, 6x
+  Original / Sharp and Dolphin 6x: subtitle word (`keep/sub_word_1x_3x_wnd_6x_dolphin.png`, whole line
+  `keep/sub_line_6x_orig_sharp_dolphin.png`), message window line (`keep/adv_line_1x_3x_wnd_6x_dolphin.png`),
+  choice list of sequence 1011 (`keep/choice_1x_3x_wnd_6x.png`, no Dolphin capture), text log with a name
+  (`keep/log_1x_3x_wnd_6x_dolphin.png`). Dolphin 2609b, undub image, `InternalResolution = 6`, kiosk weston
+  (session 16's method), New Game with A pressed through, then Minus: the message line lies on the same pixels as
+  the PC's Original at 6x (best shift 0,0, mean difference 0.4 levels over the line).
+- 1x: the setting changes nothing. Frames 3000 (subtitle) and 5870 (text log) of the build before and the new one,
+  Sharp and Original: 0 of 307200 pixels differ; 5650 / 5790 differ only in the faces (blinks, the same between two
+  runs of one build). A 1x dump of frame 3000 has no text-edge command; the list nodes are not made at 1x.
+- Nothing but text changes. In battle 2001 at 6x (frames 6500, 9000; 3D units, glows, the message window), Original
+  against Sharp: 6500 differs only in the message's first word, 9000 only in the message text and the rotating
+  star icon, which also differs between two Original runs (1.85 million pixels elsewhere in another pair of runs:
+  timing). Text log at 6x: differing pixels only inside the text lines and names; the "A" icons, frame, tiles and
+  name bars are equal. From the GX dumps (`scripts/edgecheck.py`: replays the text-edge state and the TEV orders):
+  the only texture ever drawn with the treatment is the 512x128 CI4 font texture (subtitle frame 477 primitives,
+  battle and ADV frames: all text). The 3D free-movement map was not reached in these runs (same code path: a draw
+  is treated only if a map it samples holds a registered font texture).
+- Cost: 2000 frames unthrottled at 6x with the text log open (the most text on screen): 4.17 / 4.34 ms per frame
+  Original, 4.29 / 4.16 ms Sharp (two runs each, alternating): within the noise. The shader work is on text pixels only.
+- PC settings screen: the row shows between Glow edges and VSync with its help text
+  (`keep/pc_settings_text_edges_row.png`); changing it writes `text_edges=original` to the ini.
+
+### Open
+
+- The outline is a little darker than on the Wii on average (the stripes between the copies are filled); the
+  outer rim, where one copy alone covers, keeps the Wii's 70 % and reads as a lighter edge. If the owner finds the
+  outline too heavy, the widening (0.5 texel, `aurora-0005`) is the knob.
+- The 2-bit glyph art shows as slight facets on curves at 6x (bilinear edge); the bicubic variant was not worth its
+  16 taps on the crops.
+- `tools/gfx_test` links prebuilt aurora archives (`build-aurora32`) that do not have the new aurora function; it
+  needs those rebuilt with the patch before it links again (not tried).

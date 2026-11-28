@@ -188,9 +188,9 @@ asked for. Sources: `src/main/main.cpp` (options, hotkeys), `src/main/dev_cheats
 
 `sakurawars5.ini` (working directory, then next to the executable; `--config FILE` names another): `data=DIR`,
 `backend=d3d11|d3d12|vulkan`, the lines the installer writes about the installed data (`data_version=`,
-`overlay=`), and the PC settings (`fullscreen`, `window`, `render_scale`, `soft_glow`, `vsync`, `volume_master`,
-`volume_voice`, `volume_music`, `volume_sfx`, `volume_movie`, `stick_deadzone`, `game_version`), which the game writes itself when
-they are changed in the PC settings screen. Keys, values and precedence: [options.md](options.md).
+`overlay=`), and the PC settings (`fullscreen`, `window`, `render_scale`, `soft_glow`, `text_edges`, `vsync`,
+`volume_master`, `volume_voice`, `volume_music`, `volume_sfx`, `volume_movie`, `stick_deadzone`, `game_version`), which the
+game writes itself when they are changed in the PC settings screen. Keys, values and precedence: [options.md](options.md).
 
 ### Hotkeys
 
@@ -216,6 +216,7 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 | `SWV_BACKEND=d3d11\|d3d12\|vulkan\|null` | graphics backend (default: aurora's choice; on Windows D3D12 first). Also `backend=` in `sakurawars5.ini` |
 | `SWV_RENDER_SCALE=N` | internal resolution N x 640x480 (1 = native; 0 = the window's own size). Default: the smallest multiple that covers the picture in the window, at most 6. Overrides `render_scale=` of the ini for the run. `docs/deviations/README.md` entry 2 |
 | `SWV_SOFT_ADDITIVE=0` | glow edges as on the Wii (default: soft). Overrides `soft_glow=`. `docs/deviations/README.md` entry 1 |
+| `SWV_TEXT_EDGES=0` | the game's text drawn with the soft edges of the magnified font, as on the Wii (default: above 640x480 sharp edges, `1`). Overrides `text_edges=`. `docs/deviations/README.md` entry 11. Dev: `SWV_TEXT_EDGES=point` draws the font with point sampling instead of sharp edges (a comparison) |
 | `SWV_TILE_STITCH=0` | 2D pictures are drawn from the game's own tiles and sprites with their own texture coordinates at every internal resolution (default: above 640x480 the tiles are filtered across their borders, and sprite edges next to another sprite in their atlas are kept inside the sprite). `docs/deviations/README.md` entry 3 |
 | `SWV_SPRITE_CLAMP=0` | only the sprite-edge part of the above off (the picture tiles stay stitched) |
 | `SWV_GAME_VERSION=us\|undub` | as `--game-version` |
