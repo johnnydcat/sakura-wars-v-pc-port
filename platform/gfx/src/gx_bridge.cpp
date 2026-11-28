@@ -209,6 +209,7 @@ SWV_GAME(void, GXSetProjection, (const void* mtx, GXProjectionType type)) {
   gx_pre("GXSetProjection");
   gx_trace_call("GXSetProjection", mtx, type);
   gx_trace_mtx("GXSetProjection", mtx, 4);
+  clamp_note_projection(mtx, type);
   GXSetProjection(mtx, type);
 }
 PASS(void, GXSetProjectionv, (const f32* p), (p))
@@ -216,6 +217,7 @@ SWV_GAME(void, GXLoadPosMtxImm, (const void* mtx, u32 id)) {
   gx_pre("GXLoadPosMtxImm");
   gx_trace_call("GXLoadPosMtxImm", mtx, id);
   gx_trace_mtx("GXLoadPosMtxImm", mtx, 3);
+  clamp_note_pos_mtx(mtx, id);
   GXLoadPosMtxImm(mtx, id);
 }
 PASS(void, GXLoadNrmMtxImm, (const void* mtx, u32 id), (mtx, id))
@@ -227,9 +229,24 @@ SWV_GAME(void, GXLoadTexMtxImm, (const void* mtx, u32 id, GXTexMtxType type)) {
 }
 PASS(void, GXLoadPosMtxIndx, (u16 idx, u32 id), (idx, id))
 PASS(void, GXLoadNrmMtxIndx3x3, (u16 idx, u32 id), (idx, id))
-PASS(void, GXSetViewport, (f32 l, f32 t, f32 w, f32 h, f32 n, f32 f), (l, t, w, h, n, f))
-PASS(void, GXSetViewportJitter, (f32 l, f32 t, f32 w, f32 h, f32 n, f32 f, u32 field), (l, t, w, h, n, f, field))
-PASS(void, GXSetCurrentMtx, (u32 id), (id))
+SWV_GAME(void, GXSetViewport, (f32 l, f32 t, f32 w, f32 h, f32 n, f32 f)) {
+  gx_pre("GXSetViewport");
+  gx_trace_call("GXSetViewport", l, t, w, h, n, f);
+  clamp_note_viewport(l, t, w, h);
+  GXSetViewport(l, t, w, h, n, f);
+}
+SWV_GAME(void, GXSetViewportJitter, (f32 l, f32 t, f32 w, f32 h, f32 n, f32 f, u32 field)) {
+  gx_pre("GXSetViewportJitter");
+  gx_trace_call("GXSetViewportJitter", l, t, w, h, n, f, field);
+  clamp_note_viewport(l, t, w, h);
+  GXSetViewportJitter(l, t, w, h, n, f, field);
+}
+SWV_GAME(void, GXSetCurrentMtx, (u32 id)) {
+  gx_pre("GXSetCurrentMtx");
+  gx_trace_call("GXSetCurrentMtx", id);
+  clamp_note_current_mtx(id);
+  GXSetCurrentMtx(id);
+}
 PASS(void, GXSetZScaleOffset, (f32 s, f32 o), (s, o))
 PASS(void, GXSetScissorBoxOffset, (s32 x, s32 y), (x, y))
 PASS(void, GXSetClipMode, (GXClipMode m), (m))
@@ -300,8 +317,18 @@ SWV_GAME(void, GXSetAlphaCompare, (GXCompare c0, u8 r0, GXAlphaOp op, GXCompare 
   soft_additive_sync(true);
 }
 PASS(void, GXSetZTexture, (GXZTexOp op, GXTexFmt fmt, u32 bias), (op, fmt, bias))
-PASS(void, GXSetTevOrder, (GXTevStageID s, GXTexCoordID c, GXTexMapID m, GXChannelID ch), (s, c, m, ch))
-PASS(void, GXSetNumTevStages, (u8 n), (n))
+SWV_GAME(void, GXSetTevOrder, (GXTevStageID s, GXTexCoordID c, GXTexMapID m, GXChannelID ch)) {
+  gx_pre("GXSetTevOrder");
+  gx_trace_call("GXSetTevOrder", s, c, m, ch);
+  clamp_note_tev_order(s, c, m);
+  GXSetTevOrder(s, c, m, ch);
+}
+SWV_GAME(void, GXSetNumTevStages, (u8 n)) {
+  gx_pre("GXSetNumTevStages");
+  gx_trace_call("GXSetNumTevStages", n);
+  clamp_note_num_stages(n);
+  GXSetNumTevStages(n);
+}
 
 // ---- indirect (HBM / nw4r only)
 PASS(void, GXSetTevDirect, (GXTevStageID s), (s))
@@ -317,9 +344,18 @@ PASS(void, GXSetTevIndWarp, (GXTevStageID ts, GXIndTexStageID is, GXBool sgn, GX
      (ts, is, sgn, rep, m))
 
 // ---- texture coordinates / misc geometry
-PASS(void, GXSetNumTexGens, (u8 n), (n))
-PASS(void, GXSetTexCoordGen2, (GXTexCoordID dst, GXTexGenType f, GXTexGenSrc src, u32 mtx, GXBool nrm, u32 pt),
-     (dst, f, src, mtx, nrm, pt))
+SWV_GAME(void, GXSetNumTexGens, (u8 n)) {
+  gx_pre("GXSetNumTexGens");
+  gx_trace_call("GXSetNumTexGens", n);
+  clamp_note_num_texgens(n);
+  GXSetNumTexGens(n);
+}
+SWV_GAME(void, GXSetTexCoordGen2, (GXTexCoordID dst, GXTexGenType f, GXTexGenSrc src, u32 mtx, GXBool nrm, u32 pt)) {
+  gx_pre("GXSetTexCoordGen2");
+  gx_trace_call("GXSetTexCoordGen2", dst, f, src, mtx, nrm, pt);
+  clamp_note_texgen(dst, f, src, mtx);
+  GXSetTexCoordGen2(dst, f, src, mtx, nrm, pt);
+}
 PASS(void, GXSetLineWidth, (u8 w, GXTexOffset o), (w, o))
 PASS(void, GXSetPointSize, (u8 s, GXTexOffset o), (s, o))
 PASS(void, GXEnableTexOffsets, (GXTexCoordID c, GXBool l, GXBool p), (c, l, p))

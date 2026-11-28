@@ -8,6 +8,7 @@
 // the process ever sees both.
 #pragma once
 
+#include <vector>
 #include "swv_aurora_names.h"
 
 #include <aurora/aurora.h>
@@ -72,6 +73,21 @@ void tex_flush_retired();        // destroy replaced aurora objects (GX thread, 
 void tex_invalidate_range(uintptr_t lo, uintptr_t hi);
 void tex_note_copy(const void* dest, u32 bytes); // GXCopyTex: aurora now serves `dest` from its EFB copy
 void tex_evict_stale_copies();   // drop EFB copies whose memory the CPU rewrote (GX thread, frame open, no DL)
+
+// sprite_clamp.cpp: above 640x480, sprites cut out of atlases are kept from blending with their neighbours
+void clamp_note_pos_mtx(const void* mtx, u32 id);
+void clamp_note_current_mtx(u32 id);
+void clamp_note_projection(const void* mtx, int type);
+void clamp_note_viewport(f32 l, f32 t, f32 w, f32 h);
+void clamp_note_texgen(u32 dst, u32 func, u32 src, u32 mtx);
+void clamp_note_num_texgens(u8 n);
+void clamp_note_num_stages(u8 n);
+void clamp_note_tev_order(u32 stage, u32 coord, u32 map);
+void clamp_note_texture(u32 map, const void* data, u16 w, u16 h, u8 wrapS, u8 wrapT, bool magLinear, u8 fmt,
+                        u32 tlutName);
+void clamp_note_tlut(u32 name, const void* data, u8 fmt, u16 n);
+bool clamp_sprite_prim(u8 prim, u32 n, u32 vsize, int posOff, bool posXY, int clrOff, int texOff, const u8* in,
+                       std::vector<u8>& out, u32* outVerts);
 
 // screenshot.cpp
 void shot_capture();             // the EFB holds the frame about to be presented (GXCopyDisp): serve requests

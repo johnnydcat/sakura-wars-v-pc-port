@@ -20,8 +20,10 @@
 #include "swv/gfx.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <vector>
@@ -45,20 +47,53 @@ struct Retired {
 };
 std::mutex s_stitchMutex;
 std::vector<Retired> s_retired;
+std::vector<Block*> s_live;  // the blocks that are in use (under s_stitchMutex)
 
 inline u32 ci8_offset(u32 x, u32 y, u32 blocksPerRow) {
   return (((x >> 3) + (y >> 2) * blocksPerRow) << 5) + (x & 7) + ((y & 3) << 3);
 }
-inline u32 ci8_size(u32 w, u32 h) { return ((w + 7) >> 3) * ((h + 3) >> 2) * 32; }
+// Two texel formats: GX CI8 (8x4 blocks, one byte per texel; the default) and GX RGBA8 (4x4 blocks of 64 bytes:
+// sixteen A R pairs, then sixteen G B pairs), which the pictures made from a capture of the screen use.
+inline bool rgba(const swv_stitch_tile& t) { return t.bpp == 32; }
+inline u32 image_size(bool rgba8, u32 w, u32 h) {
+  return rgba8 ? ((w + 3) >> 2) * ((h + 3) >> 2) * 64 : ((w + 7) >> 3) * ((h + 3) >> 2) * 32;
+}
+// Texel (x, y) of an image `width` texels wide; RGBA8 as A << 24 | R << 16 | G << 8 | B.
+inline u32 get_texel(const unsigned char* img, bool rgba8, u32 width, u32 x, u32 y) {
+  if (!rgba8) {
+    return img[ci8_offset(x, y, (width + 7u) >> 3)];
+  }
+  const unsigned char* b = img + (((x >> 2) + (y >> 2) * ((width + 3u) >> 2)) << 6) + (((x & 3) + ((y & 3) << 2)) << 1);
+  return u32(b[0]) << 24 | u32(b[1]) << 16 | u32(b[32]) << 8 | b[33];
+}
+inline void put_texel(unsigned char* img, bool rgba8, u32 width, u32 x, u32 y, u32 v) {
+  if (!rgba8) {
+    img[ci8_offset(x, y, (width + 7u) >> 3)] = static_cast<unsigned char>(v);
+    return;
+  }
+  unsigned char* b = img + (((x >> 2) + (y >> 2) * ((width + 3u) >> 2)) << 6) + (((x & 3) + ((y & 3) << 2)) << 1);
+  b[0] = static_cast<unsigned char>(v >> 24);
+  b[1] = static_cast<unsigned char>(v >> 16);
+  b[32] = static_cast<unsigned char>(v >> 8);
+  b[33] = static_cast<unsigned char>(v);
+}
+// Is opacity known for the tile's texels, and is texel value v opaque?
+inline bool knows_opacity(const swv_stitch_tile& t) { return rgba(t) || t.opaque != nullptr; }
+inline bool opaque_texel(const swv_stitch_tile& t, u32 v) {
+  return rgba(t) ? (v >> 24) >= 0xF0 : (t.opaque && t.opaque[v & 0xFF]);
+}
 
 bool usable(const swv_stitch_tile& t) {
   return t.group >= 0 && t.data && t.w >= 4 && t.h >= 4 && t.w <= 1022 && t.h <= 1022 && t.sx + t.w <= t.sw &&
          t.x0 != t.x1 && t.y0 != t.y1;
 }
 // Texel (x, y) of the tile: the tile is the part at (sx, sy) of an image sw texels wide.
-inline unsigned char texel(const swv_stitch_tile& t, u32 x, u32 y) {
-  return t.data[ci8_offset(t.sx + x, t.sy + y, (t.sw + 7u) >> 3)];
+inline u32 texel(const swv_stitch_tile& t, u32 x, u32 y) {
+  return get_texel(t.data, rgba(t), t.sw, t.sx + x, t.sy + y);
 }
+
+// what a copy was built for: tile size and texel format
+inline u32 size_key(const swv_stitch_tile& t) { return static_cast<u32>(t.w) << 16 | t.h | (rgba(t) ? 0x80000000u : 0u); }
 
 struct Box {
   float x0, y0, x1, y1;  // ordered
@@ -106,10 +141,32 @@ void tiles_near(const swv_stitch_tile* tiles, const Box* boxes, int n, int i, bo
 // `self` there: same palette group, same texel pitch and orientation, texel grids aligned. `out` holds the tile's
 // own edge texel on entry. A backdrop tile only counts where both texels are opaque.
 bool neighbour_texel(const swv_stitch_tile* tiles, const Box* boxes, const std::vector<int>& near, int self,
-                     int& hint, float px, float py, unsigned char& out) {
+                     int& hint, float px, float py, u32& out) {
   const swv_stitch_tile& s = tiles[self];
   const float pitchX = (s.x1 - s.x0) / s.w, pitchY = (s.y1 - s.y0) / s.h;
-  const bool ownOpaque = s.opaque && s.opaque[out];
+  const bool ownOpaque = opaque_texel(s, out);
+  // Does the other picture also cover the edge texel this border texel belongs to? Where it does (a face set
+  // into the hole of an event CG), its texel only counts if both are opaque. Where it does not, the two pictures
+  // lie side by side there (a face next to the body's tiles) and its texel is the neighbour whatever it is:
+  // a silhouette that crosses the border continues, as it does between two tiles of one picture.
+  int overlap = -1;  // not looked up yet
+  const auto overlapped = [&] {
+    if (overlap < 0) {
+      const Box& sb = boxes[self];
+      const float hx = 0.5f * std::fabs(pitchX), hy = 0.5f * std::fabs(pitchY);
+      const float ex = std::clamp(px, sb.x0 + hx, sb.x1 - hx), ey = std::clamp(py, sb.y0 + hy, sb.y1 - hy);
+      overlap = 0;
+      for (const int k : near) {
+        const Box& b = boxes[k];
+        if (tiles[k].backdrop != s.backdrop && ex > b.x0 && ex < b.x1 && ey > b.y0 && ey < b.y1 &&
+            in_polygon(tiles[k], ex, ey)) {
+          overlap = 1;
+          break;
+        }
+      }
+    }
+    return overlap != 0;
+  };
   const auto test = [&](int j) {
     const Box& b = boxes[j];
     if (!(px > b.x0 && px < b.x1 && py > b.y0 && py < b.y1)) {
@@ -117,7 +174,11 @@ bool neighbour_texel(const swv_stitch_tile* tiles, const Box* boxes, const std::
     }
     const swv_stitch_tile& t = tiles[j];
     const bool across = t.backdrop != s.backdrop;  // from the other picture
-    if (t.group != s.group || (across && (!ownOpaque || !t.opaque)) || !in_polygon(t, px, py)) {
+    if (t.group != s.group || rgba(t) != rgba(s) || !in_polygon(t, px, py)) {
+      return false;
+    }
+    const bool both = across && overlapped();  // both texels have to be opaque
+    if (both && (!ownOpaque || !knows_opacity(t))) {
       return false;
     }
     const float jx = (t.x1 - t.x0) / t.w, jy = (t.y1 - t.y0) / t.h;
@@ -132,8 +193,8 @@ bool neighbour_texel(const swv_stitch_tile* tiles, const Box* boxes, const std::
     if (std::fabs(fx - 0.5f) > 0.05f || std::fabs(fy - 0.5f) > 0.05f) {
       return false;  // the grids are offset against each other: not a continuation
     }
-    const unsigned char v = texel(t, static_cast<u32>(tx), static_cast<u32>(ty));
-    if (across && !t.opaque[v]) {
+    const u32 v = texel(t, static_cast<u32>(tx), static_cast<u32>(ty));
+    if (both && !opaque_texel(t, v)) {
       return false;
     }
     out = v;
@@ -151,7 +212,7 @@ bool neighbour_texel(const swv_stitch_tile* tiles, const Box* boxes, const std::
   return false;
 }
 
-inline unsigned char edge_texel(const swv_stitch_tile& t, int x, int y) {
+inline u32 edge_texel(const swv_stitch_tile& t, int x, int y) {
   const int cx = x < 0 ? 0 : x >= static_cast<int>(t.w) ? t.w - 1 : x;
   const int cy = y < 0 ? 0 : y >= static_cast<int>(t.h) ? t.h - 1 : y;
   return texel(t, static_cast<u32>(cx), static_cast<u32>(cy));
@@ -164,16 +225,15 @@ void fill_open(const swv_stitch_tile* tiles, const Box* boxes, int n, int i, con
     return;
   }
   const swv_stitch_tile& t = tiles[i];
-  const u32 dstRow = (t.w + 2u + 7u) >> 3;
   const float pitchX = (t.x1 - t.x0) / t.w, pitchY = (t.y1 - t.y0) / t.h;
   tiles_near(tiles, boxes, n, i, true, near);
   int hint = -1;
   for (const OpenTexel& o : open) {
-    unsigned char v = edge_texel(t, o.x, o.y);
+    u32 v = edge_texel(t, o.x, o.y);
     if (!near.empty()) {
       neighbour_texel(tiles, boxes, near, i, hint, t.x0 + (o.x + 0.5f) * pitchX, t.y0 + (o.y + 0.5f) * pitchY, v);
     }
-    img[ci8_offset(static_cast<u32>(o.x + 1), static_cast<u32>(o.y + 1), dstRow)] = v;
+    put_texel(img, rgba(t), t.w + 2u, static_cast<u32>(o.x + 1), static_cast<u32>(o.y + 1), v);
   }
 }
 
@@ -228,6 +288,36 @@ extern "C" int swv_gfx_stitch_enabled(void) {
 
 extern "C" unsigned swv_gfx_stitch_frame(void) { return g_stats.frames; }
 
+// A piece of a picture that is drawn from the game's own texture although stitching is on. SWV_TRACE=gx logs
+// each distinct one once (picture `key`/`idx`, piece `piece`, and its corners as x y u v) so that the pictures
+// concerned can be looked at; `why`: 0 the piece is not an upright, evenly mapped cut of whole texels, 1 no copy
+// (texture format, palette or table size), 2 a tile of a picture drawn tile by tile without a copy.
+extern "C" void swv_gfx_stitch_fallback(int why, const void* key, int idx, int piece, const float* xyuv, int ncorners,
+                                        int texW, int texH) {
+  static std::vector<std::array<uintptr_t, 3>> seen;
+  static unsigned counts[3];
+  if (!trace_gx() || why < 0 || why > 2) {
+    return;
+  }
+  const std::array<uintptr_t, 3> k{reinterpret_cast<uintptr_t>(key), static_cast<uintptr_t>(idx),
+                                   static_cast<uintptr_t>(piece) << 2 | static_cast<uintptr_t>(why)};
+  if (seen.size() > 65536 || std::find(seen.begin(), seen.end(), k) != seen.end()) {
+    return;
+  }
+  seen.push_back(k);
+  ++counts[why];
+  char buf[1024];
+  int n = 0;
+  for (int i = 0; xyuv && i < ncorners && i < 16 && n < int(sizeof buf) - 64; ++i) {
+    n += std::snprintf(buf + n, sizeof buf - n, " | %.3f %.3f %.3f %.3f", xyuv[i * 4], xyuv[i * 4 + 1],
+                       xyuv[i * 4 + 2] * texW, xyuv[i * 4 + 3] * texH);
+  }
+  buf[n] = 0;
+  static const char* const names[3] = {"not an even upright cut", "no copy", "tile without a copy"};
+  log("stitch fallback (%s; %u/%u/%u so far): picture %p/%d piece %d, %d corners, texture %dx%d, frame %u%s",
+      names[why], counts[0], counts[1], counts[2], key, idx, piece, ncorners, texW, texH, g_stats.frames, buf);
+}
+
 extern "C" void* swv_gfx_stitch_build(const swv_stitch_tile* tiles, int n) {
   if (!tiles || n <= 0) {
     return nullptr;
@@ -240,7 +330,7 @@ extern "C" void* swv_gfx_stitch_build(const swv_stitch_tile* tiles, int n) {
   u32 total = 0;
   for (int i = 0; i < own; ++i) {
     if (usable(tiles[i])) {
-      total += ci8_size(tiles[i].w + 2u, tiles[i].h + 2u);
+      total += image_size(rgba(tiles[i]), tiles[i].w + 2u, tiles[i].h + 2u);
     }
   }
   if (total == 0) {
@@ -265,26 +355,26 @@ extern "C" void* swv_gfx_stitch_build(const swv_stitch_tile* tiles, int n) {
       continue;
     }
     unsigned char* img = block->texels + at;
-    at += ci8_size(t.w + 2u, t.h + 2u);
+    at += image_size(rgba(t), t.w + 2u, t.h + 2u);
     block->images[static_cast<size_t>(i)] = img;
-    block->sizes[static_cast<size_t>(i)] = static_cast<u32>(t.w) << 16 | t.h;
+    block->sizes[static_cast<size_t>(i)] = size_key(t);
     std::vector<OpenTexel>& open = block->open[static_cast<size_t>(i)];
-    const u32 dstRow = (t.w + 2u + 7u) >> 3;
     const float pitchX = (t.x1 - t.x0) / t.w, pitchY = (t.y1 - t.y0) / t.h;
     const int w = t.w, h = t.h;
+    const bool rgba8 = rgba(t);
     for (int y = 0; y < h; ++y) {  // the tile itself
       for (int x = 0; x < w; ++x) {
-        img[ci8_offset(static_cast<u32>(x + 1), static_cast<u32>(y + 1), dstRow)] =
-            texel(t, static_cast<u32>(x), static_cast<u32>(y));
+        put_texel(img, rgba8, t.w + 2u, static_cast<u32>(x + 1), static_cast<u32>(y + 1),
+                  texel(t, static_cast<u32>(x), static_cast<u32>(y)));
       }
     }
     tiles_near(tiles, boxes.data(), n, i, false, near);
     int hint = -1;
     const auto border = [&](int x, int y) {
-      unsigned char v = edge_texel(t, x, y);
+      u32 v = edge_texel(t, x, y);
       if (neighbour_texel(tiles, boxes.data(), near, i, hint, t.x0 + (x + 0.5f) * pitchX,
                           t.y0 + (y + 0.5f) * pitchY, v)) {
-        img[ci8_offset(static_cast<u32>(x + 1), static_cast<u32>(y + 1), dstRow)] = v;
+        put_texel(img, rgba8, t.w + 2u, static_cast<u32>(x + 1), static_cast<u32>(y + 1), v);
       } else {
         open.push_back({static_cast<s16>(x), static_cast<s16>(y)});
       }
@@ -307,6 +397,7 @@ extern "C" void* swv_gfx_stitch_build(const swv_stitch_tile* tiles, int n) {
   trace("build", n, *block, t0);
   std::lock_guard lk(s_stitchMutex);
   purge_locked();
+  s_live.push_back(block);
   return block;
 }
 
@@ -327,7 +418,7 @@ extern "C" int swv_gfx_stitch_refresh(void* handle, const swv_stitch_tile* tiles
     return 0;
   }
   for (int i = 0; i < own; ++i) {
-    const u32 size = usable(tiles[i]) ? static_cast<u32>(tiles[i].w) << 16 | tiles[i].h : 0;
+    const u32 size = usable(tiles[i]) ? size_key(tiles[i]) : 0;
     if (size != block->sizes[static_cast<size_t>(i)]) {
       return 0;
     }
@@ -355,5 +446,24 @@ extern "C" void swv_gfx_stitch_free(void* handle) {
   }
   std::lock_guard lk(s_stitchMutex);
   purge_locked();
+  s_live.erase(std::remove(s_live.begin(), s_live.end(), static_cast<Block*>(handle)), s_live.end());
   s_retired.push_back({static_cast<Block*>(handle), g_stats.frames});
+}
+
+// Is `data` one of the stitched copies (in use, or freed in the last frames)? They have their neighbours' texels
+// around them, so sprite_clamp.cpp leaves their edges alone.
+extern "C" int swv_gfx_stitch_owns(const void* data) {
+  const auto* p = static_cast<const unsigned char*>(data);
+  std::lock_guard lk(s_stitchMutex);
+  for (const Block* b : s_live) {
+    if (p >= b->texels && p < b->texels + b->bytes) {
+      return 1;
+    }
+  }
+  for (const Retired& r : s_retired) {
+    if (p >= r.block->texels && p < r.block->texels + r.block->bytes) {
+      return 1;
+    }
+  }
+  return 0;
 }

@@ -18,6 +18,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#ifdef __linux__
+#include <execinfo.h>
+#endif
 
 namespace swv::gfx {
 namespace {
@@ -261,6 +264,57 @@ void dump_prim(u8 prim, u8 fmt, u16 nverts, u32 vsize, const u8* b) {
     }
   }
   std::fprintf(stderr, "\n");
+  // SWV_DUMP_VERTS=1: every vertex of the primitive, for tools that need whole batches (tile-seam survey):
+  // where the position and the first texture coordinate sit in a vertex (offset, GX component type, component
+  // count, fraction bits; "i" + index size for an indexed attribute, "-" for none), then the raw bytes.
+  static const bool verts = std::getenv("SWV_DUMP_VERTS") != nullptr;
+  if (verts && !s_inDL && nverts <= 2048) {
+    char desc[2][48] = {"-", "-"};
+    u32 off = 0;
+    for (int a = 0; a < kNumAttr; ++a) {
+      const u8 t = s_vcd[a];
+      if (t == GX_NONE) {
+        continue;
+      }
+      const AttrFmt& f = s_vat[fmt][a];
+      u32 size = 1, ncomp = 0;
+      if (a == GX_VA_POS) {
+        ncomp = f.cnt == GX_POS_XY ? 2 : 3;
+        size = ncomp * comp_size(f.type);
+      } else if (a == GX_VA_NRM) {
+        size = ((s_nbtDesc || f.cnt != GX_NRM_XYZ) ? 9 : 3) * comp_size(f.type);
+      } else if (a == GX_VA_CLR0 || a == GX_VA_CLR1) {
+        size = clr_size(f.type);
+      } else if (a >= GX_VA_TEX0) {
+        ncomp = f.cnt == GX_TEX_S ? 1 : 2;
+        size = ncomp * comp_size(f.type);
+      }
+      if (a >= GX_VA_POS && t != GX_DIRECT) {
+        size = (t == GX_INDEX8 ? 1 : 2) * (a == GX_VA_NRM && f.cnt == GX_NRM_NBT3 ? 3 : 1);
+      }
+      if (a == GX_VA_POS || a == GX_VA_TEX0) {
+        std::snprintf(desc[a == GX_VA_POS ? 0 : 1], sizeof desc[0], t == GX_DIRECT ? "%u:%u:%u:%u" : "i%u:%u", off,
+                      t == GX_DIRECT ? unsigned(f.type) : size, ncomp, unsigned(f.frac));
+      }
+      off += size;
+    }
+#ifdef __linux__
+    {  // who draws: return addresses (addr2line -f -e sakurawars5 ADDR...), to name the draw path of a texture
+      void* bt[14];
+      const int nbt = backtrace(bt, 14);
+      std::fprintf(stderr, "[primbt]");
+      for (int i = 2; i < nbt; ++i) {
+        std::fprintf(stderr, " %p", bt[i]);
+      }
+      std::fprintf(stderr, "\n");
+    }
+#endif
+    std::fprintf(stderr, "[primv] pos %s tex %s |", desc[0], desc[1]);
+    for (u32 i = 0; i < u32(nverts) * vsize; ++i) {
+      std::fprintf(stderr, "%02x", b[i]);
+    }
+    std::fprintf(stderr, "\n");
+  }
 }
 
 void finish_prim() {
@@ -276,11 +330,56 @@ void finish_prim() {
   } else {
     emit_arrays_for(maxIdx);
   }
-  if (dump_prims_now()) [[unlikely]] {
-    dump_prim(s_prim.prim, s_prim.fmt, s_prim.nverts, s_prim.vsize, s_prim.buf.data());
+  // Above 640x480: upright sprites cut out of an atlas are drawn so that the filter stays inside the sprite
+  // (sprite_clamp.cpp). Only plain vertices: a direct f32 position, an optional direct RGBA8 colour, a direct f32
+  // texture coordinate.
+  static std::vector<u8> s_clamped;
+  u32 clampedVerts = 0;
+  bool replaced = false;
+  if (!s_inDL && s_prim.nidx == 0 && s_prim.nverts >= 4) {
+    int posOff = -1, clrOff = -1, texOff = -1;
+    bool plain = true, posXY = false;
+    u32 off = 0;
+    for (int a = 0; a < kNumAttr && plain; ++a) {
+      if (s_vcd[a] == GX_NONE) {
+        continue;
+      }
+      const AttrFmt& f = s_vat[s_prim.fmt][a];
+      if (s_vcd[a] != GX_DIRECT) {
+        plain = false;
+      } else if (a == GX_VA_POS && f.type == GX_F32) {
+        posOff = static_cast<int>(off);
+        posXY = f.cnt == GX_POS_XY;
+        off += posXY ? 8 : 12;
+      } else if (a == GX_VA_CLR0 && f.type == GX_RGBA8) {
+        clrOff = static_cast<int>(off);
+        off += 4;
+      } else if (a == GX_VA_TEX0 && f.type == GX_F32 && f.cnt != GX_TEX_S) {
+        texOff = static_cast<int>(off);
+        off += 8;
+      } else {
+        plain = false;
+      }
+    }
+    if (plain && posOff >= 0 && texOff >= 0 && off == s_prim.vsize) {
+      replaced = clamp_sprite_prim(s_prim.prim, s_prim.nverts, s_prim.vsize, posOff, posXY, clrOff, texOff,
+                                   s_prim.buf.data(), s_clamped, &clampedVerts);
+    }
   }
-  GXBegin(static_cast<GXPrimitive>(s_prim.prim), static_cast<GXVtxFmt>(s_prim.fmt), s_prim.nverts);
-  replay_bytes(s_prim.buf.data(), s_prim.total);
+  if (dump_prims_now()) [[unlikely]] {  // what is drawn
+    if (replaced) {
+      dump_prim(GX_QUADS, s_prim.fmt, static_cast<u16>(clampedVerts), s_prim.vsize, s_clamped.data());
+    } else {
+      dump_prim(s_prim.prim, s_prim.fmt, s_prim.nverts, s_prim.vsize, s_prim.buf.data());
+    }
+  }
+  if (replaced) {
+    GXBegin(GX_QUADS, static_cast<GXVtxFmt>(s_prim.fmt), static_cast<u16>(clampedVerts));
+    replay_bytes(s_clamped.data(), clampedVerts * s_prim.vsize);
+  } else {
+    GXBegin(static_cast<GXPrimitive>(s_prim.prim), static_cast<GXVtxFmt>(s_prim.fmt), s_prim.nverts);
+    replay_bytes(s_prim.buf.data(), s_prim.total);
+  }
   GXEnd();
   ++g_stats.prims;
   ++g_trace.primsByFmt[s_prim.fmt & 7];

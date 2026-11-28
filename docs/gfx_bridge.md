@@ -46,6 +46,7 @@ with disc textures (wrist-strap TPL, a bromide HTX) are not kept in the repo.
 | `platform/gfx/src/vi.cpp` | VI, `swv_frame_present`, 59.94 Hz pacing, retrace callbacks, window events, 4:3 fit and render scale |
 | `platform/gfx/src/screenshot.cpp` | `swv_gfx_screenshot`: EFB readback at `GXCopyDisp`, PNG through vendored `stb_image_write` (`third_party/stb`) |
 | `platform/gfx/src/stitch.cpp` | `swv_gfx_stitch_*`: copies of picture tiles with a border of their neighbours' texels, for filtering across tile borders above 640x480 |
+| `platform/gfx/src/sprite_clamp.cpp` | above 640x480: upright sprites cut out of a texture atlas are drawn so that the filter does not blend in what lies beyond their edge in the atlas |
 | `platform/gfx/src/tpl.cpp` | `TPLBind` / `TPLGet` / `TPLGetGXTexObjFromPalette` |
 | `platform/gfx/src/mtx.cpp` | `PSMTX*`/`PSVEC*`/`PSQUAT*`/`C_MTX*` wrappers, `C_MTX44Inverse`, `PSMTX44Scale` |
 | `platform/gfx/src/input.cpp` | KPAD/WPAD (0xB0 `KPADStatus`), WENC/WUD/PAD stubs |
@@ -175,7 +176,12 @@ pending eviction. This caused the missing ADV message window after New Game (see
 
 `SWV_DUMP_PRIMS=N` also logs every pass-through GX call of frame N with its arguments (`[gx] ...`), plus
 `GXLoadTexObj`/`GXLoadTlut` with the object's data pointer, size, format and TLUT entries, so two runs can be
-diffed call by call.
+diffed call by call. With `SWV_DUMP_VERTS=1` every immediate primitive is followed by a `[primbt]` line (the
+return addresses of who drew it, for `addr2line -f -e sakurawars5`; Linux) and a `[primv]` line (where the
+position and the first texture coordinate sit in a vertex, then all vertex bytes), and the primitive logged is
+the one drawn, after `sprite_clamp.cpp`. `tools/dev_runs/gxsurvey.py` reads such a dump together with the
+textures of `SWV_DUMP_TEX` and lists, for every magnified upright rectangle, what the linear filter blends in on
+each of its four edges (see "Textures: sprite edges").
 
 ### Textures: tile stitching (session 14)
 
@@ -205,6 +211,19 @@ palettes (including the game's two-table 32-bit ones), TEV setup and blending ar
 `swv_gfx_stitch_refresh` redoes, in place, only the border texels that have no neighbour in the picture itself
 (remembered at the build), for when the backdrop pictures change.
 
+Two texel formats are copied: CI8 (every picture of the disc) and RGBA8 (`bpp = 32` in the tile record). The
+second is what a picture made from a capture of the screen has: the still scene behind the story events of a
+battle is the frame buffer copied to 320x448, cut into 64x64 and 32x32 tiles and drawn by `DivCg_Draw` like any
+other picture, at two to one. Their copies are made again when the pages get new texels (a hash of the pages,
+`content` in the decomp's table).
+
+A border texel that the picture itself does not provide can come from another picture in two situations.
+Where the other picture also covers the edge texel (a face set into the hole of an event CG), its texel counts
+only if both are opaque, as before. Where it does not, the two pictures lie side by side there (the tiles of a
+face next to the tiles of the body of a standing character) and its texel is taken whatever it is, so an
+outline that crosses the border continues as it does between two tiles of one picture (session 15: without
+this, hair and collars had a notch of half a texel where they crossed from the face to the body).
+
 Game side (decomp, `TARGET_PC`): `DivCg_Draw` asks `swv_gfx_stitch_enabled()` (render size above 640x480 and
 `SWV_TILE_STITCH` not 0) and keeps one set of copies per object and picture number in a small table
 (`DivCg_Stitch_PC`; freed in `DivCg_dtor`, least recently drawn first when the table is full). In the first
@@ -226,10 +245,49 @@ character speaks. Cost, measured over the first story scenes at 6x: a build of a
 average (once per picture; 6 to 8 ms for the first one of a run), a refresh 0.3 ms. `swv_gfx_stitch_free` keeps a block for three more frames,
 because draw lists of the current frame may still point into it. The bridge's texture table sees the copies as
 ordinary game textures (same slot, another data pointer), exactly as it sees the tiles.
-`SWV_TRACE=gx` logs every build and refresh (`stitch build: ...`).
+`SWV_TRACE=gx` logs every build and refresh (`stitch build: ...`), and once per piece every piece of a picture
+that is drawn from the game's own texture although stitching is on (`stitch fallback (...)`, with the piece's
+corners: a strip that is not an upright, evenly mapped cut of whole texels, a strip or tile without a copy, a
+picture without any copy with its texel format). `swv_gfx_stitch_owns(data)` tells the sprite code below that
+a texture is one of the copies.
 
-Not covered: textures of other draw paths (sprites of the menus and the battle interface, fonts, effect
-models, movie frames), which are single textures and have no tile borders.
+### Textures: sprite edges (session 15)
+
+Everything 2D that is not a `DivCg` picture (windows, gauges, buttons, portrait frames, the battle interface,
+fonts) is drawn as upright rectangles out of texture atlases, mostly through the `HyPrim` lists
+(`HyPrimList_DrawSprite`, `HyPrimList_DrawTexVerts`, `HyPrimList_DrawTexVertsProj`). A rectangle's texture
+coordinates end on a texel border inside the atlas. At 640x480 pixel centres are texel centres; above, the
+outer half texel of the rectangle blends with the texel beyond its edge. What that texel is decides whether it
+matters:
+
+* the same picture going on, because the rectangle next to it on screen continues the texture from the same
+  coordinate (slices of a frame), or because the atlas was packed with a row of each piece's surroundings (the
+  portraits of the message window are packed pieces of one drawing): blending is right;
+* nothing (transparent): the sprite's edge fades over half a texel instead of ending; harmless;
+* another sprite, or unrelated texels across a hard step: a line along the edge (the lit segments of the
+  stick LIPS window's gauge, the medal of the portrait frame, some glyph cells).
+
+`sprite_clamp.cpp` handles the last case with geometry only. `finish_prim` (gx_vertex.cpp) offers it every
+immediate primitive whose vertices are a direct f32 position, an optional RGBA8 colour and a direct f32
+texture coordinate. For quads that are upright rectangles on screen (position matrix, projection and viewport
+are shadowed from the GX calls) with texture coordinates along the screen axes, sampled with the linear filter
+through an identity texture-coordinate generator, each edge is examined: magnified (more than one render pixel
+per texel), on a whole texel, inside the texture (or on the edge of a repeating one), not continued by a
+rectangle drawn earlier in this frame or anywhere in the previous one (same texture, same texel scale,
+coordinates that carry on), and "another picture beyond": the mean step from the edge row of texels to the row
+beyond it is above 10 levels and above 2.5 times the step to the next row inside plus 10 (texels are read from
+the game's memory in the GX formats I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CI4, CI8 with the palettes loaded,
+colour times alpha). Such an edge is kept inside the sprite: the rectangle is drawn as up to 3x3 pieces, the
+middle one with the original mapping, the pieces of the outer half texel with the texture coordinate of the
+edge texel's centre. That is what a clamped texture of the sprite alone would give, and what 640x480 shows.
+Positions at the corners are the original ones (the outline does not move), colours are interpolated.
+
+Left alone: stitched picture tiles, primitives in display lists, indexed vertices, rectangles that are rotated,
+in perspective or mapped with a second coordinate set, edges at a fraction of a texel (animated crops), and
+everything at 640x480 (`swv_gfx_stitch_enabled()`), or with `SWV_TILE_STITCH=0` or `SWV_SPRITE_CLAMP=0`.
+`SWV_TRACE=gx` prints the counts every 120 frames (`sprite clamp, 120 frames: ...`).
+`SWV_SPRITE_CLAMP_TEST=MIN,RATIO[,alt]` (dev) sets the two thresholds; with `alt` the code runs in every second
+frame only, so the two frames of a `SIGUSR1` dump show the same scene with and without it.
 
 **`emulateXfb` must be true.** With `emulateXfb = false` aurora presents the EFB at `aurora_end_frame` and
 ignores `GXCopyDisp`. `IzFrame_End` does `GXCopyDisp(xfb, 0)` and then `IzGxCopyEfbToTexture`, a full-EFB

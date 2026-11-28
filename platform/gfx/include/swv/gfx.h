@@ -99,13 +99,13 @@ int swv_gfx_screenshots_pending(void);
  * aligned texel grids; the tile's own edge texel elsewhere). Tiles with `backdrop` set belong to a picture this
  * one is laid over or set into: they get no copy and only lend texels, and only where the edge texel and the
  * lent texel are both opaque (`opaque`). List the picture's own tiles first. The copy of tile i is
- * swv_gfx_stitch_images(handle)[i]: a GX CI8 image of (w+2) x (h+2) texels to draw with texture coordinates
+ * swv_gfx_stitch_images(handle)[i]: a GX image in the tile's format (CI8 or RGBA8) of (w+2) x (h+2) texels to draw with texture coordinates
  * 1/(w+2) .. (w+1)/(w+2), or NULL if the tile was left out (group < 0, no data, empty rectangle). The images
  * stay valid until three frames after swv_gfx_stitch_free.
  * swv_gfx_stitch_enabled: non-zero while the picture is rendered larger than 640x480 (and SWV_TILE_STITCH is
  * not 0); the game draws its own tiles otherwise. Game code declares these itself. */
 typedef struct swv_stitch_tile {
-    const unsigned char *data; /* GX CI8 image (8x4 blocks), sw texels wide */
+    const unsigned char *data; /* GX CI8 image (8x4 blocks), sw texels wide; GX RGBA8 with bpp = 32 */
     unsigned short sw;         /* width of that image */
     unsigned short sx, sy;     /* where the tile starts in it (0, 0 for an image that is one tile) */
     unsigned short w, h;       /* size of the tile in texels */
@@ -116,6 +116,8 @@ typedef struct swv_stitch_tile {
     const float *poly;         /* NULL, or npoly corners (x, y): the part of the rectangle that is drawn, as a
                                 * triangle fan round the first corner */
     int npoly;
+    int bpp;                   /* 32: `data` is a GX RGBA8 image (4x4 blocks) and so is the copy; opacity is the
+                                * texel's alpha, `opaque` is not used. Anything else: CI8 */
 } swv_stitch_tile;
 int swv_gfx_stitch_enabled(void);
 void *swv_gfx_stitch_build(const swv_stitch_tile *tiles, int n);
@@ -125,6 +127,12 @@ int swv_gfx_stitch_refresh(void *handle, const swv_stitch_tile *tiles, int n);
 const unsigned char *const *swv_gfx_stitch_images(void *handle);
 void swv_gfx_stitch_free(void *handle);
 unsigned swv_gfx_stitch_frame(void); /* frames presented so far (to tell which pictures are on screen together) */
+int swv_gfx_stitch_owns(const void *data); /* is `data` one of the stitched copies */
+/* DEV: a piece of a picture is drawn from the game's own texture although stitching is on (logged once per piece
+ * with SWV_TRACE=gx). why: 0 not an upright, evenly mapped cut of whole texels, 1 no copy, 2 a tile without a
+ * copy. xyuv: ncorners times x, y, u, v. */
+void swv_gfx_stitch_fallback(int why, const void *key, int idx, int piece, const float *xyuv, int ncorners, int texW,
+                             int texH);
 
 /* Statistics for debugging overlays / logs. */
 typedef struct SwvGfxStats {

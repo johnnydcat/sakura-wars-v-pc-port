@@ -8,7 +8,7 @@ Development aids that are off unless asked for (cheats, autoplay, tracing) are i
 |---|---|---|---|
 | 1 | Soft edges on additive glows | on | PC settings "Glow edges: As on the Wii", or `SWV_SOFT_ADDITIVE=0` |
 | 2 | Internal resolution above 640x480 | on | PC settings "Internal resolution: 1x", or `SWV_RENDER_SCALE=1` |
-| 3 | 2D pictures (backgrounds, event CGs, character sprites) filtered across their tile borders above native resolution | on | automatic at 640x480; `SWV_TILE_STITCH=0` at any resolution |
+| 3 | Above native resolution: 2D pictures (backgrounds, event CGs, character sprites, the still scene behind battle events) filtered across their tile borders; sprite edges kept from blending with the next sprite of their texture atlas | on | automatic at 640x480; `SWV_TILE_STITCH=0` at any resolution (`SWV_SPRITE_CLAMP=0`: the sprite part only) |
 | 4 | Keyboard, mouse and gamepad as one Wii Remote + Nunchuk | on | n/a |
 | 5 | Mod data only: movie subtitles and chunk-alignment repair for the fan undub | automatic, never with retail data | subtitles: none without the undub's program patch; repair: the Wii crashes on that data |
 | 6 | No HOME Button Menu and no "HOME not available" icon; HOME opens the PC settings | always | n/a |
@@ -60,7 +60,7 @@ own size. Implemented in
 `platform/gfx/src/vi.cpp`. Also a row of the PC settings ("Internal resolution: Automatic, 1x … 6x",
 `render_scale=` in `sakurawars5.ini`); the environment variable wins over the file.
 
-## 3. Tile borders of 2D pictures (`SWV_TILE_STITCH`)
+## 3. Tile borders of 2D pictures, edges of atlas sprites (`SWV_TILE_STITCH`, `SWV_SPRITE_CLAMP`)
 
 **Original:** every 2D picture of the story parts (backgrounds, event CGs, the standing characters and their
 faces) is stored as 256x256 texture pages of 64x64-texel cells and drawn cell by cell with the linear filter.
@@ -75,12 +75,19 @@ next cell's first: at 6x a one-pixel step on a 384-pixel grid over every backgro
 around every face (a face is a separate picture set into the body or the CG). Out of whole pages the wrong
 neighbour bleeds in instead, a line on every border. So when the picture is rendered larger than 640x480, each
 cell is drawn from a copy that carries a one-texel border of the texels that lie next to it *in the picture*,
-taken from the neighbouring cell of the same picture or, where both sides are opaque, of a picture it is set
-into or that is set into it (same palette, same place). The cell's own texels are sampled in exactly the same
+taken from the neighbouring cell of the same picture, or of another picture with the same palette in the same
+place: where the two overlap (a face set into the hole of an event CG) only if both texels are opaque, where
+they lie side by side (a character's face next to the cells of the body) whatever the texel is. The cell's own texels are sampled in exactly the same
 places; only the filter now sees the right neighbour. Where a cell has no neighbour (the picture's edge, the
 outline of a character) the border repeats the cell's own edge, which is what the clamp did. Implemented in
 `platform/gfx/src/stitch.cpp` (the copies) and in the decomp under `TARGET_PC` (`src/auto/text_800AC25C.c`
 `DivCg_Stitch_PC`, `src/auto/text_803926FC.c` list node 0x58).
+
+The same goes for the one kind of picture that is not on the disc: while a story event runs inside a battle,
+the scene behind it is a still, the frame buffer copied at half width (320x448 texels, RGBA8), cut into 64x64
+and 32x32 cells and drawn like any other picture at twice its width. Its clamped cells show at 640x480 too, in
+principle (a quarter of the colour step on one pixel column every 128 pixels); at 6x it was a visible grid over
+the whole screen behind every battle dialogue. Above 640x480 its cells get the same copies.
 
 At 640x480 the game's own cells are drawn (the copies are not made). `SWV_TILE_STITCH=0` draws them at every
 resolution, which shows the grid again.
@@ -90,7 +97,20 @@ the earlier measure: its texture coordinates are pulled in by the distance its e
 outwards, so that the neighbouring page content does not bleed in. That removes the line but leaves the flat
 half texel along that piece's edges.
 
-**Measured** (`docs/bringup.md`, "Session 14 — seam"): the colour step across a tile border, relative to the
+**Sprites.** Everything else that is 2D (windows, gauges, buttons, portrait frames, the battle interface,
+fonts) is drawn as upright rectangles cut out of texture atlases. At 640x480 a pixel centre is a texel centre.
+Above, the outer half texel of a rectangle blends with the texel beyond its edge in the atlas. Mostly that is
+harmless or even right (transparent texels; the same drawing going on, where the atlas was packed with a row of
+surroundings or the next rectangle continues the texture), but where the texel beyond belongs to another
+sprite, a line of that sprite's colour runs along the edge (the lit segments of the stick LIPS window's gauge, the
+medal on the portrait frame, some glyph cells). The port draws such a rectangle so that the filter
+stays inside the sprite on that edge (the outer half texel shows the edge texel, as at 640x480), and only
+there: an edge is treated this way only if it is magnified, sits on a whole texel, is not continued by the
+rectangle next to it on screen, and the step from its edge texels to the texels beyond is large both in
+absolute terms and against the step to the next texels inside. Implemented in
+`platform/gfx/src/sprite_clamp.cpp`; `SWV_SPRITE_CLAMP=0` turns this part off alone.
+
+**Measured** (`docs/bringup.md`, "Session 14 — seam" and "Session 15 — seam2"): the colour step across a tile border, relative to the
 steps between neighbouring pixels around it, is 5 to 27 at 6x with the game's tiles and 0.9 to 2.2 (no
 different from the rest of the picture) with the port's.
 

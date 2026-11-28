@@ -448,6 +448,13 @@ SWV_GAME(void, GXLoadTexObj, (void* obj, GXTexMapID id)) {
     }
   }
   ++g_trace.texLoads[GXGetTexObjFmt(&copy) & 15];
+  {
+    const GameTexObj& g = e.snap;
+    clamp_note_texture(id, reinterpret_cast<const void*>(static_cast<uintptr_t>(g.image3)),
+                       static_cast<u16>(bits(g.image0, 0, 10) + 1), static_cast<u16>(bits(g.image0, 10, 10) + 1),
+                       static_cast<u8>(bits(g.mode0, 0, 2)), static_cast<u8>(bits(g.mode0, 2, 2)), bits(g.mode0, 4, 1) != 0,
+                       static_cast<u8>(g.fmt), g.tlutName);
+  }
   lk.unlock();
   GXLoadTexObj(&copy, id);
 }
@@ -478,6 +485,8 @@ SWV_GAME(void, GXLoadTlut, (const void* obj, u32 idx)) {
     e.epoch = s_epoch;
   }
   GXTlutObj copy = e.obj;
+  clamp_note_tlut(idx, reinterpret_cast<const void*>(static_cast<uintptr_t>(e.snap.loadTlut0)),
+                  static_cast<u8>(bits(e.snap.tlut, 10, 2)), e.snap.numEntries);
   if (dump_prims_now()) [[unlikely]] {
     const u8* d = reinterpret_cast<const u8*>(static_cast<uintptr_t>(e.snap.loadTlut0));
     std::fprintf(stderr, "[gx] GXLoadTlut %p -> %u: data %p fmt %u n %u first %02x%02x %02x%02x\n", obj, idx, d,
