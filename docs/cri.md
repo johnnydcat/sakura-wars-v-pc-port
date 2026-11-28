@@ -121,7 +121,9 @@ disc access went through the gcCi/mfCi/ROFS devices of CVFS.
 * **ADXF** (`adxf.cpp`). Open is synchronous, and `fn_8022B43C` returns 1 immediately. Reads are queued
   and done by the server in 128 KiB steps; bytes past EOF in the last sector are zeroed. The status is
   atomic, so polling never blocks. `ADXF_LoadPartitionNw` reads the AFS table synchronously and the
-  partition is ready on return. A partition is shared by `ADXF_OpenAfs`, `ADXT_StartAfs` and
+  partition is usable on return; `ADXF_GetPtStat` still answers "reading" for the next two polls, because the
+  game's voice setup only marks the voices ready when it has seen the partition loading (the gallery's movie
+  list waits for that mark; `docs/bringup.md`, session 15). A partition is shared by `ADXF_OpenAfs`, `ADXT_StartAfs` and
   `mwPlyStartAfs`.
 * **mwPly** (`mwply.cpp`). The server decodes up to 4 pictures and 1 s of audio ahead. The movie clock
   follows the audio voice (played samples), so A/V sync follows real audio output. When a movie has no

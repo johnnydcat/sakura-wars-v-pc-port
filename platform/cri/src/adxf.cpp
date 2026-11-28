@@ -20,6 +20,7 @@ constexpr int kChunkSct = 64;  // sectors read per server step (128 KiB)
 
 struct Partition {
     std::atomic<int> stat{0};  // 0 = never loaded
+    std::atomic<int> reading_polls{0};  // ADXF_GetPtStat answers "reading" this many more times (see there)
     std::shared_ptr<AfsArchive> afs;
     std::string fname;
 };
@@ -228,7 +229,8 @@ int32_t ADXF_GetNumReadSct(ADXF h) {
 }
 
 // ----------------------------------------------------------------------------- partitions
-// Loading reads the AFS table synchronously (a few hundred KiB at most); the status is final on return.
+// Loading reads the AFS table synchronously (a few hundred KiB at most): the partition can be used on return.
+// The status still reads "reading" for the next two polls, see ADXF_GetPtStat.
 int32_t ADXF_LoadPartitionNw(int32_t ptid, const char* fname, void* dir, void* ptinfo) {
     if (ptid < 0 || ptid >= 256 || !fname) return -3;
     std::string host;
@@ -247,6 +249,7 @@ int32_t ADXF_LoadPartitionNw(int32_t ptid, const char* fname, void* dir, void* p
     }
     p.afs = afs;
     p.stat = ADXF_STAT_READEND;
+    p.reading_polls = 2;
     return 0;
 }
 
@@ -268,6 +271,16 @@ int32_t ADXF_LoadPartitionFromAfsNw(int32_t set_ptid, int32_t rd_ptid, int32_t r
 int32_t ADXF_GetPtStat(int32_t ptid) {
     if (ptid < 0 || ptid >= 256) return -3;
     int s = g_pt[ptid].stat.load();
+    // A load is never finished at the first poll on the Wii, and the game relies on it: GnkMsManager's voice
+    // setup marks the voices ready when it sees its partition *still loading* one frame after the request
+    // (decomp gnk_ms_manager.cpp, GnkMsManager update, case 1), and the movie list of the gallery waits for that
+    // mark before it plays anything (LdMovieViewer_CmdExecute, GnkMsIsVoiceReady). With a status that was final
+    // at once the mark was never set and no movie of the gallery started.
+    if (s == ADXF_STAT_READEND) {
+        int n = g_pt[ptid].reading_polls.load();
+        while (n > 0 && !g_pt[ptid].reading_polls.compare_exchange_weak(n, n - 1)) {}
+        if (n > 0) return ADXF_STAT_READING;
+    }
     return s == 0 ? ADXF_STAT_STOP : s;
 }
 
