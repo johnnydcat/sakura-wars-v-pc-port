@@ -880,6 +880,8 @@ void* find_eyecatch() {
   }
   return nullptr;
 }
+void* g_eyecatchSavedFor = nullptr;  // SWV_AUTO_SAVE: the menu the save was made for (reset outside sequence 100:
+                                     // the next intermission's menu can be allocated at the same address)
 bool eyecatch_step(unsigned frame) {
   static unsigned next = 0;
   if (frame < next) {
@@ -911,15 +913,25 @@ bool eyecatch_step(unsigned frame) {
   // its windows (the slot under the cursor; "overwrite?" is answered by the block above) for 20 s of frames, then
   // B until the menu is back.
   static const bool wantSave = std::getenv("SWV_AUTO_SAVE") != nullptr;
-  static void* savedFor = nullptr;   // the menu object the save was made for
+  void*& savedFor = g_eyecatchSavedFor;
   static unsigned saveFrom = 0;      // frame the Save item was chosen at (0: not yet)
+  static bool saveOpened = false;    // the save screen has been seen since then
+  static int saveTries = 0;          // Save chosen without the save screen opening (the game disables Save at the
+                                     // first intermission after Load Game; an early press can also be lost)
   const bool inMenu = rd<void*>(e, 0x3C) == reinterpret_cast<void*>(&SysEyecatch_State2) && rd<int32_t>(e, 0x4C) == 0;
   if (wantSave && saveFrom != 0 && savedFor == nullptr) {
     if (inMenu && frame - saveFrom > 300) {
-      std::fprintf(stderr, "[auto] f%u intermission menu: back from Save\n", frame);
-      savedFor = e;
+      if (saveOpened || ++saveTries >= 4) {
+        std::fprintf(stderr, "[auto] f%u intermission menu: %s\n", frame, saveOpened ? "back from Save" : "Save not available");
+        savedFor = e;
+        saveTries = 0;
+      }
       saveFrom = 0;
-    } else if (!inMenu) {
+      saveOpened = false;
+    } else if (inMenu) {
+      return true;  // Save chosen: waiting for the save screen
+    } else {
+      saveOpened = true;
       g.pulse = 0;
       g.cooldown = 0;
       press(frame - saveFrom < 1200 ? kA : kB, 4, 10);
@@ -1586,6 +1598,9 @@ SwvAutoInput step(unsigned frame) {
     if (!hopping) {
       g.turnUnit = -1;
       g.giveUp = false;
+    }
+    if (seq != 100) {
+      g_eyecatchSavedFor = nullptr;
     }
     if (seq == 100 && !(frame >= g_quietFrom && frame < g_quietTo)) {
       eyecatch_step(frame);

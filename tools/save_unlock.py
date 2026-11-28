@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # save_unlock.py SAVEDIR [--routes all|NAME,...] [--cg] [--movies] [--bromides] [--extras] [--all] [--dry-run]
-#                [--show] [--tables-from PATH]
+#                [--show] [--marks] [--tables-from PATH]
 #
 # Edits the system part of the game's save (SAVEDIR/savefile.dat) so that the gallery of "The Free & Easy Day
 # in N.Y." is open: routes recorded as cleared, event pictures, movies, bromides, music. It sets the flags the
@@ -22,7 +22,8 @@
 # The sound gallery has no locks. The photo album shows photos taken with the Cameratron on a photo outing of
 # the free day; they are scene data, not flags, and this tool does not make any.
 #   --dry-run        print the changes, write nothing
-#   --show           print what the save holds (system flags, slots) and exit
+#   --show           print what the save holds (system flags, slots, read marks per script) and exit
+#   --marks          as --show, and list which messages of each script are marked as read
 #   --tables-from P  where to take the game's save scrambling tables from (they are game data and not in this
 #                    repository): the game executable (sakurawars5, sakurawars5.exe), the Wii main.dol, or the
 #                    decompilation's src/auto/text_8000D868.cpp. Default: $SWV_DECOMP_DIR or the decompilation
@@ -233,6 +234,30 @@ class Save:
                 out.append((i, ep, part, secs))
         return out
 
+    def read_marks(self):
+        """The read marks (SMMK chunk after SFLG in SPER): [(script name, id, messages, bitmap bytes)]."""
+        d, E = self.d, self.E
+        sper = SYS_OFF + 0x10
+        o = sper + 0x10
+        end = sper + 0x10 + struct.unpack_from('<I', d, sper + 4)[0]
+        while o < end and d[o:o + 4] != b'SMMK':
+            size, hs = struct.unpack_from('<II', d, o + 4)
+            if not hs:
+                return []
+            o += size + hs
+        if d[o:o + 4] != b'SMMK':
+            return []
+        size, hs = struct.unpack_from('<II', d, o + 4)
+        r, stop, out = o + hs, o + hs + size, []
+        while r + 0x24 <= stop:
+            sig, bits, rsize = struct.unpack_from(E + 'IiI', d, r + 0x18)
+            if rsize == 0:
+                break
+            name = bytes(d[r:r + 0x18]).split(b'\0')[0].decode('ascii', 'replace')
+            out.append((name, sig, bits, bytes(d[r + 0x24:r + 0x24 + (bits + 7) // 8])))
+            r += rsize
+        return out
+
     def suspend_used(self):
         return self.d[SUSPEND_OFF + 4] != 0
 
@@ -333,7 +358,7 @@ def plan(save, opts):
     return out
 
 
-def show(save):
+def show(save, verbose=False):
     print('byte order: %s' % ('little-endian (PC)' if save.E == '<' else 'big-endian (Wii)'))
     for i, ep, part, secs in save.slots():
         print('slot %2d: episode %d, play time %d:%02d:%02d' % (i + 1, ep, secs // 3600, secs // 60 % 60, secs % 60))
@@ -354,6 +379,25 @@ def show(save):
         v, tag = save.sys.raw(i)
         if v or tag != TAG_INT:
             print('  s[%3d] = 0x%08X%s' % (i, v, '' if tag == TAG_INT else ' (tag 0x%04X)' % tag))
+    marks = save.read_marks()
+    print('read marks: %d scripts' % len(marks))
+    for name, sig, bits, bm in marks:
+        n = sum(bin(b).count('1') for b in bm)
+        line = '  %-23s id 0x%08X  %4d of %4d messages read' % (name, sig, n, bits)
+        if verbose and n:
+            line += '  ' + ','.join(_ranges([i for i in range(bits) if bm[i >> 3] >> (i & 7) & 1]))
+        print(line)
+
+
+def _ranges(idx):
+    out, i = [], 0
+    while i < len(idx):
+        j = i
+        while j + 1 < len(idx) and idx[j + 1] == idx[j] + 1:
+            j += 1
+        out.append(str(idx[i]) if i == j else '%d-%d' % (idx[i], idx[j]))
+        i = j + 1
+    return out
 
 
 def main():
@@ -367,6 +411,7 @@ def main():
     ap.add_argument('--all', action='store_true')
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--show', action='store_true')
+    ap.add_argument('--marks', action='store_true')
     ap.add_argument('--tables-from')
     a = ap.parse_args()
     names = [n for n, _, _ in ROUTES]
@@ -387,8 +432,8 @@ def main():
         with open(path, 'rb') as f:
             raw = f.read()
         save = Save(raw, enc)
-        if a.show:
-            show(save)
+        if a.show or a.marks:
+            show(save, a.marks)
             return
         if not (routes or opts['cg'] or opts['movies'] or opts['bromides'] or opts['extras']):
             sys.exit('save_unlock: nothing to do (see --all, --routes, --cg, --movies, --bromides, --extras, --show)')

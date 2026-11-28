@@ -106,7 +106,40 @@ game's key (`CipherValue_Rekey`). To change a value, keep its salt and the store
 
 Records of `{char name[0x18], u32 script id, s32 messages, s32 record size, bitmap}`, one bit per message of
 that script that was shown; the list ends at a record of size 0. Used only to let read text be skipped. Nothing
-in the gallery depends on it.
+in the gallery depends on it. `save_unlock.py --show` lists the records, `--marks` also the message numbers.
+
+- **The list in memory.** `AdvInit` gives `ScrMesMark` a fixed work area (`SysReservedGetAddr(0)`, 0x5000
+  bytes; "Message Mark Full!!" when a new record would not fit). The list lives there for the whole session and
+  is never cleared by a scene, a battle or a New Game; only reading the system data replaces it.
+- **A record per script.** Whenever a script file is loaded (`ScrSystem_AddBinary`: story `sNNNN.msx`, battle
+  event `slg_ev_*.msb`, `longest.msx`, ...) `ScrMesMark_Add` appends a record for it unless one with that name
+  exists: the name (at most 23 characters), the script's signature, its message count, the size
+  `((count + 7) / 8 + 0x27) & ~3`, the bitmap all 0 ("Message Mark Add." / `USE` / `WORK` in the log). A record
+  whose name matches but whose signature does not (a changed script) is removed ("Script Changed! Message Mark
+  Erased."). Records are in the order the scripts were first loaded.
+- **A mark per message.** `AdvMessage_CmdPrint` (`text_80205688.cpp`) handles one message of a script. When it
+  starts it looks up the message's bit (`ScrFlag_GetMesMark`) and stores it as option value 0x12 ("this text has
+  been read"); when the message is finished (state 41, also when it was skipped) it sets the bit
+  (`ScrFlag_SetMesMark`): bit `n & 7` of byte `n >> 3` of the bitmap for message `n`. Bytes, so the order is the
+  same on both machines; the record's three numbers are in host byte order like everything else.
+- **Saved and loaded with the system data only.** Every write of `savefile.dat` (a save, the suspend, the
+  file's creation) writes the whole list as it is in memory (`ScrFlag_SaveSystem`: descriptor with the mark flag
+  set; the save slots and the suspend data do not carry marks). Reading the system data at start-up
+  (`AdvSuspend_LoadSystem`) replaces the list with the saved one. Messages shown after the last write are lost
+  if the game is left without saving, as on the Wii.
+- **Skip.** `MrsIsSkip` (`text_8008F6C4.c`) uses the option "message skip" (option value 3, default 4) only
+  when the game has been cleared (`s[16] > 0`): 1 skips read text by itself, 2 all text, 4 read text while the
+  skip button is held, 5 all text while it is held; 0, 3, 6 and an uncleared game never skip. "Read" is the
+  value 0x12 above, so only messages whose bit is set are skipped by 1 and 4.
+  `AdvSequence_Phase2Pre` sets value 0x12 to 1 at the start of every story sequence of a cleared game, but each
+  numbered message overwrites it with its own bit, so that default only reaches text printed without a message
+  number.
+
+Checked on PC (session 15 "read"): a New Game played to the first intermission marks exactly the messages
+shown (`s0101.msx` 133 of 278 with the autoplay's choices; a Dolphin run of the Wii game with other choices,
+132); a save → restart → Load Game → next part → save keeps them and adds `s0102.msx`. A game started with the
+dev option `--sequence 2001` loads `s0101.msx` before it jumps (a record with no bit set) and never loads
+`s0102`/`s0103`; its saves have no marks for those scenes.
 
 ## 4. A save slot
 
@@ -217,7 +250,8 @@ flags, so `save_unlock.py` leaves the album as it is.
 ## 7. `tools/save_unlock.py`
 
 ```
-tools/save_unlock.py SAVEDIR --show                      what the save holds
+tools/save_unlock.py SAVEDIR --show                      what the save holds (flags, slots, read marks per script)
+tools/save_unlock.py SAVEDIR --marks                     the same, with the numbers of the read messages
 tools/save_unlock.py SAVEDIR --all [--dry-run]           everything below
 tools/save_unlock.py SAVEDIR --routes all|NAME,...  --cg  --movies  --bromides  --extras
 ```
@@ -247,8 +281,11 @@ touched, but a game continued from them reads the flag):
   chosen as the partner only with `g[7] == 1` (and enough trust); `s0101`, `s0102`, `s0401`, `s0403`, `s0601`
   have smaller differences. A play-through continued from a slot gets these from then on. (Read from the
   scripts, not played.)
-- Story text counts as read and movies can be skipped (`AdvSequence_Phase2Pre` sets the "already read" value
-  for sequences 1000..1099 when `s[16] > 0`; `Movie()` takes `s[16]` as "may be skipped"). (Read from the code.)
+- Read text can be skipped (the message skip option does nothing before a clear) and movies can be skipped
+  (`Movie()` takes `s[16]` as "may be skipped"). Which text counts as read is the read marks (section 3):
+  `AdvSequence_Phase2Pre` sets the "already read" value for sequences 1000..1099 when `s[16] > 0`, but every
+  numbered message replaces it with its own mark (seen: unmarked messages of `s0101` are shown and voiced with
+  skip on, marked ones are skipped).
 - The pause menu's explanation page is its cleared variant (`SysStartMenu`; read from the code).
 
 New Game stays the ordinary New Game (no clear data, so no carry-over question), and the save slots load as

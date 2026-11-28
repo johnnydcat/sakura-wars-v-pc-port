@@ -47,6 +47,9 @@ something, the later section is right. The current state of the whole game is th
 - [Session 12 — b9](#session-12--b9): battle 2009 won, mission 2010 rules, statues / stick LIPS / sequence 1007 against Dolphin
 - [Session 13 — opt](#session-13--opt): the PC settings screen, volumes, two installed game versions
 - [Session 14 — seam](#session-14--seam): tile grid on 2D pictures above 640x480; tiles stitched with their neighbours' texels
+- [Session 15 — save](#session-15--save): the save format, `tools/save_unlock.py`, the gallery viewers of the Free & Easy Day (four fixes)
+- [Session 15 — seam2](#session-15--seam2): the rest of the 2D screens at 6x and 3x; battle still scene and face / body joins stitched, sprite edges, the GX survey tool
+- [Session 15 — read](#session-15--read): read marks ("skip read text") checked: not lost on PC; the owner's save started at `--sequence 2001`
 
 ## Build and run
 
@@ -2436,3 +2439,335 @@ runs do not repeat their frame numbers, and 6x screenshots are 7 MB each); `seam
   that is intended (a character's outline over a background), not a gap.
 - With `render_scale=0` the pictures are filtered correctly but the frame is still resampled by the fades'
   feedback copy (deviation 2), as before.
+
+## Session 15 — save
+
+The save file's format, a tool that opens the gallery of "The Free & Easy Day in N.Y." in a save, and the
+gallery's viewers, which had never run on PC. Run dir `<scratchpad>/runs_save` (own headless weston, own save
+folders and ini; `run.sh`, `vrun.sh`, `gvrun.sh`, `ebg.sh`, `mvrun.sh` + `movies.py`, `work/mvcheck.py`; contact
+sheets `sheet_*.png`). Nothing committed. Decomp `main.dol` SHA-1 unchanged (`bcac2ab2…`), build-g builds.
+
+### The save format and the tool
+
+`docs/save_format.md` has all of it: the scrambling of `savefile.dat` (key byte + three substitution tables of
+the game), the layout (header, system data, 48 slots, suspend data), the two checksums, the value cipher of the
+flag stores, and which system flags the game sets for an ending, an event picture, a bromide, a password
+reward. `tools/save_unlock.py` edits those flags (`--show`, `--all`, `--routes`, `--cg`, `--movies`,
+`--bromides`, `--extras`, `--dry-run`); it keeps a timestamped copy of the file first. Things worth knowing:
+
+- PC and Wii files have the same layout but the game's own numbers are in host byte order; the tool reads both.
+- The gallery is not a menu: with a cleared save sequence 1100 is a free-movement day in the theater, and the
+  viewers hang off map events (`longest.msX`; `SetupExtra(type, param)` + `Extra()`). Uncleared, the day is only
+  a room with the password screen and the bromide album.
+- "Cleared" is one flag (`s[16]`) plus one bit per ending in `s[17]`; there are six endings, and three more
+  bits for episode 8 events that add photo partners. Event pictures are "seen" bits set by the picture loader;
+  movies are not registered at all (12 of 40 hang on the ending bits); the 30 password bromides and two album
+  pages can only come from passwords.
+- Not unlockable by flags: the photo album (Cameratron photos are stored scenes).
+
+### How the viewers were driven
+
+The uncleared day offers "Browse photos" (`SetupExtra(2)`) two A presses into the room. `gvrun.sh` runs that
+under gdb with one breakpoint at `AdvExtra_CmdSetup` that rewrites the unit's two command arguments (+0x38 type,
++0x3C parameter), so the same entry opens any viewer: 0/1..7 the seven picture lists, 1 the photo album, 2
+bromides, 3 the Juke Box, 4/0 movies, 4/1 Super Attacks. Input is frame-scheduled (`--input`). Two rules learnt:
+with `--fast` the frame at which the room's choice appears moves by a few hundred frames between runs (loads
+take wall time), so anything that must not get a stray A is run at 60 Hz, where it was stable (choice gone by
+frame 2650, list ready by 2700); and movies run on the wall clock, so their runs are 60 Hz runs with waits
+computed from the files' lengths (`ffprobe`). The real way in was run once with the autoplay
+(`--autostart --autobattle`, `SWV_AUTO_TITLE=4 SWV_AUTO_CHOICE=1`): room → "Go to the theater" → map → places
+502, 505, 604, 601 → "View the photos" → the first picture list.
+
+### Fixed: every second event picture locked, plane and title exchanged (decomp, text_800E57D4.cpp)
+
+The seven picture lists are 14-byte items of seven big-endian `s16`, kept in the source as `u32` words. On a
+little-endian host the `s16` view of a word has its halves exchanged: item 0 read {plane, id, x, title, ...},
+and every odd item started one `s16` early, at the previous item's last field (0), so its "seen" id was 0:
+locked. With every picture bit set, 23 of 50 pictures of the first list cycled. PC: the words' halves change
+places (`EW()` around each constant; the Wii build sees the plain constant).
+
+### Fixed: movie list items read wrong (decomp, text_800E6A88.cpp)
+
+Same class: 8-byte items {`s16` movie, `s16` second movie, `s8` flag, `s8` bit, `s8` disc, pad} as two words.
+Unswapped, the two movies of an item were exchanged, the lock test read flag 0 / the wrong bit and no disc
+number was right. PC: first word's halves exchanged, second word byte-reversed (`MA()`, `MB()`).
+
+### Fixed: no movie of the gallery ever started (platform/cri/src/adxf.cpp)
+
+`LdMovieViewer_CmdExecute` waits for `GnkMsIsVoiceReady()` before it plays. That mark is set by `GnkMsManager`'s
+voice setup one frame after it asked for its AFS partition, **if the partition is then still loading**
+(`IzAfsPartition_IsNotLoading(...) == 0`, gnk_ms_manager.cpp, update case 1): on the Wii a partition load is
+never done within a frame. `ADXF_LoadPartitionNw` here is synchronous and `ADXF_GetPtStat` said "done" at once,
+so the mark stayed 0 for the whole run; nothing else reads it. Now the status reads "reading" for the two polls
+after a load. Found with gdb: viewer state 12, units 0x100F / 0x120 idle, `GnkMsIsVoiceReady()` 0.
+
+### Fixed: passwords converted with scrambled digit tables (decomp, text_800ED830.c)
+
+The password <-> bytes conversion uses the decimal digits of 16^k as byte strings; 17 of those tables are kept
+as words. PC: byte-reversed words (`DW()`). Check: `LdPotInput_ApplyPassword` called from gdb with two codes
+made by a re-implementation of the format (bromide 1; every field set) returns 1, a code with one symbol
+changed returns 0. Before the fix a valid code could not pass (the digits it was converted with were out of order within each word); that was read from the code, not run on an old build. Not done: typing a code
+on the pad and getting its reward from the script.
+
+### Verification (on copies of the owner's save, `save_unlock.py --all`)
+
+| What | Result |
+|---|---|
+| Bromides | 59 pictures cycle in the big viewer, 8 list pages with thumbnails and titles (`sheet_bromides.png`) |
+| Event pictures | lists 1-7: every tile unlocked, every picture shows in the big viewer (50 / 30 / 25 / 23 / 23 / 24 / 22), list pages with titles, B back to the room (`sheet_ebg1..7.png`) |
+| Movies, US and undub | all 40 entries (45 movie files) start in list order, each stays on screen for its length (two-part entries play both parts) and the list comes back after each; 60 Hz runs of 46 min, a screenshot every 5 s (`sheet_movies_*.png`, `work/mvcheck_*.txt`); undub: all 45 files come from the overlay |
+| Super Attacks, US and undub | all 26 entries start in list order and stay on screen for their length, back to the list each time (`sheet_attacks_*.png`); undub: 27 movie files taken from the overlay |
+| Juke Box | all 36 pieces start (`BGM001`..`BGM036` in the stream log), 6 pages (left / right) |
+| Photo album | opens empty ("Now Printing", 1/1) and closes; not seen with photos in it |
+| Cleared day, real path | title card, the visit, room, theater map, "View the photos" opens the first picture list |
+| Leaving | "Go to sleep" → the day's save question → the game rewrites the file: flags and slot intact, back to the title |
+| Main game | Load Game lists the owner's slot and loads it to the intermission menu; the main menu shows the six heroines |
+| 3x internal resolution | one picture list looked at (`SWV_RENDER_SCALE=3`): no tile seams in the samples taken |
+
+### Open
+
+- The photo album with photos; a photo outing; the quiz; the costume event; a password typed on the pad.
+- Second-play-through scenes that `s[16]` enables in the story (Ratchet as partner in episode 7): read from the
+  scripts, not played.
+- An observation, not followed up: in the owner's save the read marks of `s0101.msx` are all 0 (278 messages)
+  and `s0102` / `s0103` have no record, while battle event scripts and `s0104` are marked. A Wii save at the same
+  point has them. Either those scenes were played before the system data was first saved, or read marks of
+  story scripts are lost somewhere on PC ("skip read text" would be what suffers). Answered in "Session 15 — read": not lost.
+- Windows: the decomp fixes are constants and the cri fix is portable C++; not built there this session.
+
+## Session 15 — read
+
+Question from the save session: the owner's save (episode 2) has a record for `s0101.msx` with no message
+marked and none for `s0102` / `s0103`, while a Wii save at a similar point has all three. Are read marks lost on
+PC ("skip read text" skips only marked text)? **No.** Run dir `<scratchpad>/runs_read` (own weston, save folders,
+ini; `run.sh`, `grun.sh` + `marks.gdb` (breakpoints on `ScrMesMark_*` / `AdvSuspend_*System`), `skip.gdb`,
+`work/editmarks.py`). No decomp change; nothing committed.
+
+### How the game keeps them
+
+Read from the decomp (`text_80098F00.c` `ScrMesMark_*`, `text_800A2FC0.c` `ScrFlag_*MesMark` / `ScrFlag_Save`,
+`text_80205688.cpp` `AdvMessage_CmdPrint`, `text_8008F6C4.c` `MrsIsSkip`, `text_8021213C.cpp`); written up in
+`docs/save_format.md` ("Read marks"). In short: one list in a 0x5000-byte work area for the whole session; a
+record (name, signature, message count, bitmap) is appended when a script file is first loaded; a message's
+bit is set when its print finishes (bytes, bit `n & 7` of byte `n >> 3`, no word access, so nothing for the byte
+order to break); every write of `savefile.dat` stores the list with the system data, and reading the system data
+at start-up replaces it. Skip works only after a clear (`s[16]`), with the option "message skip" (default 4:
+read text while the button is held).
+
+### What was run (PC, `--autostart --autobattle --fast`, own save folders)
+
+| Run | Result |
+|---|---|
+| New Game, sequence 1010 to the first intermission, Save | `s0101.msx` 133 of 278 marked: 0-20, 29-59, 72-104, 120-135, 185-199, 214-217, 238-247, 275-277 (the autoplay's branch). The Dolphin saves of earlier sessions (Wii game, other LIPS answers) have 132 with the same block structure |
+| that save → restart → Load Game → 1011 → Save | `s0101` still 133, `s0102.msx` 339 of 1343; gdb counted 339 `ScrMesMark_Set` calls for it, one per message shown. The two system-data builds at start-up (`AdvSuspend_SaveSystem` before the load) do not touch the file (byte-identical after 600 frames) |
+| New Game with `--sequence 2001`, battle by `--win-battle`, 1013, Save at the episode 2 intermission | `s0101.msx` record with 0 of 278, no `s0102` / `s0103`, then the battle event scripts and `s0104.msx` 24 of 24: **the owner's save, record for record** (gdb: `s0101` is loaded and its record added at the start of 1010, then the dev option switches to 2001 before any message) |
+| cleared copy of the first save (`s[16] = 1`, option "message skip" = 1, bits 29-40 cleared), New Game again | marked messages are skipped (no voice, 12-30 frames each against 50-120 with skip off), messages 29-40 are shown and voiced exactly as with skip off (`skip1.txt` / `skip0.txt`) |
+| the same save played to the next Save | 29-40 marked again, plus the messages of the branches taken this time (167 of 278): the game re-marks text whenever it is shown |
+
+Expected state from the Wii: the owner's own Wii save (Dolphin, episode 1, 1:19:00) has `s0101` 130,
+`s0102` 301, `s0103` 479 marked and no battle records yet, the same shape as the PC runs. A Dolphin run of the
+same autoplay route was not made (the Wii has no autoplay; the branches differ with the answers). The Dolphin saves
+made by earlier sessions show a jump of their own (`s0102` with 0 marks, no `s0103`, then the battle).
+
+### The owner's save
+
+Its records say how it was made: `s0101` loaded but not one message finished, `s0102` / `s0103` never loaded,
+an episode-2 slot at 0:20:45 play time. That is a game started with `--sequence 2001` (or New Game at 1010 left
+by a dev jump before the first message), most likely from when battle 2001 was first played by hand (Session 7);
+with an ordinary New Game
+the first write of the file is at the intermission after `s0101`, with its messages marked. The marks of a
+story played before that boot without a save never reached the file. They cannot be repaired: the game derives
+nothing from flags or progress, it only sets a bit when a message is shown. Playing those scenes again marks
+them (the next save keeps them); setting bits with a tool would mark text as read that was not.
+
+`tools/save_unlock.py`: `--show` now lists the read-mark records, `--marks` the message numbers.
+Dev aid fixed: with `SWV_AUTO_SAVE=1`, after Load Game the intermission's Save entry is disabled by the game and
+the autoplay chose it again every 120 frames forever; now a Save that does not open the save screen is tried
+four times ("Save not available") and the autoplay resumes. And the
+"already saved at this menu" pointer is forgotten outside sequence 100: the next intermission's menu object can
+sit at the same address, and the autoplay then resumed without saving (`src/main/dev_autobattle.cpp`).
+Side note: `s0103.msx` has 1699 messages in the US data and 1698 in the owner's Wii save (made from other data:
+the undub overlay replaces `s0103`; not checked which) with the same signature, so a switch of game version keeps the record and its
+bits, which then belong to shifted messages after the first difference. Not followed up.
+
+## Session 15 — seam2
+
+Follow-up of session 14, whose "not covered" list was (1) every screen that is not a `DivCg` picture beyond
+title, main menu and Options, and (2) the pieces of `DivCg` pictures that the stitcher refuses. Both were gone
+through at 6x and 3x over the whole game. Result: three more things fixed (the still scene behind battle events,
+the joins between a character's face and body, sprite edges next to another sprite in their atlas), no strip of
+any picture drawn falls back to the inset, and no other screen kind shows a seam. 640x480 output is unchanged.
+Deviation 3 is extended; design in `docs/gfx_bridge.md` ("Textures: tile stitching", "Textures: sprite edges").
+Run dir `<scratchpad>/runs_seam2` (own headless weston; `scripts/` has the helpers named below, `keep/` the
+crops). Nothing committed. Decomp `main.dol` SHA-1 unchanged (`bcac2ab2…`); `abi_check.py` (also
+`--platform`), `indirect_call_scan.py` (1002 sites), `narrow_return_scan.py`, `bitfield_scan.py`,
+`gfx_test/sdk_abi_check.py` (138 bridge functions, 1131 sites): no findings; `localsize_scan.py` on the two
+`DivCg` / `HyPrimList` files: 0.
+
+### Method
+
+Looking at screenshots does not scale to a whole game, and a detector that only sees pictures cannot tell a
+seam from a drawn line (session 14's detector scores the message window's edges as high as a real grid once
+all periods are tried, see below). So the survey works on what is drawn:
+
+- `SWV_DUMP_VERTS=1` (new) adds every vertex of each immediate primitive to a frame dump, and who drew it.
+  `tools/dev_runs/gxsurvey.py` replays the dump's GX state (matrices, projection, texture and palette loads),
+  finds the textured upright rectangles, and for each edge of each rectangle that is magnified at the render
+  scale works out from the texel data (`SWV_DUMP_TEX`; decoders for the GX formats) what the linear filter
+  blends in there: nothing (clamped edge, or the rectangle beside it continues the texture, or the texels
+  beyond the edge equal what the neighbour shows: a stitched tile), the texels of an atlas neighbour (`bleed`,
+  with the mean step outwards and, for comparison, inwards), the far edge of a repeating texture (`wrap`), or a
+  clamped edge against another texture's clamped edge (`abut`: a tile border). Tile periods are therefore not
+  assumed: any two rectangles that meet are found, whatever their size.
+- `scripts/surv.sh` runs one game sequence unthrottled with the autoplay and sends the game `SIGUSR1` every few
+  seconds; each dump (two frames: GX calls, textures, 6x pictures) is analysed and deleted at once
+  (`scripts/ana.py`: the survey records, a thumbnail, 100 % crops round the worst new edges, and the picture
+  test below). `scripts/all.sh` does that for the 53 story and battle sequences (1010 to 1082, 2001 to 2014,
+  battles with `--god --win-battle 2`), six or seven at a time; menus and the gallery have runs of their own
+  (below). `scripts/agg.py` / `cmp.py` / `sheet.py` / `paths.py` group the records by class and texture, compare
+  two surveys, make contact sheets of the crops and name the draw paths (`addr2line` on the return addresses).
+- The picture test (kept as a second opinion for what the survey cannot see: 3D, rotated quads): session 14's
+  ratio profile, searched for a regular grid of any whole period from 8 logical pixels up (plus n x 480/7) with
+  at least four lines, and per 160-pixel block for the known pitches.
+- Before / after on one scene: `SWV_SPRITE_CLAMP_TEST=10,2.5,alt` runs the sprite code in every second frame
+  only, and a dump is two consecutive frames, so `ana.py` cuts the same place out of both (`ab/`).
+
+Sample: 5615 dumped frames at 6x with the build of HEAD `ff29912` plus the dump code ("before",
+990232 textured quads, of which 769316 upright rectangles), 4320 at 6x and
+3085 at 3x with the final build, 422 at 3x before on sequences 2001, 1011, 1020, 1021; every
+sequence of the coverage table was entered by at least one run (the runs chain on through the intermission
+menu). Menus (89 frames at 6x): logos, strap screen, title, main menu, Load Game list, intermission menu,
+Condition, Friendship chart, Options, the Free & Easy Day room, password pad. Gallery (293 frames at 6x, with
+the `save` agent's unlocked save and its way in, a gdb breakpoint that rewrites the arguments of
+`AdvExtra_CmdSetup`): the seven event-picture lists and the bromides, every second picture or so in the big
+viewer, and the list pages.
+
+### Draw paths
+
+Named from the return addresses in the dumps. Nearly everything 2D ends in the `HyPrim` lists, so the last
+column says who fills them.
+
+| Draw path (GX side) | Filled by | What | Texture use |
+|---|---|---|---|
+| `HyPrimList_DrawTexVertsProj` ← `HyPrimList_Draw` ← `HyPrim_DrawCallback` | `DivCg_Draw` | story backgrounds, event CGs, standing characters and faces, gallery pictures, bromides; the still scene behind battle events | stitched copies (66x66, 34x34, 34x66 CI8; 66x66 / 34x34 RGBA8 since this session) |
+| same | `GnuText` | all text | glyph cells of a 512x128 CI4 atlas, drawn at 0.75 |
+| same, and `HySprite_DrawCallback` | `GnuSprite` / `GnuSpriteParts` (the `.bfX` interface files) | message window, portraits and their frames, name plates, LIPS windows and gauges, clock, place-name plates, Cameratron frame, battle HUD, turn menu, area diagram, menus | sub-rectangles of 256x256 (some 512x512, 128x128, 64x64) CI8 / CI4 atlases, clamped; sprite edge code since this session |
+| `HyPrimList_DrawTexVertsProj` ← `HyEnv_PrimCallback` | movie player (`MlSfdDraw`), screen effects, `GnuWipe*` | movie frames, wipes, fades | one whole 640x448 RGBA8 texture per quad (a movie frame is a single texture); 512x512 CI8 wipe patterns |
+| `HyPrimList_DrawTexVerts` ← `HyPrimList_Draw` (`HyPrim_DrawCallback`, `HyEnv_PrimCallback`), `HyPrimList_DrawSprite` | `Abk` effect models, particles, 3D markers | battle and map effects, damage numbers, cursors | whole 16x16 to 128x128 textures, mostly in perspective or rotated |
+| `IzGlare_DrawTexQuad` | glare filter | bloom chain of the 3D scenes | whole 64x64 / 128x128 / 640x448 RGBA8 render targets |
+| `IzScreenFx_DrawQuad` | stencil volumes | shadows | whole 640x448 I8 |
+| `HyEnv_RenderToTexture` → the `HyPrim` paths | Cameratron viewfinder | the scene rendered into a 256x256 RGBA8 texture, shown with moving texture coordinates | stitched tiles inside, one clamped quad outside |
+| `IzMesh_Draw` (display lists) | 3D models | battle, free-movement maps, 3D menus | repeating / clamped model textures in perspective: not a 640x480-only matter, outside this survey |
+| `SysStrap_Phase3Pre` | strap screen | 640x480 CI8, one quad | whole texture |
+
+### Findings and fixes
+
+**1. The still scene behind battle events (fixed).** While a story event runs inside a battle (tutorial
+panels, dialogue with portraits, every battle), the 3D scene is frozen: the frame buffer is copied to a
+320x448 RGBA8 texture, which becomes a `DivCg` picture of 64x64 tiles (32x32 in the bottom rows) drawn at
+128 x 68.6 pixels per tile. `DivCg_Stitch_PC` only took CI8 pages, so these tiles were drawn clamped: at 6x a
+grid of flat 6-pixel bands 768 pixels apart horizontally (twelve render pixels per texel) over the whole
+picture behind the message window. The survey found it as `abut` edges between 64x64 RGBA8 textures (mean step
+across the border up to 21 levels against 2 to 4 inside); `SWV_TRACE=gx` had no fallback line because the whole
+picture had no copy (that case is logged now: `stitch fallback (no copy ...) piece -1632` = format 6, 32 bits).
+Fix: `stitch.cpp` copies RGBA8 tiles as well (`bpp` in the tile record; 4x4 blocks of A R / G B pairs; opacity
+from the texel's alpha), `DivCg_StitchFormat_PC` lets them through, and because such a picture can get new
+texels in the same pages, a hash of the pages is kept with the copies and they are made again when it changes.
+
+**2. Face against body (fixed).** A standing character is two or more pictures side by side: the body's tiles
+and, in the gap they leave, the face (one picture per expression and mouth shape). Session 14 let a picture
+take border texels from another one only where both texels are opaque, which is right where they overlap (a
+face over the hole of an event CG) and wrong where they do not: an outline that crosses from one picture's
+tile into the other's (hair, a collar, the jaw line) kept the clamp on the opaque side and got a half-texel
+notch. Before: 13510 tile edges whose border texels were not what the tile next to them shows, in 2201 of the 5615 frames (mean difference up to 12.6 levels; one measured join: step across the border 16.0 levels against 4.7 six pixels beside it). Fix (`neighbour_texel`): if the other picture has no tile under the edge
+texel itself, the pictures are side by side there and its texel is taken whatever it is. After:
+639 such edges in 45 of 4320 frames (the measured join: 3.3 against 4.9); what is left are frames in which the two pictures are not on one texel grid (a character
+moving in or bobbing: the face is placed a fraction of a texel off the body's grid for those frames, so there
+is no neighbour texel to take) and cross-fades between two gallery pictures.
+
+**3. Sprite edges (fixed where it showed).** With the survey's `bleed` records sorted by size, the edges fall
+into the three kinds listed in `docs/gfx_bridge.md`. Visible lines at 6x: the lit segments of the stick LIPS
+window's gauge (a dark line along the top of every segment: step 177 levels to the row beyond, 54 to the next
+row inside),
+the portrait frame's medal (a line from the piece above it in a 64x64 atlas), single glyphs whose cell touches
+the next glyph. Not visible, and correctly so: the portraits, which are packed
+pieces of one drawing with a row of surroundings round each piece (step outwards 13, inwards 11: the same
+picture going on), and every edge towards transparent texels. `sprite_clamp.cpp` keeps an edge inside its
+sprite only in the first case; the test and its thresholds are in `docs/gfx_bridge.md`. A first version that
+treated every atlas edge that way was wrong: it put clamp seams into the packed portraits, which is how the
+surroundings rows were found.
+
+**4. Nothing falls back.** `swv_gfx_stitch_fallback` logs each piece of a picture drawn without a copy while
+stitching is on. Over all runs of both builds (every picture drawn in about 40000 stitch builds, sampled or
+not, the gallery's 197 event pictures and 59 bromides included): no strip that "is not an upright, evenly
+mapped cut of whole texels", no tile without a copy; the only lines were the RGBA8 pictures of finding 1 before
+their fix. The inset path (`DivCg_InsetCellUV_PC`) is therefore not reached by anything seen; it stays as the
+fallback. Not searched: the picture files themselves (they sit in the packed scene archives; the strips of a
+picture that no run draws were not read).
+
+### Table
+
+"Step" is the survey's figure at 6x: the largest mean colour step (8-bit levels, colour times alpha) that the
+filter gets wrong on an edge of that kind, before → after; for stitched tiles the mismatch between the border
+texels and the neighbour. 3x in brackets where measured before.
+
+| Screen | Draw path | Stitched / kept inside? | Step at 6x, before → after | Status |
+|---|---|---|---|---|
+| Story backgrounds, event CGs (story parts, battles, gallery lists 1-7, bromides), title cards, next-episode and eyecatch pictures | `DivCg_Draw`, CI8 | stitched (session 14) | tile borders inside a picture: none in either build (1.5 million tile edges checked against their neighbours before, 1.1 million after) | ok |
+| Standing characters and the faces set into event CGs: joins between two pictures | `DivCg_Draw`, two pictures | stitched across pictures; side-by-side rule new | up to 12.6 on 13510 edges in 2201 of 5615 frames → 639 edges in 45 of 4320 frames (3x: 1278 edges in 195 of 422 frames → 166 in 11 of 3085); one join measured: 16.0 across the border against 4.7 beside it → 3.3 against 4.9 | fixed; rest open (pictures off each other's texel grid, overlap cases the survey cannot judge) |
+| Still scene behind battle story events and tutorials | `DivCg_Draw`, RGBA8 capture | not stitched → stitched | 21.2 in every such frame (39 of 5615; 3x: 21.2 in 40 of 422) → none; picture test rows / columns 5.64 / 5.29 → 1.08 / 0.86 | fixed |
+| Message window, name plates, portraits and their frame | `GnuSprite` | atlas; portraits packed with surroundings (left alone); medal piece kept inside | medal 91.3 → 9.1; portraits 5.3 → 5.3 (right as it is) | fixed / ok |
+| LIPS: timed bar, choice lists, analog gauge, stick LIPS (dials and segment gauge), click screens | `GnuSprite` | atlas; lit gauge segment kept inside | segment top edge 73.7 (step 177 outwards, 54 inwards) → kept inside; frames in which a segment grows (crop at half a texel) keep 33.5 | fixed |
+| Text: messages, choices, menus, plates | `GnuText`, 512x128 CI4 atlas at 0.75 | glyph cells; single edges kept inside | towards empty cells only (up to 21, a fade); the few cell edges with the next glyph's ink beyond them are kept inside | ok |
+| Free-movement map: clock, place-name plates, area map, markers (2D); the map itself is 3D | `GnuSprite`; models | atlas | fades, and steps below 5 | ok |
+| Cameratron: frame, buttons, viewfinder, photo frame | `GnuSprite`; viewfinder = scene rendered to a 256x256 texture, one quad | stitched tiles inside the viewfinder | frame: fades only; the viewfinder quad ends beyond the rendered picture at a fraction of a texel (40 to 81 against the unused rows, at every resolution) | ok |
+| Logos, strap screen, title, main menu, Load Game list, intermission menu, Condition, Friendship chart, Options, password pad | `GnuSprite`, whole textures, 3D menu models | atlas | nothing above 2.6 except fades | ok |
+| Battle interface: gauges, action wheel, unit panels, portraits, area diagram, turn menu, Situation / Stratagem windows, tutorial panels, cut-in portraits | `GnuSprite`, `Abk` | atlas | up to 27 on thin bars whose own rows differ as much (105 outwards against 137 inwards): no line visible; fades | ok |
+| Damage numbers, cursors, hit and booster effects | `Abk`, sprites in perspective or rotated | whole small textures | not upright rectangles: outside the test; picture test: nothing | ok (not measured edge by edge) |
+| Movies (opening, attack and event movies, credits) | `MlSfdDraw` through `HyPrim`: one 640x448 RGBA8 texture, one quad | single texture | no edge inside the picture; none found | ok |
+| Fades, wipes, glare, shadows | `GnuWipe*`, `IzGlare`, `IzScreenFx` | whole render targets | none | ok |
+| Gallery (Free & Easy Day): list pages, big viewer, bromide frame | `DivCg_Draw`, `GnuSprite` | stitched | no fallback; mismatches only in one cross-fade frame between two pictures (10.9, 18 edges) | ok |
+| Text log, photo album with photos, minigame-like events not on the autoplay's route | `GnuText`, `GnuSprite` (same paths) | | not opened | not looked at |
+
+### The picture test
+
+Session 14's detector with every period allowed: over the 5615 before frames the best "grid"
+has a median energy of 3.8 and is above 4 in 2462 frames, almost always four lines 108 logical pixels apart in
+the rows (letterbox edges and the message window): it cannot be used without knowing where tiles could be.
+Asking for six lines or more leaves 42 frames above 3: 28 flat frames (a fade to white or black, where the
+measure degenerates), 3 drawn stripes (the flag of a title card, a fence), and 11 battle frames with seven
+lines 64 pixels apart in the rows, energy 3.7 to 6.7: the still scene of finding 1, which the pictures do show.
+After: the flat frames and the stripes, no battle frame. The free-movement maps and the battles themselves (3D)
+show no grid in either build.
+
+### 640x480 is unchanged; the switches
+
+Both new pieces of code sit behind `swv_gfx_stitch_enabled()`, which is 0 at 640x480. Checked on New Game at
+60 fps, old build against new at 1x: `SWV_DUMP_PRIMS` of frame 5400 (event CG with two faces) equal line by
+line (1019 primitive, texture and palette lines; one heap address differs, a font page), the screenshot of
+that frame equal (0 of 307200 pixels); frames 1600, 3000, 6000, 8700 differ between the builds exactly as two
+runs of the new build differ from each other (2223 / 2051, 219299 / 193293, 274347 / 277678, 16655 / 16655
+pixels: title sparkles, movie and pan a frame apart, a blink). With `SWV_TILE_STITCH=0` at 6x the new build draws what the old build draws with the same switch (frame 6000, background alone: 0 of 11059200 pixels differ); `SWV_SPRITE_CLAMP=0` turns the sprite part off alone (no constant-coordinate pieces in the dumps).
+
+### Run helpers (run dir `scripts/`)
+
+`surv.sh NAME BIN SCALE WALLSEC DUMPDT ARGS...` (survey of one run; `surv2.sh` the same at 60 fps for
+frame-scheduled input, `survg.sh` under gdb for the gallery), `all.sh SURVEY SCALE WALLSEC DUMPDT JOBS SEQ...`,
+`ana.py`, `gxsurvey.py` (also `tools/dev_runs/`), `cls.py` (the classes), `agg.py`, `cmp.py BEFORE AFTER`,
+`sheet.py`, `paths.py SURVEY BINARY`, `gal.sh`, `one.sh` (New Game at 60 fps, fixed frames), `seamdet.py`.
+
+### Open
+
+- A face a fraction of a texel off the body's grid (above): inherent in two pictures filtered separately; the
+  Wii shows the same join whenever the offset is not whole.
+- Sprite edges that blend with a foreign texel across a small step stay as they are (the test wants a step of
+  more than 10 levels and 2.5 times the step inwards plus 10). The largest left in the survey: thin bars of the
+  battle unit panel (step 105 outwards against 137 inwards, no visible line).
+- Animated crops (a gauge segment growing, a window opening) end at a fraction of a texel and are not touched;
+  they blend at 640x480 too.
+- Not opened by any run: the text log, the photo album with photos in it, whatever the autoplay's choices do
+  not lead to. They use the paths of the table (`GnuText`, `GnuSprite`, `DivCg`).
+- (Not a defect: the darker margin round the Cameratron viewfinder's picture is its focus rectangle; 640x480
+  shows it too.)
+- 3D-mapped textures (maps, models) were not surveyed: their filtering does not change character at 640x480.
+- The picture files were not scanned offline for strips the stitcher would refuse (finding 4).

@@ -48,6 +48,12 @@ afterwards (the decompilation's own `ninja` checks the SHA-1 of `main.dol`).
 | `cxx_vconvert.py model\|probe\|asserts\|apply\|pcprobe SCAN.json ...` (see its header) | mwcc's C++ object model (vptr position, vtable layout, one destructor slot) for classes with virtual functions |
 | `gfx_test/wgpipe_rewrite.py [--apply] FILE...` | the game's direct GX FIFO stores (`*(volatile f32 *)0xCC008000 = x`) → `SWV_WGP_*` |
 
+## Save tool
+
+| Tool | What it does |
+|---|---|
+| `save_unlock.py SAVEDIR [--show] [--marks] [--all] [--routes all\|NAME,...] [--cg] [--movies] [--bromides] [--extras] [--dry-run] [--tables-from PATH]` | edits the system part of `SAVEDIR/savefile.dat` so that the gallery of "The Free & Easy Day in N.Y." is open: endings recorded, event pictures, movies, bromides, password rewards. It sets the flags the game itself sets and leaves the save slots, the suspend data, the options and every other flag alone; prints each change; makes `savefile.dat.bak-DATE-TIME` first (copy it back to revert). `--show` lists what a save holds (also the read marks per script; `--marks` adds which messages). Works on PC saves and on Wii saves (Dolphin's NAND folder). The file's scrambling tables are game data: they are read from the game executable, a `main.dol` or the decompilation at run time (`--tables-from`). Format and flag list: `docs/save_format.md` |
+
 ## Test programs
 
 Stand-alone programs for one platform layer each, built from their own `CMakeLists.txt`. Those that read game
@@ -87,3 +93,4 @@ same name is separate), `SWV_TEST_DISC` (`rvl_test`: the disc's `files` director
 | `g10.gdb` | gdb script: logs the calls of the battle event-script instructions |
 | `args40.txt`, `argsb.txt`, `argse.txt`, `argsf.txt` | frame-scheduled `--input` sequences from before `--autostart` existed (title → New Game → first scenes / first battle) |
 | `dectex.py TEX [TLUT1 [TLUT2]] OUT.png` | decodes a CI4 / CI8 texture dumped by `SWV_DUMP_TEX` (`tex_*.bin`) with its palette(s) (`tlut_*.bin`) to a PNG; size and formats are read from the file names. Needs ImageMagick |
+| `gxsurvey.py LOG TEXDIR SCALE [--frame N] [--out FILE.jsonl]` | reads a frame dumped with `SWV_DUMP_VERTS=1` and `SWV_DUMP_TEX` and lists, for every magnified upright 2D rectangle, what the linear filter blends in on its edges above 640x480 (atlas neighbours, a repeating texture's far edge, tile borders), from the texel data. Needs numpy; `docs/gfx_bridge.md`, "Textures: sprite edges" |
