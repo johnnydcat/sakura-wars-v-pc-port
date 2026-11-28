@@ -1,0 +1,62 @@
+// The port's own settings (docs/options.md): display, volumes, which installed game version is used.
+// They belong to the installation, not to a save: they are kept in sakurawars5.ini and applied at start-up;
+// command-line options and environment variables override the file for one run without being written back.
+#pragma once
+
+#include <string>
+
+namespace swvpc {
+
+struct Settings {
+  bool fullscreen = false;        // borderless desktop fullscreen
+  int windowW = 640, windowH = 480;  // size of the window when not fullscreen
+  int renderScale = -1;           // internal resolution: -1 automatic, N = N x 640x480, 0 = the window's own size
+  bool softGlow = true;           // soft edges on additive glows (deviation 1); false = as on the Wii
+  bool vsync = false;
+  int volMaster = 100, volVoice = 100, volMusic = 100, volSfx = 100, volMovie = 100;  // per cent
+  std::string gameVersion;        // "us" | "undub"; empty = the version of the base data tree
+};
+
+// What is installed (written by swv-install into the ini and the overlay's manifest).
+struct DataInfo {
+  std::string base = "us";        // version of the data root: "us" (retail disc) or "undub"
+  std::string overlayDir;         // tree with the files of the other version that differ ("" = none)
+  bool overlayOk = false;         // the overlay is complete (manifest present, every file there with its size)
+  std::string overlayWhy;         // if not: the reason, for the log and the settings screen
+  int overlayFiles = 0;
+  std::string other() const { return base == "undub" ? "us" : "undub"; }
+};
+
+// Field ids for the override / touched bookkeeping.
+enum Field {
+  F_FULLSCREEN, F_WINDOW, F_RENDER_SCALE, F_SOFT_GLOW, F_VSYNC, F_VOL_MASTER, F_VOL_VOICE, F_VOL_MUSIC, F_VOL_SFX,
+  F_VOL_MOVIE, F_GAME_VERSION, F_COUNT
+};
+
+// Reads the ini (path "" = sakurawars5.ini in the working directory, then next to the executable). Unknown
+// lines are kept and written back unchanged. Returns the path that was read, or the path a save will create.
+std::string load(const std::string& path, const std::string& exeDir);
+// Any value of the file by key ("" if absent): data=, backend=, ...
+std::string ini_value(const char* key);
+// `key=value` from the command line (--set) or a derived override: changes the running value only.
+// Returns false for an unknown key or a value that does not parse.
+bool override_value(const std::string& key, const std::string& value);
+bool overridden(Field f);
+// The user changed this field in the settings screen: from now on it is written to the file.
+void touch(Field f);
+// Writes the file if something a save would write differs from what is on disk. Returns false if the file
+// cannot be written (logged once).
+bool save();
+
+Settings& get();
+DataInfo& data();
+// Reads data_version= / overlay= from the ini and checks the overlay's manifest.
+void detect_data(const std::string& dataRoot);
+// The version this run uses: the setting if that version is installed, else the base version.
+std::string active_version();
+const char* version_label(const std::string& v);  // "US Wii release" / "Undub"
+
+// Pushes the values into the platform layers (volumes, render scale, glow edges, VSync). Safe to call often.
+void apply_runtime();
+
+}  // namespace swvpc

@@ -91,24 +91,16 @@ static bool ieq(const std::string& a, const std::string& b) {
     return true;
 }
 
-bool resolve_path(const char* cri_path, std::string& host) {
-    std::string rel = normalize(cri_path);
-    if (rel.empty()) return false;
-    std::lock_guard<std::mutex> lk(g_path_m);
-    auto it = g_path_cache.find(rel);
-    if (it != g_path_cache.end()) {
-        host = it->second;
-        return true;
-    }
-    const std::string& root = root_locked();
+static std::string g_overlay;  // swv_cri_set_overlay_root: looked at before the root ("" = none)
+
+// One tree: the exact path, else a case-insensitive walk.
+static bool resolve_in(const std::string& root, const std::string& rel, std::string& host) {
     std::error_code ec;
     fs::path direct = fs::path(root) / rel;
     if (fs::is_regular_file(direct, ec)) {
         host = direct.string();
-        g_path_cache[rel] = host;
         return true;
     }
-    // case-insensitive walk
     fs::path cur(root);
     size_t start = 0;
     while (start <= rel.size()) {
@@ -134,8 +126,29 @@ bool resolve_path(const char* cri_path, std::string& host) {
     }
     if (!fs::is_regular_file(cur, ec)) return false;
     host = cur.string();
-    g_path_cache[rel] = host;
     return true;
+}
+
+bool resolve_path(const char* cri_path, std::string& host) {
+    std::string rel = normalize(cri_path);
+    if (rel.empty()) return false;
+    std::lock_guard<std::mutex> lk(g_path_m);
+    auto it = g_path_cache.find(rel);
+    if (it != g_path_cache.end()) {
+        host = it->second;
+        return true;
+    }
+    const std::string& root = root_locked();
+    if (!g_overlay.empty() && resolve_in(g_overlay, rel, host)) {
+        if (const char* tr = getenv("SWV_CRI_LOG"); tr && *tr == '1') log("from the overlay: %s", rel.c_str());
+        g_path_cache[rel] = host;
+        return true;
+    }
+    if (resolve_in(root, rel, host)) {
+        g_path_cache[rel] = host;
+        return true;
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------------------- File
@@ -309,6 +322,12 @@ void swv_cri_set_root(const char* host_dir) {
     std::lock_guard<std::mutex> lk(g_path_m);
     g_root = host_dir ? host_dir : ".";
     g_root_set = true;
+    g_path_cache.clear();
+}
+
+void swv_cri_set_overlay_root(const char* host_dir) {
+    std::lock_guard<std::mutex> lk(g_path_m);
+    g_overlay = host_dir ? host_dir : "";
     g_path_cache.clear();
 }
 

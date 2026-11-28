@@ -16,6 +16,11 @@
 //
 // Options (docs/controls.md has the same list with the environment variables in one table):
 //   --data DIR            data root: the disc's files/ directory (the one that contains DISK1/)
+//   --config FILE         settings file to read and write instead of sakurawars5.ini (working directory, then
+//                         next to the executable)
+//   --fullscreen, --windowed, --window WxH, --game-version us|undub, --set KEY=VALUE
+//                         override a setting of the file for this run (KEY: the file's keys, docs/options.md);
+//                         not written back unless the value is then changed in the settings screen
 //   --save DIR            save folder (as SWV_SAVE_DIR)
 //   --lang N              system language the game is told (Wii SC code; default 1 = English, as SWV_LANGUAGE)
 //   -h, --help            print the option summary
@@ -47,6 +52,10 @@
 //                         has reached TURN, so bosses and gimmicks act first. F9 arms / disarms it while playing
 //   --sequence N          DEV: New Game starts game sequence N (e.g. 2001 = first SLG battle) instead of 1010
 //   --window WxH          DEV: initial window size (default 640x480); the 4:3 picture is letterboxed/pillarboxed
+//   --mouse F:X,Y[:down|up|click]  DEV: mouse event at window position X,Y at frame F (default: move only)
+//   --resize F:WxH        DEV: resize the window at frame F
+//   --exec F:COMMAND      DEV: run a shell command at frame F and wait for it (e.g. a capture of the window, which
+//                         unlike --screenshot shows the port's settings screen)
 //   --null                Dawn Null backend (no window output)
 //   --fast                no frame limiter (VIWaitForRetrace returns at once)
 //   --fast-from F[:HZ]    DEV: from frame F on, run at HZ frames per second (default 0 = no limiter): a
@@ -85,6 +94,9 @@
 #include "swv/platform.h"
 #include "swv/rvl.h"
 #include "swv/snd.h"
+
+#include "pc_options.h"
+#include "pc_settings.h"
 
 #include <atomic>
 #include <chrono>
@@ -161,8 +173,25 @@ struct KeyPress {
   unsigned frame;
   SDL_Scancode code;
   unsigned len;
+  unsigned mod = 0;  // SDL_KMOD_* ("alt+Return")
 };
 std::vector<KeyPress> g_keys;  // --key: keyboard events (the stick has no KPAD button mask)
+struct MouseEv {
+  unsigned frame;
+  float x, y;
+  int action;  // 0 move, 1 down, 2 up, 3 click (down, up two frames later)
+};
+std::vector<MouseEv> g_mouse;  // DEV --mouse
+struct ExecAt {
+  unsigned frame;
+  std::string cmd;
+};
+std::vector<ExecAt> g_execs;  // DEV --exec
+struct ResizeAt {
+  unsigned frame;
+  int w, h;
+};
+std::vector<ResizeAt> g_resizes;  // DEV --resize
 unsigned g_shotEvery = 0, g_shotFrom = 0;
 std::string g_shotDir;
 unsigned g_maxFrames = 0;
@@ -197,34 +226,9 @@ std::string exe_dir() {
   return slash == std::string::npos ? "." : s.substr(0, slash);
 }
 
-// sakurawars5.ini in the working directory or next to the executable, lines `key=value`:
-//   data=/path/to/files      the disc's files/ directory (the one that contains DISK1/)
-//   backend=vulkan           d3d11 | d3d12 | vulkan (as SWV_BACKEND; default: aurora's choice)
-std::string config_value(const char* key) {
-  const std::string prefix = std::string(key) + "=";
-  for (const std::string& path : {std::string("sakurawars5.ini"), exe_dir() + "/sakurawars5.ini"}) {
-    FILE* f = std::fopen(path.c_str(), "r");
-    if (!f) {
-      continue;
-    }
-    char line[4096];
-    std::string out;
-    while (std::fgets(line, sizeof line, f)) {
-      std::string l = line;
-      while (!l.empty() && (l.back() == '\n' || l.back() == '\r' || l.back() == ' ')) {
-        l.pop_back();
-      }
-      if (l.rfind(prefix, 0) == 0) {
-        out = l.substr(prefix.size());
-      }
-    }
-    std::fclose(f);
-    if (!out.empty()) {
-      return out;
-    }
-  }
-  return {};
-}
+// sakurawars5.ini (working directory, then next to the executable; --config FILE names another file), lines
+// `key=value`: data=DIR, backend=..., and the settings of pc_settings.h. Read by swvpc::load.
+std::string config_value(const char* key) { return swvpc::ini_value(key); }
 
 unsigned parse_buttons(const std::string& s) {
   // KPAD (Wii Remote core) button bits
@@ -260,6 +264,7 @@ void shutdown_platform() {
     return;
   }
   std::fflush(stdout);
+  swvpc::save();  // the window size, and anything changed with a hotkey
   swv_cri_server_stop();
   swv_audio_shutdown();
 }
@@ -426,7 +431,8 @@ void on_present(unsigned frame) {
       hold |= r.mask;
     }
   }
-  if (g_autobattle) {
+  const bool uiOpen = swvpc::ui_is_open();  // the dev autoplay does not operate the port's settings screen
+  if (g_autobattle && !uiOpen) {
     unsigned b = 0;
     int st = 0;
     float sx = 0.f, sy = 0.f;
@@ -434,7 +440,7 @@ void on_present(unsigned frame) {
     hold |= b;
     swv_input_inject_stick(st, sx, sy);
   }
-  if (g_autostart) {
+  if (g_autostart && !uiOpen) {
     lbl_8056FEE8 = 1;
     unsigned tb = 0;
     if (gGnkSequenceId < 1000 && gGnkSequenceId != 100) {
@@ -460,8 +466,45 @@ void on_present(unsigned frame) {
       e.key.scancode = k.code;
       e.key.key = SDL_GetKeyFromScancode(k.code, SDL_KMOD_NONE, false);
       e.key.down = frame == kf;
+      e.key.mod = static_cast<SDL_Keymod>(k.mod);
       e.key.windowID = SDL_GetWindowID(aurora_get_window());
       SDL_PushEvent(&e);
+    }
+  }
+  for (const auto& m : g_mouse) {  // DEV --mouse
+    const unsigned mf = abs_frame(m.frame);
+    if (frame == mf) {
+      SDL_Event e{};
+      e.type = SDL_EVENT_MOUSE_MOTION;
+      e.motion.windowID = SDL_GetWindowID(aurora_get_window());
+      e.motion.x = m.x;
+      e.motion.y = m.y;
+      SDL_PushEvent(&e);
+    }
+    const bool down = (m.action == 1 || m.action == 3) && frame == mf + 1;
+    const bool up = (m.action == 2 && frame == mf + 1) || (m.action == 3 && frame == mf + 3);
+    if (down || up) {
+      SDL_Event e{};
+      e.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+      e.button.windowID = SDL_GetWindowID(aurora_get_window());
+      e.button.button = SDL_BUTTON_LEFT;
+      e.button.down = down;
+      e.button.clicks = 1;
+      e.button.x = m.x;
+      e.button.y = m.y;
+      SDL_PushEvent(&e);
+    }
+  }
+  for (const auto& r : g_resizes) {  // DEV --resize: what dragging the window's edge does
+    if (frame == abs_frame(r.frame) && aurora_get_window()) {
+      SDL_SetWindowSize(aurora_get_window(), r.w, r.h);
+    }
+  }
+  for (const auto& x : g_execs) {  // DEV --exec
+    if (frame == abs_frame(x.frame)) {
+      std::fflush(stderr);
+      const int rc = std::system(x.cmd.c_str());
+      std::fprintf(stderr, "[boot] --exec at frame %u: rc %d: %s\n", frame, rc, x.cmd.c_str());
     }
   }
   if (frame % 600 == 0) {
@@ -512,9 +555,39 @@ void on_present(unsigned frame) {
   }
 }
 
+// Keys of the port itself, taken from the event stream (an event watch sees scripted --key events too, which the
+// keyboard state does not): F1 opens / closes the PC settings, Esc closes them, F11 and Alt+Enter switch between
+// window and fullscreen. Called on whichever thread pumps or pushes events: only atomics are touched.
+bool SDLCALL on_sdl_event(void*, SDL_Event* e) {
+  if (e->type != SDL_EVENT_KEY_DOWN || e->key.repeat) {
+    return true;
+  }
+  switch (e->key.scancode) {
+  case SDL_SCANCODE_F1:
+    swvpc::ui_request_toggle();
+    break;
+  case SDL_SCANCODE_ESCAPE:
+    swvpc::ui_request_close();
+    break;
+  case SDL_SCANCODE_F11:
+    swvpc::request_fullscreen_toggle();
+    break;
+  case SDL_SCANCODE_RETURN:
+  case SDL_SCANCODE_KP_ENTER:
+    if (e->key.mod & SDL_KMOD_ALT) {
+      swvpc::request_fullscreen_toggle();
+      swv_input_suppress_until_release();  // Enter is also the game's Plus button: not this press
+    }
+    break;
+  default:
+    break;
+  }
+  return true;
+}
+
 void usage() {
   std::fprintf(stderr,
-               "usage: sakurawars5 [--data DIR] [--frames N] [--screenshot F:PATH]... [--screenshot-every N:DIR[:FROM]]\n"
+               "usage: sakurawars5 [--data DIR] [--config FILE] [--fullscreen | --windowed] [--window WxH] [--game-version us|undub] [--set KEY=VALUE]... [--frames N] [--screenshot F:PATH]... [--screenshot-every N:DIR[:FROM]]\n"
                "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--autobattle] [--autobattle-until F] [--autobattle-quiet F:N] [--autobattle-until-myturn] [--autostart [HZ]] [--sequence N] [--god] [--attack MULT] [--win-battle [TURN]] [--window WxH] [--null] [--fast] [--fast-from F[:HZ]] [--lang N] [--save DIR] [-h|--help]\n"
                "  DIR is the disc's files/ directory (the one that contains DISK1/).\n"
                "  What each option does: docs/controls.md (CONTROLS.md in a package), section \"Testing aids\".\n");
@@ -530,7 +603,8 @@ int main(int argc, char** argv) {
   // 2. OS: this thread becomes the Wii main thread
   swv_os_init();
 
-  std::string data;
+  std::string data, configPath;
+  std::vector<std::pair<std::string, std::string>> overrides;  // settings named on the command line
   bool fast = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -543,6 +617,50 @@ int main(int argc, char** argv) {
     };
     if (a == "--data") {
       data = next();
+    } else if (a == "--config") {
+      configPath = next();
+    } else if (a == "--fullscreen" || a == "--windowed") {
+      overrides.emplace_back("fullscreen", a == "--fullscreen" ? "1" : "0");
+    } else if (a == "--game-version") {
+      overrides.emplace_back("game_version", next());
+    } else if (a == "--set") {
+      const std::string v = next();
+      const auto eq = v.find('=');
+      if (eq == std::string::npos) {
+        usage();
+        return 2;
+      }
+      overrides.emplace_back(v.substr(0, eq), v.substr(eq + 1));
+    } else if (a == "--mouse") {
+      const std::string v = next();  // F:X,Y[:down|up|click]
+      const auto c1 = v.find(':');
+      const auto cm = v.find(',');
+      const auto c2 = c1 == std::string::npos ? std::string::npos : v.find(':', c1 + 1);
+      if (c1 == std::string::npos || cm == std::string::npos) {
+        usage();
+        return 2;
+      }
+      const std::string act = c2 == std::string::npos ? "" : v.substr(c2 + 1);
+      g_mouse.push_back({static_cast<unsigned>(std::atoi(v.c_str())), static_cast<float>(std::atof(v.c_str() + c1 + 1)),
+                         static_cast<float>(std::atof(v.c_str() + cm + 1)),
+                         act == "down" ? 1 : act == "up" ? 2 : act == "click" ? 3 : 0});
+    } else if (a == "--resize") {
+      const std::string v = next();  // F:WxH
+      const auto c = v.find(':');
+      const auto x = v.find('x');
+      if (c == std::string::npos || x == std::string::npos) {
+        usage();
+        return 2;
+      }
+      g_resizes.push_back({static_cast<unsigned>(std::atoi(v.c_str())), std::atoi(v.c_str() + c + 1), std::atoi(v.c_str() + x + 1)});
+    } else if (a == "--exec") {
+      const std::string v = next();
+      const auto c = v.find(':');
+      if (c == std::string::npos) {
+        usage();
+        return 2;
+      }
+      g_execs.push_back({static_cast<unsigned>(std::atoi(v.c_str())), v.substr(c + 1)});
     } else if (a == "--frames") {
       g_maxFrames = static_cast<unsigned>(std::atoi(next().c_str()));
     } else if (a == "--screenshot") {
@@ -584,15 +702,19 @@ int main(int argc, char** argv) {
       const std::string v = next();
       const auto c1 = v.find(':');
       const auto c2 = c1 == std::string::npos ? std::string::npos : v.find(':', c1 + 1);
-      const SDL_Scancode code =
-          c1 == std::string::npos ? SDL_SCANCODE_UNKNOWN
-                                  : SDL_GetScancodeFromName(v.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1).c_str());
+      std::string name = c1 == std::string::npos ? "" : v.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1);
+      unsigned mod = 0;
+      if (name.rfind("alt+", 0) == 0) {  // "alt+Return": the key with Alt held
+        mod = SDL_KMOD_LALT;
+        name.erase(0, 4);
+      }
+      const SDL_Scancode code = name.empty() ? SDL_SCANCODE_UNKNOWN : SDL_GetScancodeFromName(name.c_str());
       if (code == SDL_SCANCODE_UNKNOWN) {
         usage();
         return 2;
       }
       g_keys.push_back({static_cast<unsigned>(std::atoi(v.substr(0, c1).c_str())), code,
-                        c2 == std::string::npos ? 6u : static_cast<unsigned>(std::atoi(v.substr(c2 + 1).c_str()))});
+                        c2 == std::string::npos ? 6u : static_cast<unsigned>(std::atoi(v.substr(c2 + 1).c_str())), mod});
     } else if (a == "--input-every") {
       // --input-every F:N:BUTTONS[:LEN]: from frame F, press BUTTONS every N frames for LEN frames (default 6)
       const std::string v = next();
@@ -621,8 +743,7 @@ int main(int argc, char** argv) {
         usage();
         return 2;
       }
-      g_windowW = static_cast<unsigned>(std::atoi(v.c_str()));
-      g_windowH = static_cast<unsigned>(std::atoi(v.substr(x + 1).c_str()));
+      overrides.emplace_back("window", v);
     } else if (a == "--null") {
       g_null = true;
     } else if (a == "--autobattle") {
@@ -672,7 +793,28 @@ int main(int argc, char** argv) {
     }
   }
 
-  // 3. data root
+  // 3. settings file, then what the command line and the environment override for this run
+  const std::string iniPath = swvpc::load(configPath, exe_dir());
+  if (const char* e = std::getenv("SWV_RENDER_SCALE")) {
+    swvpc::override_value("render_scale", e);
+  }
+  if (const char* e = std::getenv("SWV_SOFT_ADDITIVE")) {
+    swvpc::override_value("soft_glow", std::atoi(e) != 0 ? "1" : "0");
+  }
+  if (const char* e = std::getenv("SWV_GAME_VERSION")) {
+    overrides.insert(overrides.begin(), {"game_version", e});
+  }
+  for (const auto& o : overrides) {
+    if (!swvpc::override_value(o.first, o.second)) {
+      std::fprintf(stderr, "[boot] '%s=%s' is not a setting with a valid value (keys and values: docs/options.md)\n",
+                   o.first.c_str(), o.second.c_str());
+      return 2;
+    }
+  }
+  g_windowW = static_cast<unsigned>(swvpc::get().windowW);
+  g_windowH = static_cast<unsigned>(swvpc::get().windowH);
+
+  // 4. data root
   if (data.empty()) {
     if (const char* e = std::getenv("SWV_DATA")) {
       data = e;
@@ -704,10 +846,31 @@ int main(int argc, char** argv) {
   swv_set_data_root(data.c_str());
   swv_cri_set_root(data.c_str());
   std::fprintf(stderr, "[boot] data root: %s\n", data.c_str());
+  // Which game version: the base tree as it is, or the base tree with the complete set of the other version's
+  // files laid over it (docs/options.md). Fixed for the whole run.
+  swvpc::detect_data(data);
+  {
+    const swvpc::DataInfo& di = swvpc::data();
+    const std::string want = swvpc::get().gameVersion;
+    const std::string active = swvpc::active_version();
+    if (active != di.base) {
+      swv_set_data_overlay(di.overlayDir.c_str());
+      swv_cri_set_overlay_root(di.overlayDir.c_str());
+    }
+    swvpc::ui_set_running_version(active);
+    std::fprintf(stderr, "[boot] game version: %s (data root: %s; other version: %s)\n", swvpc::version_label(active),
+                 swvpc::version_label(di.base),
+                 di.overlayOk ? ("installed, " + std::to_string(di.overlayFiles) + " files in " + di.overlayDir).c_str()
+                              : di.overlayWhy.c_str());
+    if (!want.empty() && want != active) {
+      std::fprintf(stderr, "[boot] game_version=%s is not available (%s): using %s\n", want.c_str(),
+                   di.overlayWhy.c_str(), swvpc::version_label(active));
+    }
+  }
 
   swv_os_set_exit_handler(on_exit_handler);
 
-  // 4. aurora
+  // 5. aurora
   AuroraConfig cfg{};
   cfg.appName = "Sakura Wars V";
   cfg.desiredBackend = g_null ? BACKEND_NULL : BACKEND_AUTO;
@@ -725,7 +888,9 @@ int main(int argc, char** argv) {
                          : s == "null"   ? BACKEND_NULL
                                          : BACKEND_AUTO;
   }
-  cfg.vsync = false;      // VIWaitForRetrace paces at 59.94 Hz
+  cfg.vsync = swvpc::get().vsync;  // default off: VIWaitForRetrace paces at 59.94 Hz
+  cfg.startFullscreen = swvpc::get().fullscreen;
+  cfg.imGuiInitCallback = [](const AuroraWindowSize*) { swvpc::ui_init_fonts(); };
   cfg.emulateXfb = true;  // the game clears the EFB with a GXCopyTex right after GXCopyDisp
   cfg.windowWidth = g_windowW;
   cfg.windowHeight = g_windowH;
@@ -741,7 +906,13 @@ int main(int argc, char** argv) {
     SDL_SetWindowTitle(info.window, "Sakura Wars V: So Long, My Love");
   }
 
-  // 5. graphics bridge
+  if (info.window) {
+    SDL_AddEventWatch(on_sdl_event, nullptr);
+  }
+  swvpc::ui_set_enabled(!g_null && info.window != nullptr);
+  swv_gfx_set_ui_callback(swvpc::ui_frame);
+
+  // 6. graphics bridge
   swv_gfx_init();
 #ifndef _WIN32
   std::signal(SIGUSR1, on_dump_signal);
@@ -753,12 +924,14 @@ int main(int argc, char** argv) {
     swv_gfx_set_retrace_rate(0);
   }
 
-  // 6. audio (nw4r::snd replacement + CRI mixed in); the CRI server starts on the game's first CRI call
+  // 7. audio (nw4r::snd replacement + CRI mixed in); the CRI server starts on the game's first CRI call
   if (swv_audio_init() != 0) {
     std::fprintf(stderr, "[boot] no audio device: running silent\n");
   }
+  swvpc::apply_runtime();  // volumes, internal resolution, glow edges
+  std::fprintf(stderr, "[boot] settings: %s\n", iniPath.c_str());
 
-  // 7. the game, on the Wii main thread, with a Wii-like argv
+  // 8. the game, on the Wii main thread, with a Wii-like argv
   static char arg0[] = "main.dol";
   char* gargv[] = {arg0, nullptr};
   std::fprintf(stderr, "[boot] entering the game's main\n");

@@ -47,6 +47,7 @@ VIRetraceCallback s_postCb = nullptr;
 u32 s_lastCbCount = 0;
 void (*s_exitCb)() = nullptr;
 void (*s_presentHook)(unsigned) = nullptr;
+int (*s_uiCb)(void) = nullptr;
 std::atomic<bool> s_exitRequested{false};
 
 u32 retrace_count() {
@@ -89,6 +90,14 @@ void handle_events() {
     case AURORA_UNPAUSED:
       s_paused = false;
       break;
+    case AURORA_WINDOW_RESIZED: {
+      const AuroraWindowSize& w = ev->windowSize;
+      u32 rw = 0, rh = 0;
+      AuroraGetRenderSize(&rw, &rh);
+      log("window resized: %ux%u (%ux%u pixels), frame buffer %ux%u, render size %ux%u", w.width, w.height,
+          w.native_fb_width, w.native_fb_height, w.fb_width, w.fb_height, rw, rh);
+      break;
+    }
     default:
       break;
     }
@@ -101,12 +110,15 @@ void handle_events() {
 // multiple N of 640x480 (the smallest that covers the 4:3 picture in the window) and aurora scales that once to
 // the window at present. SWV_RENDER_SCALE=N fixes N; SWV_RENDER_SCALE=0 renders at the window's own size (as
 // before; sharpest, but with the artefacts above when the window is not a multiple of 640x480).
+std::atomic<int> s_scaleSetting{-2};  // swv_gfx_set_render_scale: -2 = not set, the environment decides
 void update_render_scale() {
-  static const int fixed = [] {
+  static const int envFixed = [] {
     const char* v = std::getenv("SWV_RENDER_SCALE");
     return v ? std::atoi(v) : -1;
   }();
   static int applied = -1;
+  const int set = s_scaleSetting.load(std::memory_order_relaxed);
+  const int fixed = set == -2 ? envFixed : set;
   int n = fixed;
   if (fixed < 0) {
     const AuroraWindowSize ws = aurora_get_window_size();
@@ -124,8 +136,10 @@ void update_render_scale() {
   }
 }
 
-void begin_frame_blocking() {
-  update_render_scale();
+void begin_frame_blocking(bool held = false) {
+  if (!held) {  // while the host's UI holds the game the frame buffer keeps its size: the picture must stay
+    update_render_scale();
+  }
   while (!aurora_begin_frame()) {  // minimized / surface lost: keep pumping
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     handle_events();
@@ -204,6 +218,10 @@ extern "C" float swv_gfx_content_scale(void) {
 
 extern "C" void swv_gfx_set_exit_callback(void (*cb)(void)) { s_exitCb = cb; }
 extern "C" void swv_gfx_set_present_hook(void (*fn)(unsigned frame)) { s_presentHook = fn; }
+extern "C" void swv_gfx_set_ui_callback(int (*fn)(void)) { s_uiCb = fn; }
+// Host setting (the port's options): internal resolution as SWV_RENDER_SCALE (N = N x 640x480, 0 = the window's
+// own size, -1 = automatic); -2 = back to the default (the environment variable, else automatic).
+extern "C" void swv_gfx_set_render_scale(int n) { s_scaleSetting.store(n < -2 ? -2 : (n > 8 ? 8 : n)); }
 extern "C" int swv_gfx_exit_requested(void) { return s_exitRequested ? 1 : 0; }
 extern "C" void swv_gfx_set_retrace_rate(double hz) {
   const u32 now = retrace_count();
@@ -219,12 +237,16 @@ extern "C" void swv_frame_present(void) {
   if (!on_gx_thread()) {
     return;
   }
+  int hold = 0;
   if (s_frameOpen) {
     gx_pre("swv_frame_present");
     if (s_black) {
       present_black();
     }
     tex_flush_retired();
+    if (s_uiCb) {
+      hold = s_uiCb();  // the host's Dear ImGui drawing for this frame; non-zero: hold the game (see below)
+    }
     aurora_end_frame();
     s_frameOpen = false;
     ++g_stats.frames;
@@ -262,6 +284,29 @@ extern "C" void swv_frame_present(void) {
   while (s_paused && !s_exitRequested) {  // focus lost with pauseOnFocusLost: hold the game here
     std::this_thread::sleep_for(std::chrono::milliseconds(16));
     handle_events();
+  }
+  // The host's UI holds the game (the port's settings screen): the game thread stays here and the picture the
+  // game showed last is presented again every 1/60 s with the UI on top (aurora keeps the XFB). Each of these
+  // passes counts as a presented frame for the present hook, so that scripted input still arrives. The VI clock
+  // is moved on by the time spent here: the game sees no jump in its retrace counter.
+  if (hold && s_uiCb && !s_exitRequested) {
+    const auto heldFrom = Clock::now();
+    while (hold && !s_exitRequested) {
+      begin_frame_blocking(true);
+      if (s_exitRequested) {
+        break;
+      }
+      hold = s_uiCb();
+      aurora_end_frame();
+      s_frameOpen = false;
+      ++g_stats.frames;
+      if (s_presentHook) {
+        s_presentHook(g_stats.frames);
+      }
+      handle_events();
+      std::this_thread::sleep_for(std::chrono::microseconds(16000));
+    }
+    s_t0 += Clock::now() - heldFrom;
   }
   begin_frame_blocking();
 }

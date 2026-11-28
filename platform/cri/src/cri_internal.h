@@ -119,6 +119,8 @@ public:
     void set_pan(int ch, int pan);                       // -15..15, -128 = auto
     void set_paused(bool p);
     void set_active(bool a);                             // inactive voices are not mixed nor drained
+    void set_category(int c);                            // SWV_CRI_CAT_*: which host volume applies
+    int category();
 
     // status
     bool drained();                                      // eos and everything consumed
@@ -126,7 +128,8 @@ public:
     bool paused();
 
     // consumer side (called by the mixer with the mixer lock held)
-    void mix_into(float* out, int frames, int out_rate);
+    // catgain: per-output-frame gain of this voice's category (the host volume, ramped), or nullptr for 1.0
+    void mix_into(float* out, int frames, int out_rate, const float* catgain);
 
 private:
     void update_gains_locked();
@@ -142,6 +145,7 @@ private:
     int16_t prev_[2] = {0, 0};                           // last frame consumed (interpolation)
     int16_t pprev_[2] = {0, 0};                          // the one before
     int64_t consumed_ = 0;
+    int category_ = 0;
 };
 void mixer_add(const std::shared_ptr<Voice>& v);
 void mixer_remove(Voice* v);

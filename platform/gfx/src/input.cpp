@@ -118,6 +118,8 @@ void apply_device_policy(s32 chan) {
   }
 }
 
+std::atomic<bool> s_suppress{false};  // swv_input_suppress_until_release
+std::atomic<u32> s_lastHold{0};       // newest hold the game was given (swv_input_last_hold)
 std::atomic<u32> s_inject{0};  // swv_input_inject (boot --input): scripted buttons for automated runs
 // swv_input_inject_stick (dev --autobattle): Nunchuk stick override on channel 0, x/y in [-1, 1]
 std::atomic<bool> s_stickOn{false};
@@ -192,6 +194,20 @@ void convert(s32 chan, u8* gameBuf, const KPADStatus* src, s32 n) {
   }
   if (chan == 0) {
     s_overlayHold[chan] = overlay;
+    auto* k0 = reinterpret_cast<KPADStatus*>(gameBuf);
+    if (s_suppress.load(std::memory_order_relaxed)) {
+      // The host's UI has just closed: nothing is passed on until every button has been let go once.
+      if (n > 0 && k0->hold == 0) {
+        s_suppress.store(false, std::memory_order_relaxed);
+      }
+      for (s32 i = 0; i < n; ++i) {
+        auto* k = reinterpret_cast<KPADStatus*>(gameBuf + i * kGameKpadSize);
+        k->hold = k->trig = k->release = 0;
+      }
+    }
+    if (n > 0) {
+      s_lastHold.store(k0->hold, std::memory_order_relaxed);
+    }
   }
 }
 
@@ -245,6 +261,30 @@ s32 read_common(s32 chan, void* samples, u32 count, s32* err) {
   return n > 0 ? n : 0;
 }
 } // namespace
+
+// Host UI (swv/gfx.h): one read of the emulated remote while the game does not read it.
+extern "C" unsigned swv_input_poll(float* sx, float* sy) {
+  static u32 s_hold = 0;  // the last sample: a read between two samples returns none
+  static float s_x = 0.f, s_y = 0.f;
+  apply_device_policy(0);
+  KPADStatus st[4];
+  const s32 n = KPADRead(0, st, 4);
+  if (n > 0) {
+    s_hold = st[0].dev_type != WPAD_DEV_CLASSIC ? st[0].hold : 0;
+    const bool fs = st[0].dev_type == WPAD_DEV_FREESTYLE;
+    s_x = fs ? st[0].ex_status.fs.stick.x : 0.f;
+    s_y = fs ? st[0].ex_status.fs.stick.y : 0.f;
+  }
+  if (sx) {
+    *sx = s_x;
+  }
+  if (sy) {
+    *sy = s_y;
+  }
+  return s_hold | keyboard_overlay();
+}
+extern "C" unsigned swv_input_last_hold(void) { return s_lastHold.load(std::memory_order_relaxed); }
+extern "C" void swv_input_suppress_until_release(void) { s_suppress.store(true, std::memory_order_relaxed); }
 
 // Boot (--input): hold these Wii Remote buttons on channel 0 until the next call (0 = release).
 extern "C" void swv_input_inject(unsigned hold_mask) { s_inject.store(hold_mask, std::memory_order_relaxed); }

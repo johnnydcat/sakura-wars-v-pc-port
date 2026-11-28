@@ -249,6 +249,53 @@ Supported. What differs from the retail image and what the port does about it (d
   chunk_repair.cpp`, `docs/deviations/README.md` entry 5); the installed data stays as it is on the image. An
   undub image built after the fix in the undub's `namefix.py` needs no repair and works the same way.
 
+### Two game versions in one installation (session 13)
+
+`swv-install --disc IMAGE --undub-disc IMAGE2 --dest DIR` (or `--disc` twice; the names do not assign roles).
+What the game does with the result is in [options.md](options.md), "B.2 Game version".
+
+- **Identification.** Each image is identified on its own: *US release* = the original `main.dol` and the retail
+  file list; *undub* = the known patched `main.dol` (`undub_dol_sha1` in the manifest); anything else is
+  "modified data" and can be installed alone, not as one of two versions. Two images of the same version are
+  refused. The Wii common key is asked for once per run.
+- **Base and overlay.** An installation that exists keeps the data tree it has (`data_version=` in its
+  `sakurawars5.ini`); a new one takes the US release as the base when it is given, else the image that is
+  given. The base image is extracted completely, as before (`DEST/data/files`). Of the other image only the
+  files that differ go to `DEST/data/undub-files` (or `us-files` when the base is the undub).
+- **By content, no built-in list.** Every file of the second image is compared with the base file byte by byte
+  (the whole image is read once: about 4 s for 6.3 GB here; the AES path uses AES-NI). Missing or different in
+  size counts as different. With the current undub image against the retail disc: 325 files, 4.03 GB (110
+  movies, the two voice archives, 213 script, text, texture and table files).
+- **The list.** `swv-overlay.txt` in the overlay folder: `version=`, `base=`, one `F SIZE PATH` line per file,
+  and `complete=N` as the last line. It is removed before anything is written and written last, after every
+  file has been checked by size, so an interrupted run leaves an overlay that the game ignores. Files in the
+  folder that are not part of the new list (an older undub image differed in more files) are deleted, because
+  the game takes every file it finds there once the overlay is in use.
+- **Re-runs.** A file already in the overlay is compared with the image and kept when equal; a missing or
+  damaged one is written again. Giving only the second image to an existing installation adds the overlay;
+  giving only the base image later keeps an overlay that is there. The lines the game itself writes into
+  `sakurawars5.ini` (volumes, display, `game_version=`) are kept.
+- **Disk space.** For an existing base tree the comparison runs before the space check, so the exact amount is
+  known; for a new installation 4.2 GB are assumed for the second version.
+- **`--data DIR`** (an already extracted tree as the base): a file of the second image that is not in that tree
+  under the installer's own name counts as different. A tree extracted by another tool keeps the disc's one
+  non-ASCII file name (`LONGDAY/POT/POT ….lnk`, a stray Windows shortcut the game never opens) in another
+  spelling, so that file lands in the overlay (326 files instead of 325). Harmless.
+- **One image only.** US release alone: as before, `data_version=us`, no overlay; the game's "Game version" row
+  shows "US Wii release" and is greyed out. Undub alone: the same with `data_version=undub`; the installer says
+  that only the undub version is installed and how to add the other.
+
+Tested (session 13, scratch installation, base = the already extracted retail tree through `--data`, so the
+full 5.9 GB base extraction was not repeated): both images in one run; the US image alone, then the undub image
+alone into the same folder ("this folder already holds the US Wii release data; the image given is the other
+version and is added to it"); both with the undub named first (the US release still becomes the base); one
+overlay file removed (the game falls back to the US release, logs the file, greys the row out; the next
+installer run writes it again, byte-identical); a stray file put into the overlay (removed). The installed
+game, built by the installer from the new payload, passes the installer's test run and plays with the undub
+selected. **Not run:** an undub-first installation with the undub as the base and `us-files` as the overlay
+(same code path with the roles swapped; needs 10 GB), a new two-image installation without `--data`, and
+anything on Windows.
+
 ## 4. User interface
 
 `swv-install --disc PATH --dest DIR` (one native program per platform, plain C, no runtime dependencies; the

@@ -2,6 +2,7 @@
 // ADX audio into a mixer Voice); mwPlyGetCurFrm hands out the frame due at the playback clock, and
 // fn_80255344 converts it into the game's texture buffer (GX RGBA8 tiles by default).
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <deque>
@@ -61,7 +62,8 @@ struct swv_mwply_obj : public Servable {
     MWSFD_CRPRM prm{};
     std::atomic<int> stat{MWE_PLY_STAT_STOP};
     int ach = 0, vch = 0, vol = 0;
-    bool paused = false;
+    bool paused = false;       // effective: game_pause || the host's hold (swv_cri_hold_movies)
+    bool game_pause = false;   // what the game asked for with mwPlyPause
     bool loop = false;
 
     std::vector<Entry> entries;
@@ -203,6 +205,8 @@ bool swv_mwply_obj::open_entry_locked(size_t i) {
             report_error("E1122630 mwPly: can't open '%s' (pt %d fl %d)", e.fname.c_str(), e.ptid, e.flid);
             return false;
         }
+        if (const char* tr = getenv("SWV_CRI_LOG"); tr && *tr == '1')
+            log("movie start: %s (pt %d fl %d)", e.fname.c_str(), e.ptid, e.flid);
         FileRange r = range;
         rd = [r](int64_t off, void* buf, size_t len) mutable -> size_t { return r.read(off, buf, len); };
         size = r.length;
@@ -231,6 +235,7 @@ bool swv_mwply_obj::open_entry_locked(size_t i) {
             mixer_add(voice);
             voice->set_volume_db10(vol);
             voice->set_paused(paused);
+            voice->set_category(SWV_CRI_CAT_MOVIE);
         }
         voice->set_eos(false);
         if (i == 0 || !has_audio) has_audio = true;
@@ -490,17 +495,41 @@ int32_t mwPlyGetStat(MWPLY h) {
 }
 int32_t fn_80253370(MWPLY h) { return mwPlyGetStat(h); }
 
-void mwPlyPause(MWPLY h, int32_t sw) {
-    auto o = lookup(h);
-    if (!o) return;
-    std::lock_guard<std::mutex> lk(o->m);
-    bool p = sw != 0;
+namespace {
+std::atomic<bool> g_host_hold{false};
+void apply_pause_locked(swv_mwply_obj* o) {
+    bool p = o->game_pause || g_host_hold.load();
     if (p == o->paused) return;
     double now = now_seconds();
     if (p) o->pause_t0 = now;
     else if (o->clock_on) o->paused_total += now - o->pause_t0;
     o->paused = p;
     if (o->voice) o->voice->set_paused(p);
+}
+}  // namespace
+
+void mwPlyPause(MWPLY h, int32_t sw) {
+    auto o = lookup(h);
+    if (!o) return;
+    std::lock_guard<std::mutex> lk(o->m);
+    o->game_pause = sw != 0;
+    apply_pause_locked(o.get());
+}
+
+// Host side (swv/cri.h): hold every movie (picture clock and sound) while the port's settings screen holds the
+// game, so that a movie neither runs on unseen nor has to catch up afterwards. Independent of the game's own
+// mwPlyPause state, which is restored when the hold ends.
+extern "C" void swv_cri_hold_movies(int on) {
+    g_host_hold = on != 0;
+    std::vector<std::shared_ptr<swv_mwply_obj>> list;
+    {
+        std::lock_guard<std::mutex> lk(g_p_m);
+        for (auto& kv : g_players) list.push_back(kv.second);
+    }
+    for (auto& o : list) {
+        std::lock_guard<std::mutex> lk(o->m);
+        apply_pause_locked(o.get());
+    }
 }
 
 void mwPlyGetTime(MWPLY h, int32_t* ncount, int32_t* tscale) {

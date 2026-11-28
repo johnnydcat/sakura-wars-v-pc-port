@@ -6,12 +6,15 @@ Development aids that are off unless asked for (cheats, autoplay, tracing) are i
 
 | # | Deviation | Default | Original behaviour |
 |---|---|---|---|
-| 1 | Soft edges on additive glows | on | `SWV_SOFT_ADDITIVE=0` |
-| 2 | Internal resolution above 640x480 | on | `SWV_RENDER_SCALE=1` |
+| 1 | Soft edges on additive glows | on | PC settings "Glow edges: As on the Wii", or `SWV_SOFT_ADDITIVE=0` |
+| 2 | Internal resolution above 640x480 | on | PC settings "Internal resolution: 1x", or `SWV_RENDER_SCALE=1` |
 | 3 | Event-CG tile sampling inset above native resolution | on | automatic at 640x480 |
 | 4 | Keyboard, mouse and gamepad as one Wii Remote + Nunchuk | on | n/a |
 | 5 | Mod data only: movie subtitles and chunk-alignment repair for the fan undub | automatic, never with retail data | subtitles: none without the undub's program patch; repair: the Wii crashes on that data |
 | 6 | No HOME Button Menu | always | n/a |
+| 7 | "PC Settings" screen (F1; Minus on the Options screen) and its label on the game's Options screen | available; changes nothing until used | do not open it; the label cannot be turned off |
+| 8 | Volume settings: master, voices, music, sound effects, movies | 100 % each = the original mix | leave them at 100 % |
+| 9 | Two installed game versions (US Wii release / undub) chosen by a setting | the version installed first; a one-image installation has no choice | install one image |
 
 ## 1. Soft edges on additive glows (`SWV_SOFT_ADDITIVE`)
 
@@ -23,7 +26,9 @@ faint rounded outline just above the character's shoulders that moves up and dow
 native resolution shows exactly the same outline; on a sharp, enlarged PC picture it is easier to notice.
 
 **Port:** for additive draws (`SRCALPHA`, `ONE`) that do not write depth, the test "alpha > r" with r <= 16 is
-dropped, so the glow fades out to nothing. Implemented in `platform/gfx/src/gx_bridge.cpp`.
+dropped, so the glow fades out to nothing. Implemented in `platform/gfx/src/gx_bridge.cpp`. Also a row of the
+PC settings ("Glow edges: Soft / As on the Wii", `soft_glow=` in `sakurawars5.ini`); the environment variable
+wins over the file.
 
 **Cost:** the part of each such glow that the Wii discards (below about 3.5 % of its colour) is drawn, so glows
 are very slightly larger and brighter than on the Wii. This applies to all additive effects, battle effects
@@ -51,7 +56,8 @@ smallest whole multiple of 640x480 that covers it, then scaled once to the windo
 that feed the previous frame back into the next one (story-scene fades) exact. Without the variable the multiple
 is at most 6. `SWV_RENDER_SCALE=N` fixes the multiple (1 = native), `SWV_RENDER_SCALE=0` renders at the window's
 own size. Implemented in
-`platform/gfx/src/vi.cpp`.
+`platform/gfx/src/vi.cpp`. Also a row of the PC settings ("Internal resolution: Automatic, 1x … 6x",
+`render_scale=` in `sakurawars5.ini`); the environment variable wins over the file.
 
 ## 3. Event-CG tile sampling
 
@@ -104,6 +110,45 @@ the game.
 **Port:** there is no such menu. The library behind it is replaced by stubs that report a menu closed at once
 (`platform/rvl/src/hbm_stub.c`), so after HOME (Backspace, Guide) the game goes straight back to play (as read from the code; not looked at in a run). To pause, use the game's own
 system menu (Plus); to leave, close the window, which takes the game's own power-off path.
+
+## 7. PC Settings screen
+
+**Original:** one Options screen (text speed, text advance, sound, voice, rumble, ringtone), stored with the
+save.
+
+**Port:** that screen is unchanged and still stores its values with the save. The port adds a second screen for
+what belongs to the PC installation: display mode (window / borderless fullscreen; also F11 and Alt+Enter),
+internal resolution (deviation 2), glow edges (deviation 1), VSync, the volumes (deviation 8) and the game
+version (deviation 9). It is drawn by the port with Dear ImGui, not with game art, opened with F1 or from the
+game's Options screen (Minus, or a click on the "PC settings" label the port draws in that screen's empty lower
+left corner), and holds the game while it is open: the game's main loop does not run, movies stop, streamed
+music and voices go on. Its values are kept in `sakurawars5.ini`. Everything else about it: `docs/options.md`.
+
+Two things are visible without opening it: the label on the game's Options screen, and that the game does not
+advance while the screen is open (there is no such pause on the Wii outside the HOME menu). The game's code has
+one hook for it (`SysOption_State3`, `TARGET_PC`).
+
+## 8. Volume settings
+
+**Original:** no volume controls besides "Voice ON / OFF"; levels are fixed by the game.
+
+**Port:** five gains, 0 to 100 %: master, voices (the game's two voice players), music (its BGM player), sound
+effects (everything from the sound archive) and movies (their sound tracks). They are applied in the port's
+mixers, ramped over 20 ms when changed. At 100 % a gain is not applied at all, so the default output is sample
+for sample the output without this feature (offline renders of the previous and the current build are
+byte-identical; `docs/bringup.md`, "Session 13 — opt"). The gains only attenuate.
+
+## 9. Two game versions in one installation
+
+**Original:** one disc, one set of data.
+
+**Port:** the installer can install the US disc image and an undub image together: one complete data tree and
+a folder with the 325 files of the other image that differ. The setting "Game version" (PC Settings) chooses
+which set the game reads, as a whole: either the pure tree of the US release, or the tree with every file of
+the undub (Japanese voices, Japanese movie sound, original names in text and artwork, movie subtitles). The
+choice is fixed when the program starts; nothing is mixed, and an incomplete folder is not used at all. With
+one image installed the game reads exactly that image's data, as before. What the undub data itself changes on
+screen is deviation 5. Design and file layout: `docs/options.md`, "B.2 Game version".
 
 ## Not listed: what a PC needs instead of a Wii
 

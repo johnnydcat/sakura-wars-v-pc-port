@@ -21,6 +21,9 @@ the log.
 - Windows (32-bit x86): builds, and runs under Wine. **It has never been run on real Windows**
   ([docs/windows_build.md](docs/windows_build.md) lists what that leaves open).
 - The fan undub image (Japanese voices) is supported, movie subtitles included.
+- PC settings screen (F1, or from the game's Options screen): window / fullscreen, internal resolution,
+  separate volumes for voices, music, sound effects and movies, and the choice between the US Wii release and
+  the undub when both images were installed ([docs/options.md](docs/options.md)).
 - Not done: widescreen, input remapping, a HOME menu.
 
 ## Installing (users)
@@ -41,7 +44,9 @@ The installer also needs the **Wii common key** to read the image. The key is no
 for it, or takes it from `--common-key HEX32`, `--common-key-file PATH`, the environment variable
 `WII_COMMON_KEY`, or a `common-key.bin` / `common-key.txt` file next to the program. It is never stored or logged.
 
-An undub image made with `sakura-wars-v-wii-undub` is accepted as well.
+An undub image made with `sakura-wars-v-wii-undub` is accepted as well, alone or as a second image next to the
+US one (`--disc US-IMAGE --undub-disc UNDUB-IMAGE`, also in two runs): the game's PC settings then offer both
+versions.
 
 How the installer works, and what it was tested with: [docs/installer.md](docs/installer.md).
 
@@ -107,16 +112,17 @@ need no game data. It has not run yet ([docs/windows_build.md](docs/windows_buil
 
 Keyboard, mouse and a gamepad all act as one Wii Remote + Nunchuk. Bindings, the story input screens, the
 testing hotkeys (F5 to F9) and a reference of every option and environment variable:
-[docs/controls.md](docs/controls.md).
+[docs/controls.md](docs/controls.md). F1 opens the PC settings, F11 or Alt+Enter switch to fullscreen:
+[docs/options.md](docs/options.md).
 
 Where the port deliberately differs from the Wii release (internal resolution, soft glow edges, input devices,
-undub support, no HOME menu) and how to get the original behaviour: [docs/deviations/README.md](docs/deviations/README.md).
+undub support, no HOME menu, the PC settings with volumes and the choice of game version) and how to get the original behaviour: [docs/deviations/README.md](docs/deviations/README.md).
 
 ## Repository layout
 
 | Path | What |
 |---|---|
-| `src/main/` | the PC entry point, development cheats and the automatic player |
+| `src/main/` | the PC entry point, the settings file and the PC settings screen, development cheats and the automatic player |
 | `platform/compat/` | `pc_compat.h`, force-included into every game source (CodeWarrior to Clang), and layout checks |
 | `platform/rvl/` | replacement of the Wii SDK: OS, threads, DVD on files, NAND as a save folder, heaps |
 | `platform/gfx/` | bridge from the game's GX/VI/pad calls to aurora; screenshots |
@@ -135,6 +141,7 @@ undub support, no HOME menu) and how to get the original behaviour: [docs/deviat
 | [docs/PLAN.md](docs/PLAN.md) | the plan from the start of the project, with a status section |
 | [docs/bringup.md](docs/bringup.md) | chronological log of the bring-up: every bug, its cause and its fix |
 | [docs/controls.md](docs/controls.md) | bindings, options, hotkeys, environment variables |
+| [docs/options.md](docs/options.md) | the PC settings screen: what it offers, the settings file, the design (display, two game versions, volumes) |
 | [docs/deviations/README.md](docs/deviations/README.md) | deliberate differences from the Wii release |
 | [docs/installer.md](docs/installer.md) | the installer: design, results, open policy questions |
 | [docs/windows_build.md](docs/windows_build.md) | Windows build, Wine results, packaging, CI |

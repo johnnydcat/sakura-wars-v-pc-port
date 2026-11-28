@@ -1,0 +1,421 @@
+// The port's settings file and the installed-data description. See pc_settings.h and docs/options.md.
+#include "pc_settings.h"
+
+#include <aurora/gfx.h>
+
+#include "swv/cri.h"
+#include "swv/gfx.h"
+#include "swv/snd.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <sys/stat.h>
+#include <utility>
+#include <vector>
+
+namespace swvpc {
+namespace {
+Settings g_set;       // the running values
+Settings g_file;      // what the file said (defaults where it said nothing)
+DataInfo g_data;
+bool g_overridden[F_COUNT] = {};
+bool g_touched[F_COUNT] = {};
+std::string g_path;
+std::vector<std::string> g_lines;  // the file as read, line by line (unknown keys and comments survive a save)
+bool g_saveFailed = false;
+
+const char* const kKeys[] = {"fullscreen", "window",       "render_scale", "soft_glow",   "vsync",        "volume_master",
+                             "volume_voice", "volume_music", "volume_sfx",  "volume_movie", "game_version"};
+
+int clamp_pct(int v) { return v < 0 ? 0 : (v > 100 ? 100 : v); }
+
+bool parse_bool(const std::string& v, bool* out) {
+  if (v == "1" || v == "on" || v == "true" || v == "yes") {
+    *out = true;
+    return true;
+  }
+  if (v == "0" || v == "off" || v == "false" || v == "no") {
+    *out = false;
+    return true;
+  }
+  return false;
+}
+
+bool parse_int(const std::string& v, int* out) {
+  if (v.empty()) {
+    return false;
+  }
+  char* end = nullptr;
+  const long n = std::strtol(v.c_str(), &end, 10);
+  if (*end != 0) {
+    return false;
+  }
+  *out = static_cast<int>(n);
+  return true;
+}
+
+// One key into a Settings. Returns the field, or -1 if the key is not a setting / the value is not valid.
+int set_field(Settings& s, const std::string& key, const std::string& v) {
+  int n = 0;
+  bool b = false;
+  if (key == "fullscreen") {
+    return parse_bool(v, &b) ? (s.fullscreen = b, F_FULLSCREEN) : -1;
+  }
+  if (key == "window") {
+    int w = 0, h = 0;
+    if (std::sscanf(v.c_str(), "%dx%d", &w, &h) != 2 || w < 160 || h < 120 || w > 16384 || h > 16384) {
+      return -1;
+    }
+    s.windowW = w;
+    s.windowH = h;
+    return F_WINDOW;
+  }
+  if (key == "render_scale") {
+    if (v == "auto") {
+      s.renderScale = -1;
+      return F_RENDER_SCALE;
+    }
+    return parse_int(v, &n) && n >= -1 && n <= 8 ? (s.renderScale = n, F_RENDER_SCALE) : -1;
+  }
+  if (key == "soft_glow") {
+    return parse_bool(v, &b) ? (s.softGlow = b, F_SOFT_GLOW) : -1;
+  }
+  if (key == "vsync") {
+    return parse_bool(v, &b) ? (s.vsync = b, F_VSYNC) : -1;
+  }
+  struct {
+    const char* k;
+    int Settings::*m;
+    Field f;
+  } vols[] = {{"volume_master", &Settings::volMaster, F_VOL_MASTER},
+              {"volume_voice", &Settings::volVoice, F_VOL_VOICE},
+              {"volume_music", &Settings::volMusic, F_VOL_MUSIC},
+              {"volume_sfx", &Settings::volSfx, F_VOL_SFX},
+              {"volume_movie", &Settings::volMovie, F_VOL_MOVIE}};
+  for (const auto& e : vols) {
+    if (key == e.k) {
+      return parse_int(v, &n) ? (s.*e.m = clamp_pct(n), e.f) : -1;
+    }
+  }
+  if (key == "game_version") {
+    if (v == "us" || v == "undub") {
+      s.gameVersion = v;
+      return F_GAME_VERSION;
+    }
+    return -1;
+  }
+  return -1;
+}
+
+std::string field_text(const Settings& s, Field f) {
+  char b[64];
+  switch (f) {
+  case F_FULLSCREEN: return s.fullscreen ? "1" : "0";
+  case F_WINDOW:
+    std::snprintf(b, sizeof b, "%dx%d", s.windowW, s.windowH);
+    return b;
+  case F_RENDER_SCALE:
+    if (s.renderScale < 0) {
+      return "auto";
+    }
+    std::snprintf(b, sizeof b, "%d", s.renderScale);
+    return b;
+  case F_SOFT_GLOW: return s.softGlow ? "1" : "0";
+  case F_VSYNC: return s.vsync ? "1" : "0";
+  case F_VOL_MASTER: return std::to_string(s.volMaster);
+  case F_VOL_VOICE: return std::to_string(s.volVoice);
+  case F_VOL_MUSIC: return std::to_string(s.volMusic);
+  case F_VOL_SFX: return std::to_string(s.volSfx);
+  case F_VOL_MOVIE: return std::to_string(s.volMovie);
+  case F_GAME_VERSION: return s.gameVersion;
+  default: return "";
+  }
+}
+
+bool split_line(const std::string& l, std::string* key, std::string* value) {
+  if (l.empty() || l[0] == '#' || l[0] == ';') {
+    return false;
+  }
+  const auto eq = l.find('=');
+  if (eq == std::string::npos) {
+    return false;
+  }
+  *key = l.substr(0, eq);
+  *value = l.substr(eq + 1);
+  return true;
+}
+
+bool file_exists(const std::string& p) {
+  struct stat st;
+  return stat(p.c_str(), &st) == 0;
+}
+
+long long file_size(const std::string& p) {
+#ifdef _WIN32
+  struct _stat64 st;
+  return _stat64(p.c_str(), &st) == 0 && !(st.st_mode & _S_IFDIR) ? static_cast<long long>(st.st_size) : -1;
+#else
+  struct stat st;
+  return stat(p.c_str(), &st) == 0 && !S_ISDIR(st.st_mode) ? static_cast<long long>(st.st_size) : -1;
+#endif
+}
+
+// The overlay's manifest, swv-overlay.txt in its root, as swv-install writes it:
+//   version=undub          which game version the overlay turns the base tree into
+//   base=us                the version of the base tree it was made against
+//   F SIZE PATH            one line per file (PATH relative to the overlay root, '/' separators)
+//   complete=N             last line, written when all N files are in place
+// The overlay is offered only if this is all true and every file exists with its size: a partly copied or
+// interrupted overlay must not be half applied.
+void check_overlay(DataInfo& d) {
+  d.overlayOk = false;
+  d.overlayFiles = 0;
+  if (d.overlayDir.empty()) {
+    d.overlayWhy = "only one game version is installed";
+    return;
+  }
+  FILE* f = std::fopen((d.overlayDir + "/swv-overlay.txt").c_str(), "r");
+  if (!f) {
+    d.overlayWhy = "the folder of the other version has no file list (swv-overlay.txt)";
+    return;
+  }
+  char line[2048];
+  std::string version, base;
+  int complete = -1, files = 0;
+  bool sizesOk = true;
+  std::string firstBad;
+  while (std::fgets(line, sizeof line, f)) {
+    std::string l = line;
+    while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) {
+      l.pop_back();
+    }
+    if (l.rfind("F ", 0) == 0) {
+      const auto sp = l.find(' ', 2);
+      if (sp == std::string::npos) {
+        continue;
+      }
+      const long long want = std::atoll(l.substr(2, sp - 2).c_str());
+      const std::string rel = l.substr(sp + 1);
+      ++files;
+      if (file_size(d.overlayDir + "/" + rel) != want && sizesOk) {
+        sizesOk = false;
+        firstBad = rel;
+      }
+    } else if (l.rfind("version=", 0) == 0) {
+      version = l.substr(8);
+    } else if (l.rfind("base=", 0) == 0) {
+      base = l.substr(5);
+    } else if (l.rfind("complete=", 0) == 0) {
+      complete = std::atoi(l.c_str() + 9);
+    }
+  }
+  std::fclose(f);
+  d.overlayFiles = files;
+  if (version != d.other() || base != d.base) {
+    d.overlayWhy = "the folder of the other version does not belong to this installation (it holds '" + version +
+                   "' made for '" + base + "')";
+  } else if (complete != files || files == 0) {
+    d.overlayWhy = "the files of the other version were not installed completely";
+  } else if (!sizesOk) {
+    d.overlayWhy = "a file of the other version is missing or has the wrong size (" + firstBad + ")";
+  } else {
+    d.overlayOk = true;
+    d.overlayWhy.clear();
+  }
+}
+}  // namespace
+
+Settings& get() { return g_set; }
+DataInfo& data() { return g_data; }
+
+std::string load(const std::string& path, const std::string& exeDir) {
+  g_lines.clear();
+  g_path.clear();
+  std::vector<std::string> candidates;
+  if (!path.empty()) {
+    candidates.push_back(path);
+  } else {
+    candidates = {"sakurawars5.ini", exeDir + "/sakurawars5.ini"};
+  }
+  for (const std::string& p : candidates) {
+    FILE* f = std::fopen(p.c_str(), "r");
+    if (!f) {
+      continue;
+    }
+    char line[4096];
+    while (std::fgets(line, sizeof line, f)) {
+      std::string l = line;
+      while (!l.empty() && (l.back() == '\n' || l.back() == '\r' || l.back() == ' ')) {
+        l.pop_back();
+      }
+      g_lines.push_back(l);
+    }
+    std::fclose(f);
+    g_path = p;
+    break;
+  }
+  if (g_path.empty()) {
+    g_path = candidates.back();  // a save creates the file next to the executable (or where --config says)
+  }
+  g_file = Settings{};
+  for (const std::string& l : g_lines) {
+    std::string k, v;
+    if (split_line(l, &k, &v) && !v.empty() && set_field(g_file, k, v) < 0) {
+      for (const char* known : kKeys) {
+        if (k == known) {
+          std::fprintf(stderr, "[settings] %s: '%s' is not a valid value for %s (ignored)\n", g_path.c_str(), v.c_str(),
+                       k.c_str());
+        }
+      }
+    }
+  }
+  g_set = g_file;
+  return g_path;
+}
+
+std::string ini_value(const char* key) {
+  std::string out;
+  for (const std::string& l : g_lines) {
+    std::string k, v;
+    if (split_line(l, &k, &v) && k == key) {
+      out = v;
+    }
+  }
+  return out;
+}
+
+bool override_value(const std::string& key, const std::string& value) {
+  const int f = set_field(g_set, key, value);
+  if (f < 0) {
+    return false;
+  }
+  g_overridden[f] = true;
+  return true;
+}
+
+bool overridden(Field f) { return g_overridden[f]; }
+void touch(Field f) { g_touched[f] = true; }
+
+bool save() {
+  // What goes to the file: the running value, except for a field that an option or the environment overrode
+  // for this run and that the user did not change in the settings screen: that one keeps the file's value.
+  Settings out = g_set;
+  for (int f = 0; f < F_COUNT; ++f) {
+    if (g_overridden[f] && !g_touched[f]) {
+      std::string k = kKeys[f];
+      set_field(out, k, field_text(g_file, static_cast<Field>(f)));
+      if (f == F_GAME_VERSION) {
+        out.gameVersion = g_file.gameVersion;
+      }
+    }
+  }
+  const Settings def{};
+  std::vector<std::string> lines;
+  bool seen[F_COUNT] = {};
+  for (const std::string& l : g_lines) {
+    std::string k, v;
+    int field = -1;
+    if (split_line(l, &k, &v)) {
+      for (int f = 0; f < F_COUNT; ++f) {
+        if (k == kKeys[f]) {
+          field = f;
+        }
+      }
+    }
+    if (field < 0) {
+      lines.push_back(l);
+    } else if (!seen[field]) {
+      seen[field] = true;
+      const std::string t = field_text(out, static_cast<Field>(field));
+      if (!t.empty()) {
+        lines.push_back(k + "=" + t);
+      }
+    }
+  }
+  for (int f = 0; f < F_COUNT; ++f) {
+    // a key the file does not have yet is added once its value is not the default
+    const std::string t = field_text(out, static_cast<Field>(f));
+    if (!seen[f] && !t.empty() && t != field_text(def, static_cast<Field>(f))) {
+      lines.push_back(std::string(kKeys[f]) + "=" + t);
+    }
+  }
+  if (lines == g_lines) {
+    return true;
+  }
+  const std::string tmp = g_path + ".tmp";
+  FILE* f = std::fopen(tmp.c_str(), "w");
+  if (f) {
+    for (const std::string& l : lines) {
+      std::fprintf(f, "%s\n", l.c_str());
+    }
+  }
+  if (!f || std::fclose(f) != 0 || (std::remove(g_path.c_str()), std::rename(tmp.c_str(), g_path.c_str())) != 0) {
+    if (!g_saveFailed) {
+      std::fprintf(stderr, "[settings] cannot write %s: the settings last for this run only\n", g_path.c_str());
+    }
+    g_saveFailed = true;
+    std::remove(tmp.c_str());
+    return false;
+  }
+  g_saveFailed = false;
+  g_lines = lines;
+  g_file = out;
+  std::fprintf(stderr, "[settings] saved %s\n", g_path.c_str());
+  return true;
+}
+
+void detect_data(const std::string& dataRoot) {
+  (void)dataRoot;
+  DataInfo d;
+  const std::string base = ini_value("data_version");
+  d.base = base == "undub" ? "undub" : "us";
+  d.overlayDir = ini_value("overlay");
+  check_overlay(d);
+  g_data = d;
+}
+
+std::string active_version() {
+  const std::string& want = g_set.gameVersion;
+  if (!want.empty() && want != g_data.base && g_data.overlayOk) {
+    return want;
+  }
+  return g_data.base;
+}
+
+const char* version_label(const std::string& v) { return v == "undub" ? "Undub" : "US Wii release"; }
+
+void apply_runtime() {
+  static Settings applied;
+  static bool first = true;
+  const Settings& s = g_set;
+  if (first || s.volMaster != applied.volMaster) {
+    swv_audio_set_master_gain(static_cast<float>(s.volMaster) / 100.0f);
+  }
+  if (first || s.volVoice != applied.volVoice) {
+    swv_cri_audio_set_category_gain(SWV_CRI_CAT_VOICE, static_cast<float>(s.volVoice) / 100.0f);
+  }
+  if (first || s.volMusic != applied.volMusic) {
+    swv_cri_audio_set_category_gain(SWV_CRI_CAT_MUSIC, static_cast<float>(s.volMusic) / 100.0f);
+  }
+  if (first || s.volMovie != applied.volMovie) {
+    swv_cri_audio_set_category_gain(SWV_CRI_CAT_MOVIE, static_cast<float>(s.volMovie) / 100.0f);
+  }
+  if (first || s.volSfx != applied.volSfx) {
+    swv_snd_set_gain(static_cast<float>(s.volSfx) / 100.0f);
+  }
+  // (SWV_RENDER_SCALE / SWV_SOFT_ADDITIVE in the environment arrive here as overrides: main.cpp)
+  if (first || s.renderScale != applied.renderScale) {
+    swv_gfx_set_render_scale(s.renderScale);
+  }
+  if (first || s.softGlow != applied.softGlow) {
+    swv_gfx_set_soft_additive(s.softGlow ? 1 : 0);
+  }
+  if (!first && s.vsync != applied.vsync) {  // the start-up value went into aurora's configuration
+    aurora_enable_vsync(s.vsync);
+  }
+  applied = s;
+  first = false;
+}
+
+}  // namespace swvpc

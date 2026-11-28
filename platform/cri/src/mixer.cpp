@@ -109,7 +109,17 @@ int64_t Voice::consumed_frames() {
     return consumed_;
 }
 
-void Voice::mix_into(float* out, int frames, int out_rate) {
+void Voice::set_category(int c) {
+    std::lock_guard<std::mutex> lk(m_);
+    category_ = c >= 0 && c < SWV_CRI_CAT_COUNT ? c : 0;
+}
+
+int Voice::category() {
+    std::lock_guard<std::mutex> lk(m_);
+    return category_;
+}
+
+void Voice::mix_into(float* out, int frames, int out_rate, const float* catgain) {
     std::lock_guard<std::mutex> lk(m_);
     if (!active_ || paused_) return;
     const double step = (double)rate_ / (double)out_rate;
@@ -125,6 +135,7 @@ void Voice::mix_into(float* out, int frames, int out_rate) {
             float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
             float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
             float s = ((c3 * t + c2) * t + c1) * t + y1;
+            if (catgain) s *= catgain[i];
             out[i * 2 + 0] += s * gain_[c][0];
             out[i * 2 + 1] += s * gain_[c][1];
         }
@@ -150,6 +161,12 @@ static std::vector<std::shared_ptr<Voice>> g_voices;
 static std::vector<float> g_acc;
 static int g_rate = 48000;
 static float g_master = 1.0f;
+// Host volumes per category (swv_cri_audio_set_category_gain): the target and the value reached so far. A change
+// is ramped linearly over 20 ms of output so that it cannot click. While a category sits at exactly 1.0 its
+// voices are mixed without the extra factor, i.e. as before this setting existed.
+static float g_cat_target[SWV_CRI_CAT_COUNT] = {1.0f, 1.0f, 1.0f, 1.0f};
+static float g_cat_cur[SWV_CRI_CAT_COUNT] = {1.0f, 1.0f, 1.0f, 1.0f};
+static std::vector<float> g_cat_ramp[SWV_CRI_CAT_COUNT];
 static std::mutex g_pull_m;  // guards g_last_pull (std::atomic<double> needs libatomic on i686)
 static double g_last_pull = -1.0;
 static double last_pull() {
@@ -204,7 +221,25 @@ void swvcri::mix_internal(int16_t* out, int frames) {
     {
         std::lock_guard<std::mutex> lk(g_mix_m);
         g_acc.assign((size_t)frames * 2, 0.0f);
-        for (auto& v : g_voices) v->mix_into(g_acc.data(), frames, g_rate);
+        const float* ramp[SWV_CRI_CAT_COUNT];
+        const float step = 1.0f / (0.02f * (float)g_rate);
+        for (int c = 0; c < SWV_CRI_CAT_COUNT; c++) {
+            if (g_cat_cur[c] == 1.0f && g_cat_target[c] == 1.0f) {
+                ramp[c] = nullptr;
+                continue;
+            }
+            g_cat_ramp[c].resize((size_t)frames);
+            float cur = g_cat_cur[c];
+            const float tgt = g_cat_target[c];
+            for (int i = 0; i < frames; i++) {
+                if (cur < tgt) cur = cur + step > tgt ? tgt : cur + step;
+                else if (cur > tgt) cur = cur - step < tgt ? tgt : cur - step;
+                g_cat_ramp[c][(size_t)i] = cur;
+            }
+            g_cat_cur[c] = cur;
+            ramp[c] = g_cat_ramp[c].data();
+        }
+        for (auto& v : g_voices) v->mix_into(g_acc.data(), frames, g_rate, ramp[v->category()]);
         for (int i = 0; i < frames * 2; i++) {
             float s = g_acc[(size_t)i] * g_master;
             if (s > 32767.f) s = 32767.f;
@@ -230,6 +265,12 @@ int swv_cri_audio_get_rate(void) {
 void swv_cri_audio_set_master_gain(float gain) {
     std::lock_guard<std::mutex> lk(g_mix_m);
     g_master = gain < 0 ? 0 : gain;
+}
+
+void swv_cri_audio_set_category_gain(int category, float gain) {
+    if (category < 0 || category >= SWV_CRI_CAT_COUNT) return;
+    std::lock_guard<std::mutex> lk(g_mix_m);
+    g_cat_target[category] = gain < 0 ? 0 : (gain > 4.0f ? 4.0f : gain);
 }
 
 int swv_cri_audio_pull(int16_t* out, int frames) {

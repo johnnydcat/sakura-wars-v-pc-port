@@ -31,6 +31,7 @@ TXT
 pkg_docs() {
   local out=$1
   cp "$PORT_ROOT/docs/controls.md" "$out/CONTROLS.md"
+  cp "$PORT_ROOT/docs/options.md" "$out/OPTIONS.md"
   # drop image links: the pictures are not shipped
   grep -v '^!\[' "$PORT_ROOT/docs/deviations/README.md" > "$out/DEVIATIONS.md"
   local lic
@@ -147,8 +148,10 @@ TXT
 --------------------------
 Save data:      $save
 Settings/cache: $cfg
+PC settings:    sakurawars5.ini (the file with the data= line): display mode, window size, volumes, game version.
+                The game writes it when you change something in its PC settings screen.
 Screenshots:    F8 writes sakurawars5_NNN.png into the folder the program was started from.
-Nothing is written into the data folder or next to the program (except F8 screenshots when started there).
+Nothing is written into the data folder.
 
 5. Controls (summary; CONTROLS.md has everything)
 -------------------------------------------------
@@ -169,25 +172,46 @@ The game sees a Wii Remote + Nunchuk. Keyboard, mouse and a gamepad all work at 
   Q, middle mouse button                left stick click             shake
 
   F7 fast-forward (4x) on/off, F8 screenshot. F5 / F6 / F9 are testing cheats (god mode, attack x10, win battle).
+  F1 PC settings, F11 or Alt+Enter fullscreen / window.
 
-6. Options
+6. PC settings
+--------------
+The game's own Options screen (main menu > Option, or Plus > Option while playing) has the Wii's options: text
+speed, sound, voice, rumble. The port's settings are a screen of their own, "PC Settings": open it from that
+Options screen with Minus (Tab on the keyboard, Back / View on a gamepad) or a click on the "PC settings"
+label there, or with F1 at any time. The game is held while it is open. It has:
+
+  Display   Windowed / Fullscreen (borderless, the desktop's resolution; also F11 or Alt+Enter), internal
+            resolution, glow edges (soft / as on the Wii), VSync
+  Volume    Master, Voices, Music, Sound effects, Movies: 0 to 100 %; 100 % is the game's original level
+  Game      Game version: "US Wii release" or "Undub" (Japanese voices, the characters' original names and
+            subtitled movies, as one package). Both can be chosen only when both were installed: run
+            swv-install with the US disc image and with an undub image (in either order, also later). The
+            change takes effect at the next start. Save games work with both.
+
+Everything is kept in sakurawars5.ini; OPTIONS.md describes the keys and what each setting does.
+
+7. Options
 ----------
   --data DIR        data root (see 2)
   --save DIR        save folder
-  --window WxH      initial window size (default 640x480; the 4:3 picture is letterboxed)
+  --window WxH      window size for this run (default: the size it had last time, at first 640x480)
+  --fullscreen, --windowed, --game-version us|undub, --set KEY=VALUE
+                    a setting of sakurawars5.ini for this run only
   --lang N          system language reported to the game
   --help            prints the names of all options; the development ones are explained in CONTROLS.md
 Environment variables: SWV_DATA, SWV_SAVE_DIR, SWV_BACKEND (d3d11|d3d12|vulkan), SWV_RENDER_SCALE=N (internal
 resolution N x 640x480; default: fitted to the window), SWV_SOFT_ADDITIVE=0, SWV_WPAD_DEVICE=core|nunchuk|classic.
 
-7. Differences from the Wii version
+8. Differences from the Wii version
 -----------------------------------
 The port aims to look and behave like the Wii release. The deliberate differences (higher internal resolution,
-soft glow edges, combined input devices, no HOME Button Menu, support for the fan undub's data) and how to get
+soft glow edges, combined input devices, no HOME Button Menu, the PC settings screen with its volume controls,
+the choice between two installed game versions, support for the fan undub's data) and how to get
 the original behaviour where that is possible are listed in DEVIATIONS.md
 (docs/deviations/README.md in the source tree, which also has the comparison pictures).
 
-8. Status
+9. Status
 ---------
 Work in progress. Every chapter of the game has been run from the title to the credits on Linux, the battles
 mostly by an automatic player with cheats; only the first chapter has been played by hand, and most scenes

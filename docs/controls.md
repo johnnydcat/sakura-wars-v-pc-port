@@ -61,6 +61,14 @@ Turn.
 | Left stick click | shake (remote) | | |
 | Right shoulder (RB) | shake (Nunchuk) | | |
 
+## PC settings, fullscreen
+
+The port's own settings (display mode, internal resolution, volumes, game version) are on a screen called
+**PC Settings**: [options.md](options.md) describes it. Open it with **F1** at any time, or from the game's
+Options screen with **Minus** (Tab; Back / View on a gamepad) or a click on the "PC settings" label there. The
+game is held while it is open. In it: Up / Down select, Left / Right change, A (Space) confirms, B (X), Esc, F1
+close; the mouse works too. **F11** and **Alt+Enter** switch between window and fullscreen at any time.
+
 ## Story (ADV) input screens
 
 All of them work with keyboard + mouse and with a gamepad; none reads the remote's motion sensor (the game's pad
@@ -141,7 +149,11 @@ asked for. Sources: `src/main/main.cpp` (options, hotkeys), `src/main/dev_cheats
 |---|---|
 | `--data DIR` | data root: the disc's `files` directory (the one that contains `DISK1`). Order: `--data`, `SWV_DATA`, `data=` in `sakurawars5.ini` (working directory, then next to the executable), the build's default |
 | `--save DIR` | save folder (default: `%APPDATA%\SakuraWarsV` on Windows; `$XDG_DATA_HOME/SakuraWarsV`, else `~/.local/share/SakuraWarsV` on Linux) |
-| `--window WxH` | initial window size (default 640x480); the 4:3 picture is letterboxed / pillarboxed |
+| `--config FILE` | settings file to read and write instead of `sakurawars5.ini` |
+| `--window WxH` | window size for this run (default: the size it had last time, at first 640x480); the 4:3 picture is letterboxed / pillarboxed |
+| `--fullscreen`, `--windowed` | display mode for this run |
+| `--game-version us\|undub` | which installed game version to use for this run ([options.md](options.md)); ignored with a log line if that version is not installed |
+| `--set KEY=VALUE` | any setting of `sakurawars5.ini` for this run (keys: [options.md](options.md), "Where the settings are kept"); repeatable. Like the three options above it does not change the file |
 | `--lang N` | system language the game is told (the Wii's setting; default 1 = English) |
 | `-h`, `--help` | print the option summary |
 | `--null` | dev: Dawn's Null backend, nothing is drawn (a window system is still needed; no hotkeys, no screenshots) |
@@ -152,7 +164,10 @@ asked for. Sources: `src/main/main.cpp` (options, hotkeys), `src/main/dev_cheats
 | `--screenshot-every N:DIR[:FROM]` | dev: save `DIR/frame_NNNNN.png` every N frames, from frame FROM on |
 | `--input F:BUTTONS[:LEN]` | dev: hold Wii Remote buttons from frame F for LEN frames (default 6). BUTTONS: names `a b 1 2 plus minus home up down left right z c` joined with `+`, or a hex mask (`0x...`); repeatable |
 | `--input-every F:N:BUTTONS[:LEN]` | dev: from frame F, hold BUTTONS for LEN frames every N frames; repeatable |
-| `--key F:NAME[:LEN]` | dev: press keyboard key NAME (SDL scancode name) from frame F for LEN frames (default 6); repeatable. Cannot drive X (= B), which is read from the keyboard state: use `--input F:b` |
+| `--key F:NAME[:LEN]` | dev: press keyboard key NAME (SDL scancode name; `alt+NAME` holds Alt) from frame F for LEN frames (default 6); repeatable. Cannot drive X (= B), which is read from the keyboard state: use `--input F:b` |
+| `--mouse F:X,Y[:down\|up\|click]` | dev: mouse event at window position X,Y at frame F (without an action: move only); repeatable |
+| `--resize F:WxH` | dev: resize the window at frame F |
+| `--exec F:COMMAND` | dev: run a shell command at frame F and wait for it. Used to capture the window from outside (`import -window ...`): unlike `--screenshot`, such a capture shows the PC settings screen, which is drawn over the game's picture |
 | `--sequence N` | dev: New Game starts game sequence N (2001.. = battles) instead of 1010 |
 | `--autostart [HZ]` | dev: goes through the title without scheduled input (New Game; with a save present, Load Game slot 1), then runs at HZ frames per second if given |
 | `--autobattle` | dev: plays battles and presses A through story text, choices, maps and the other input screens (input only) |
@@ -163,17 +178,22 @@ asked for. Sources: `src/main/main.cpp` (options, hotkeys), `src/main/dev_cheats
 | `--attack MULT` | dev cheat: damage dealt by player units is multiplied by MULT (F6: x10) |
 | `--win-battle [TURN]` | dev cheat: destroys the enemy units of the current area one by one, with TURN only from that turn of the stage on (F9; see above) |
 
-`sakurawars5.ini` (working directory, then next to the executable) takes two lines: `data=DIR` and
-`backend=d3d11|d3d12|vulkan`.
+`sakurawars5.ini` (working directory, then next to the executable; `--config FILE` names another): `data=DIR`,
+`backend=d3d11|d3d12|vulkan`, the lines the installer writes about the installed data (`data_version=`,
+`overlay=`), and the PC settings (`fullscreen`, `window`, `render_scale`, `soft_glow`, `vsync`, `volume_master`,
+`volume_voice`, `volume_music`, `volume_sfx`, `volume_movie`, `game_version`), which the game writes itself when
+they are changed in the PC settings screen. Keys, values and precedence: [options.md](options.md).
 
 ### Hotkeys
 
 | Key | Effect |
 |---|---|
+| F1 | PC settings open / close (Esc also closes) |
+| F11, Alt+Enter | window / fullscreen |
 | F5 | dev cheat: god mode on/off |
 | F6 | dev cheat: attack x10 on/off |
 | F7 | fast-forward (4x) on/off |
-| F8 | screenshot `sakurawars5_NNN.png` in the current directory |
+| F8 | screenshot `sakurawars5_NNN.png` in the current directory (the game's picture, without the PC settings screen) |
 | F9 | dev cheat: win the battle on/off |
 
 Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next two presented frames (as
@@ -186,8 +206,9 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 | `SWV_DATA=DIR` | data root (see `--data`) |
 | `SWV_SAVE_DIR=DIR` | save folder (see `--save`) |
 | `SWV_BACKEND=d3d11\|d3d12\|vulkan\|null` | graphics backend (default: aurora's choice; on Windows D3D12 first). Also `backend=` in `sakurawars5.ini` |
-| `SWV_RENDER_SCALE=N` | internal resolution N x 640x480 (1 = native; 0 = the window's own size). Default: the smallest multiple that covers the picture in the window, at most 6. `docs/deviations/README.md` entry 2 |
-| `SWV_SOFT_ADDITIVE=0` | glow edges as on the Wii (default: soft). `docs/deviations/README.md` entry 1 |
+| `SWV_RENDER_SCALE=N` | internal resolution N x 640x480 (1 = native; 0 = the window's own size). Default: the smallest multiple that covers the picture in the window, at most 6. Overrides `render_scale=` of the ini for the run. `docs/deviations/README.md` entry 2 |
+| `SWV_SOFT_ADDITIVE=0` | glow edges as on the Wii (default: soft). Overrides `soft_glow=`. `docs/deviations/README.md` entry 1 |
+| `SWV_GAME_VERSION=us\|undub` | as `--game-version` |
 | `SWV_WPAD_DEVICE=core\|nunchuk\|classic` | force the emulated device (default: Wii Remote + Nunchuk) |
 | `SWV_LANGUAGE=N` | system language the game is told (default 1 = English); `--lang N` is the same |
 | `SWV_SOUND_MODE=N` | system sound setting the game is told (0 mono, 1 stereo, 2 surround; default 1) |
@@ -198,6 +219,7 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 | `SWV_OS_VERBOSE=1` | dev: also log the SDK library version strings the game registers |
 | `SWV_DVD_LOG=1` | dev: log every file access through the DVD API |
 | `SWV_SND_LOG=0` | dev: drop the sound layer's log lines |
+| `SWV_CRI_LOG=1` | dev: log every stream the game starts with the volume group of its player (`ADXT start (voice player): ...`, `(music player)`, `movie start`), the file behind each AFS partition, and every file taken from the other game version's folder (`from the overlay: ...`) |
 | `SWV_SCRIPT_LOG=1` | dev: the game's own script log channel (outermost script level only) |
 | `SWV_DUMP_PRIMS=N` or `N-M` | dev: log every GX primitive, texture and state call of presented frame N (frames N to M) |
 | `SWV_DUMP_TEX=DIR` | dev: with a frame dump, also write the raw texel and palette data of the textures used to DIR |

@@ -38,6 +38,31 @@ int  swv_gfx_exit_requested(void);
  * far, starting at 1). The boot code uses it for --frames / --screenshot. */
 void swv_gfx_set_present_hook(void (*fn)(unsigned frame));
 
+/* The host's user interface (the port's settings screen, drawn with aurora's Dear ImGui). `fn` is called on the GX
+ * thread once per presented frame, while aurora's ImGui frame is open and right before aurora_end_frame; it may
+ * issue ImGui calls. A non-zero return holds the game: VIWaitForRetrace does not return, the last picture of the
+ * game is presented again every 1/60 s and `fn` is called for each of those passes, until it returns 0. The
+ * present hook runs for those passes too (the frame number goes on); the VI retrace clock does not advance.
+ * Not called with the Null backend's missing ImGui context: check ImGui::GetCurrentContext() in `fn`. */
+void swv_gfx_set_ui_callback(int (*fn)(void));
+
+/* Settings the port's options screen changes while the game runs (docs/options.md). Without a call the
+ * environment variables decide (SWV_RENDER_SCALE, SWV_SOFT_ADDITIVE), as before.
+ * swv_gfx_set_render_scale: N = N x 640x480, 0 = the window's size, -1 = automatic, -2 = unset.
+ * swv_gfx_set_soft_additive: 1 = soft glow edges, 0 = as on the Wii, -1 = unset. */
+void swv_gfx_set_render_scale(int n);
+void swv_gfx_set_soft_additive(int on);
+
+/* Input for the host's UI. swv_input_poll: reads the emulated Wii Remote of channel 0 the way the game does
+ * (keyboard, mouse, gamepad and injected input merged) and returns its held buttons (WPAD_BUTTON_* bits); the
+ * Nunchuk stick goes to *sx / *sy (-1..1, up positive) when not NULL. For use while the game is held and does
+ * not read the pad itself. swv_input_last_hold: the buttons of the game's own last read (no read is made).
+ * swv_input_suppress_until_release: the game sees no buttons until every button has been released once, so
+ * that the press that closed the UI does not also act in the game. */
+unsigned swv_input_poll(float *sx, float *sy);
+unsigned swv_input_last_hold(void);
+void swv_input_suppress_until_release(void);
+
 /* Frame pacing knobs (default 59.94 Hz, i.e. 1001/60000 s per retrace). hz <= 0 disables the limiter
  * (VIWaitForRetrace then returns as soon as the frame is presented; the retrace counter still counts
  * presented frames). */

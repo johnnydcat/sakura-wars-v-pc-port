@@ -226,6 +226,13 @@ at most one post outstanding: one call per mix pass of the audio thread (about e
 - Logging: lines start with `[snd]` on stderr. `SWV_SND_LOG=0` silences them, and
   `swv_snd_set_log_func` redirects them.
 
+### 4.6 Host volumes (PC settings)
+
+`swv_snd_set_gain(g)` scales the nw4r mix (the "Sound effects" setting) and `swv_audio_set_master_gain(g)` the
+sum of the nw4r and CRI parts in the SDL callback ("Master"); both ramp over 20 ms and do nothing at all while
+they are exactly 1.0, so the default output is unchanged (`docs/options.md`, "B.3 Volume"; the voice, music
+and movie gains are in the CRI mixer, `docs/cri.md`).
+
 ## 5. DSP-ADPCM decoder
 
 `snd_adpcm.cpp`, written for this port: 8-byte frames (predictor/scale byte, 14 nibbles, high nibble

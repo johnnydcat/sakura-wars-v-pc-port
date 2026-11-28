@@ -45,6 +45,7 @@ something, the later section is right. The current state of the whole game is th
 - [Session 10 — undub (the fan undub image: battle crash, movie subtitles)](#session-10--undub-the-fan-undub-image-battle-crash-movie-subtitles): ends with the rebuilt undub image
 - [Session 11 — key (the installer no longer contains the Wii common key)](#session-11--key-the-installer-no-longer-contains-the-wii-common-key)
 - [Session 12 — b9](#session-12--b9): battle 2009 won, mission 2010 rules, statues / stick LIPS / sequence 1007 against Dolphin
+- [Session 13 — opt](#session-13--opt): the PC settings screen, volumes, two installed game versions
 
 ## Build and run
 
@@ -2073,3 +2074,103 @@ changed; no menu leads there.
 - 2009: the later steps of the theatre-damage clock (`slg_ev_08_22`, `_23`) and the failure they lead to.
 - 2006: a like-for-like push (same input on both sides).
 - `README.md` / `docs/PLAN.md` still say 2009 was not won; `docs/platform_spec.md` calls msX "encrypted".
+
+## Session 13 — opt
+
+Owner request: an expanded options menu with fullscreen / windowed, English / Japanese audio and text, and
+separate volumes. Design and user description: `docs/options.md`. Run dir `<scratchpad>/runs_opt` (own headless
+weston display, 1280x720; `run.sh` / `seq.sh` start a private copy of the binary, `xshot.sh` captures the
+game's window from the X side, `scripts/` has the analysis scripts named below). Nothing committed. Decomp
+`main.dol` SHA-1 unchanged (`bcac2ab2…`), build-g builds; `abi_check.py --platform`, `indirect_call_scan.py`,
+`narrow_return_scan.py`, `bitfield_scan.py`: no findings.
+
+### What was found first
+
+- **The Options screen is baked art.** `SysOption` plays `IF/ECATCH/option.dia` through the animation player;
+  rows, values and highlights are animation tracks (`AbkPlayer_SetCurrentMomlistId` with ids `0xB + row`,
+  `0x1F + row`, `0x26`, `0x29`, `0x2A`), no text is drawn at run time. New rows are not possible without new
+  art, so the port's settings are a screen of their own (`src/main/pc_options.cpp`, Dear ImGui draw lists).
+- **The game's sound grouping**: `GnkMsManager` creates three ADX players, two for voices (`f450[0..1]`) and
+  one for BGM (`f680`); everything from the sound archive goes through one nw4r player (`SE_PLAYER`); movies
+  have their own sound track. With `SWV_CRI_LOG=1` the opening shows it: `BGM028`, `BGM004`, `BGM046`, `BGM047`,
+  `BGM045`, `BGM050` start on the music player, voice-archive entries 509… on the voice players.
+- **What the undub image changes** (current image `e84946a9…` against the retail disc, every file compared):
+  325 data files: 110 movies, `vl0.afs` / `vl1.afs`, and 213 others. By chunk type of the difference: 125
+  files differ in a script chunk (`MSCR`: instructions and text together), 48 in a text table (`GTPA`), 21 in
+  textures (`HTSF`), 13 in a battle-map script (`GHSL`), 5 in a raw tail (`option.dia`, `saveload.dia`,
+  `continue.dia`, `tcvr.bin`, `MRS_GRBIND.DAT`), 1 in `ABRS`. `firstread.bin` differs in one `GTPA` only (the
+  movie subtitle table). Files that carry both "text" and "voice" matter: every script file (lines and the
+  voice entry each plays), every movie (picture and sound). That, and the owner's decision, is why the
+  version is one switch (`docs/options.md`, B.2). Script: `scripts/chunkdiff.py`, list in `chunkdiff.txt`.
+- Files of the other version that are read at boot and kept (log of an undub run, `from the overlay:` lines
+  before the title): `firstread.bin`, `VOICE/vl0.afs` (its table), `IF/CAUTION/mccheck.gtp`. Hence "takes effect
+  at the next start".
+
+### What was built
+
+| Part | Where |
+|---|---|
+| settings file, overrides, installed-data description, overlay check | `src/main/pc_settings.cpp` |
+| the screen, the label on the game's Options screen, fullscreen switch | `src/main/pc_options.cpp` |
+| options, hotkeys (event watch: F1, Esc, F11, Alt+Enter), dev options `--mouse`, `--resize`, `--exec`, `--key alt+…` | `src/main/main.cpp` |
+| UI callback and hold loop, run-time render scale / glow setters, `window resized` log | `platform/gfx/src/vi.cpp`, `gx_bridge.cpp` |
+| emulated-remote poll for the UI, suppress-until-release | `platform/gfx/src/input.cpp` |
+| overlay root in the file layer; volume categories; movie hold; `SWV_CRI_LOG` | `platform/cri/src/cri_core.cpp`, `mixer.cpp`, `adxt.cpp`, `mwply.cpp`, `adxf.cpp` |
+| overlay in the DVD index | `platform/rvl/src/dvd.cpp` |
+| effects and master gain | `platform/snd/src/snd_engine.cpp`, `snd_sdl.cpp` |
+| second image, overlay extraction by content, list, ini | `installer/src/swv_install.c`, `installer/package.py` |
+| decomp (`TARGET_PC`): `swv_pc_options_screen()` in `SysOption_State3`; `swv_cri_adxt_set_category` in the `GnkMsManager` constructor | `src/auto/text_800CF5F4.cpp`, `src/auto/gnk_ms_manager.cpp` |
+
+### Bugs met on the way (all in the new code)
+
+- The press that opened the screen closed it again: a pad read between two samples returns none, which looked
+  like "released". The poll keeps the last sample, and the screen waits for three reads without a button.
+- The left mouse button is also the remote's A: a click on the label confirmed the row under the game's cursor,
+  and a click inside the screen confirmed the selected row. The game's Options screen takes no input while the
+  button is down on the label; inside the screen A is ignored while the mouse button is down.
+- A pointer resting over the panel selected its row when the screen opened; only a pointer that moves selects.
+- The dev autoplay (`--autostart`, `--autobattle`) pressed A in the screen; it injects nothing while it is open.
+
+### Verification
+
+All from frame sequences and captures in `<scratchpad>/runs_opt`; the screen is drawn over the game's picture
+by aurora, so `--screenshot` (the game's frame buffer) does not show it and the window was captured from the X
+server instead (`--exec F:xshot.sh`).
+
+| What | How | Result |
+|---|---|---|
+| open from the main menu's Options screen, keyboard | `t4`: Tab on the Options screen, mouse on a bar, click on Close, click on the label, B, B | opens, Music 74 % by mouse, closes, label click opens, B closes, B leaves Options (`t4/m.png`) |
+| gamepad | `g1`: virtual Xbox pad (uinput; `scripts/vpadd.py`), Back, D-pad, left stick, A, B | Back opens, D-pad / stick move and change (Voices 85 %, Master 45 % with auto-repeat), B closes, B leaves Options (`g1/m.png`) |
+| ADV scene | `adv1`: Plus → Option → Tab → Voices 90 % → B, B, B → text goes on; then F1 in the middle of a line | every step as expected; with F1 the half-typed line stays as it is and continues after closing (`adv1/m.png`) |
+| battle 2001, first player turn | `bat1`: the same path, then F1 / Esc | as expected, the battle goes on (`bat1/m.png`) |
+| movie held | `hold1`: F1 for 180 frames during the opening movie, audio captured | the movie's sound stops and resumes 2.944 s later, correlation 1.000 with the movie track before and after, nothing skipped |
+| fullscreen | `f1`, `f4`, `f6` | F11, Alt+Enter and the row set and clear `_NET_WM_STATE_FULLSCREEN`; started with `fullscreen=1` the 1280x720 output shows the 960x720 picture with black bars; a run-time resize to 1200x600 and 640x700 keeps 4:3 and the panel stays centred in the picture (`f6/m.png`). **Not shown here:** 4:3 after a run-time switch. This weston marks the window fullscreen without resizing it (SDL reports no size change) and scales the old 800x600 surface to the output, so the capture is stretched; the resize path itself works (`f6`). Needs a look on a real desktop |
+| rows | `d1`, `d2` | Internal resolution 1x: frame buffer 1280x960 → 640x480 when the screen closes; Glow edges, VSync toggle; Defaults resets display and volumes and keeps unknown ini lines and comments |
+| persistence | `p1` → `p2` | Music 60 % and Game version Undub are in the ini after closing; the next start uses them (`p_sheet.png`) |
+| volumes independent | captures of the opening with one setting at 50 % each (`volume_results.txt`, `scripts/gains.py`: each source is located by cross-correlation with FFmpeg's decode, gain = projection) | default: music 0.794, movie 0.794, voices 0.707. Voices 50 %: voices 0.35, music and movie unchanged. Music 50 %: music 0.397, rest unchanged. Movies 50 %: movie 0.397, rest unchanged. Master 50 %: all halved. Sound effects: with the other three at 0 only effects are left; at 40 % the same events have gain 0.400 against 100 % (correlation 1.000) and the whole capture's RMS ratio is 0.400; with effects at 50 % music, movie and voices are unchanged |
+| defaults, sound | the CRI and nw4r test tools built from the previous commit and from this tree, same commands (`cri_test adxt` BGM050 and BGM003 with loop, `cri_test movie` mv0002, `snd_test api`) | all 6 output files byte-identical (`off-base.sha` = `off-new.sha`) |
+| defaults, picture | the build before this work and the new one, `--autostart`, screenshots every 150 frames to 2700 | 15 of 18 frames pixel-identical; the other three (1500, 1650, 1800: the animated title) differ by the same amount between two runs of the old build |
+| game version | `u2` (ini with both versions, `--game-version undub`), sound captured | log: `game version: Undub`, `the movie text table has subtitle text`; the opening movie correlates 1.000 with the undub's mv1000 track (0.18 with the retail one), voice entries 509–516 match the undub archive (median gain 0.703) and not the retail one; with the US release (`v_def`) it is the other way round |
+| version on screen | `n1013_us` / `n1013_undub`, sequence 1013 with paced presses | identical dialogue up to the character movie, which has subtitles only in the undub (`n1013_pairs.png`). A line with a changed *name* was not caught on screen; that the scripts differ is shown by the data (`scripts/sdiff.py` on `s0102.msX`: "photos" → "bromides" from string 113 on) and by the `from the overlay:` log lines |
+| incomplete overlay | `brk`: one overlay file removed, ini asks for the undub | `game_version=undub is not available (a file of the other version is missing …)`, the US release runs, the row is greyed out with the reason (`brk/greyed.png`) |
+| installer | `inst/t1.log` … `inst/final.log` | `docs/installer.md`, "Two game versions in one installation" |
+
+The scratch installation needed 4.0 GB for the overlay while the tests ran (above the 3 GB the run dir was meant
+to stay under); the movies except mv1000 were deleted afterwards (`inst/PRUNED.txt`), so that overlay is
+incomplete now.
+
+### Release artifacts
+
+`tools/build_release.sh linux` and `windows`, then `installer/package.py linux` and `windows`: both archives in
+`dist/` were rebuilt (all checks of `package.py` pass). The Linux archive was unpacked and run end to end
+against the scratch installation (compile, link, test run: `inst/final.log`). The Windows archive was built
+only: not run under Wine in this session.
+
+### Open
+
+- Fullscreen switched at run time on a real desktop (see the table).
+- The Windows build of all of this: built, not run.
+- An installation with the undub as the base and the US release as the overlay: same code, not run.
+- A suspended scene ("Discontinue") made with one version and continued with the other.
+- The screen in a window lower than about 420 pixels.
+

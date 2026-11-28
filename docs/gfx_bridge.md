@@ -367,3 +367,19 @@ classic mapping remain untested. 3 and 6 stand.
 6. Each re-initialised stack `GXTexObj` (e.g. `WdcError_Draw` every frame) gets a new aurora object id, so
    aurora re-hashes its texels on first use each frame. Cheap for the sizes involved; cache by content if a
    profile ever shows it.
+
+## Host UI and run-time settings (session 13)
+
+For the PC settings screen (`docs/options.md`; API in `swv/gfx.h`):
+
+- `swv_gfx_set_ui_callback(fn)`: `fn` runs on the GX thread before each `aurora_end_frame`, with aurora's Dear
+  ImGui frame open. While it returns non-zero, `swv_frame_present` keeps presenting the game's last picture
+  (aurora's XFB) with the UI on top and does not return to the game; the present hook still runs per pass, the
+  VI clock is moved on by the time held, and the frame buffer is not resized while held.
+- `swv_gfx_set_render_scale`, `swv_gfx_set_soft_additive`: what `SWV_RENDER_SCALE` / `SWV_SOFT_ADDITIVE` set,
+  changeable at run time.
+- `swv_input_poll`, `swv_input_last_hold`, `swv_input_suppress_until_release`: the emulated remote for the UI
+  while the game does not read it, and "no buttons for the game until all are released" after the UI closes
+  (also used for Alt+Enter, whose Enter is the game's Plus).
+- A `window resized` log line with the window, frame-buffer and render sizes.
+

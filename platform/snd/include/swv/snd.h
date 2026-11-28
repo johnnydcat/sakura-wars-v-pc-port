@@ -18,6 +18,13 @@ extern "C" {
  * Called by the SDL3 backend (swv_audio_init) or by tests. Thread-safe. Returns frames. */
 int swv_snd_mix(int16_t *out, int frames);
 
+/* Host volumes (the port's volume settings, docs/options.md), linear, default 1.0, ramped over 20 ms when
+ * changed; at 1.0 the output is exactly what it is without them. swv_snd_set_gain: the nw4r sounds (everything
+ * the game plays from its sound archive). swv_audio_set_master_gain: the whole output of the SDL stream, the
+ * CRI part (voices, music, movies) included. */
+void swv_snd_set_gain(float gain);
+void swv_audio_set_master_gain(float gain);
+
 /* When nothing calls swv_snd_mix for 0.25 s (no audio device), SoundArchivePlayer::Update renders the
  * elapsed wall-clock time into a scratch buffer so that sounds still finish and fades still complete.
  * Default on; tests that render offline turn it off. */

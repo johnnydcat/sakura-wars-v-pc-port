@@ -455,7 +455,7 @@ What you need
 -------------
   * your own dump of the US Wii disc as .wbfs, .iso or .ciso (RVZ/WIA/GCZ: convert to ISO with Dolphin first:
     right-click the game > Convert File... > Format: ISO)
-  * about 6.5 GB of free disk space
+  * about 6.5 GB of free disk space (10.6 GB if you install both game versions, see below)
   * the Wii common key (see "The Wii common key" below): it is NOT included, the installer asks for it
 {needs}
 
@@ -494,10 +494,27 @@ patched the program, the image is still accepted when the patch does not touch w
 the program, but the patch itself is NOT part of the PC build: the game is built from the source of the
 original program. The installer says what it found. Other regions' discs cannot be used.
 
-The fan undub (sakura-wars-v-wii-undub, Japanese voices) is supported: its one program patch, the movie
-subtitles, is built into the PC game and switches itself on when the data has subtitle text. The first build
-of that undub image stores 42 data files with misplaced chunks (they crash the Wii game at the start of every
-battle); the PC game repairs them when it reads them. The corrected undub image needs no repair.
+The fan undub (sakura-wars-v-wii-undub: Japanese voices, the characters' original names, subtitled movies) is
+supported: its one program patch, the movie subtitles, is built into the PC game and switches itself on when
+the data has subtitle text. The first build of that undub image stores 42 data files with misplaced chunks
+(they crash the Wii game at the start of every battle); the PC game repairs them when it reads them. The
+corrected undub image needs no repair.
+
+Two game versions in one installation
+-------------------------------------
+If you have both the image of the US disc and an undub image, you can install both and choose in the game:
+
+    swv-install --disc US-IMAGE --undub-disc UNDUB-IMAGE --dest FOLDER
+
+The first version's data is extracted completely (data/files); of the other image only the files whose
+content differs are stored (about 4.1 GB: the voices, the movies, about 210 script, text and texture files),
+in data/undub-files (or data/us-files). The installer finds them by comparing the two images file by file.
+The order does not matter, and the second image can be added later: run the installer again with the other
+image and the same --dest. An installation keeps the data it started with as its base.
+In the game, open the PC settings (F1, or Minus on the game's Options screen) and set "Game version" to
+"US Wii release" or "Undub"; the choice is used from the next start. The two versions are whole packages:
+Japanese voices, original names and movie subtitles come together or not at all. Save games work with both.
+With one image installed that setting shows the installed version and cannot be changed.
 
 Status: work in progress, expect bugs (README.txt in the installed folder says how far the game has been
 tested).{status}
@@ -518,10 +535,13 @@ README_GAME_HEAD = """Sakura Wars V: So Long, My Love -- PC port ({target})
 This folder was built by swv-install from your own disc image.
 
   {exe}            the game (start this)
-  sakurawars5.ini        settings; data= is the folder with the game data
+  sakurawars5.ini        settings; data= is the folder with the game data. The game's PC settings screen
+                         (F1) writes its values here too
   data/files             the game data extracted from your disc
+  data/undub-files       only if a second image was installed: the files of the other game version that
+  (or data/us-files)     differ, and their list swv-overlay.txt
   install.log            what the installer did
-  CONTROLS.md, DEVIATIONS.md, licences/
+  CONTROLS.md, OPTIONS.md, DEVIATIONS.md, licences/
 
 If you move this folder, edit the data= line in sakurawars5.ini (or run the installer again with the new
 --dest; it finds the data that is already there). To uninstall, delete the folder.
@@ -551,6 +571,7 @@ def stage_docs(stage, payload, target, b):
     lic = stage / "licences"
     lic.mkdir()
     shutil.copy(PORT / "docs/controls.md", docs / "CONTROLS.md")
+    shutil.copy(PORT / "docs/options.md", docs / "OPTIONS.md")
     dev = "\n".join(l for l in (PORT / "docs/deviations/README.md").read_text().splitlines() if not l.startswith("!["))
     (docs / "DEVIATIONS.md").write_text(dev + "\n")
     text = game_readme(target)
@@ -1138,6 +1159,7 @@ def main():
         "format": "1", "version": f"port {git_rev(PORT)} / decomp {git_rev(b.decomp)} / {time.strftime('%Y-%m-%d')}",
         "game_id": "SAKENS", "dol_sha1": DOL_SHA1, "retail_list_sha1": RETAIL_LIST_SHA1,
         "dol_size": str(DOL_SIZE), "assets_sha1": assets_sha1(assets_inc, assets_table(b.decomp)), "allow_modified_dol": "1",
+        "undub_dol_sha1": UNDUB_DOL_SHA1,
         "known_dol." + UNDUB_DOL_SHA1: "the undub's movie-subtitle patch (the PC game has the same routine and draws the subtitles when the data has them)",
         "verify_args": "--null --frames 600", "verify_marker": "Sound Group [0] is loaded.", "verify_timeout": "300",
     })

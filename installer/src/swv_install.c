@@ -135,7 +135,7 @@ static const char* mf(const char* key, const char* def) {
 
 // ---------------------------------------------------------------- options
 static struct {
-  const char *disc, *dest, *payload, *data, *cc, *ld, *key_file;
+  const char *disc, *disc2, *dest, *payload, *data, *cc, *ld, *key_file;
   char key_text[128]; // --common-key (copied, the argument itself is blanked)
   int have_key_text;
   int jobs, force, keep_build, no_verify, check_only, yes;
@@ -148,9 +148,15 @@ static struct {
 static void usage(void) {
   printf(
     "swv-install " VERSION ": builds the Sakura Wars V PC port from your own Wii disc image\n\n"
-    "  swv-install --disc IMAGE --dest DIR [options]\n\n"
+    "  swv-install --disc IMAGE [--undub-disc IMAGE2] --dest DIR [options]\n\n"
     "  --disc IMAGE     your dump of the US Wii disc \"Sakura Wars: So Long, My Love\" (.wbfs, .iso or .ciso)\n"
-    "  --dest DIR       folder to install into (created; about 6.5 GB)\n"
+    "  --undub-disc IMAGE2  optional second image: the same disc with the fan undub applied (Japanese voices,\n"
+    "                   original names, subtitled movies). Its files that differ are installed next to the\n"
+    "                   first image's data (about 4.1 GB more), and the game's PC settings then offer both\n"
+    "                   versions. The two images may be given in either order, together or in two runs: to\n"
+    "                   add the second version to an existing installation, run the installer again with the\n"
+    "                   other image and the same --dest. (--disc may also be given twice.)\n"
+    "  --dest DIR       folder to install into (created; about 6.5 GB, 10.6 GB with both versions)\n"
     "  --common-key HEX32      the Wii common key as 32 hex digits (see below)\n"
     "  --common-key-file PATH  a file with the key: 16 raw bytes, or 32 hex digits as text\n"
     "  --data DIR       do not extract the disc's files; use this already extracted 'files' folder\n"
@@ -178,7 +184,8 @@ static void parse_args(int argc, char** argv) {
   for (int i = 1; i < argc; i++) {
     const char* a = argv[i];
 #define VAL() (i + 1 < argc ? argv[++i] : (die("option %s needs a value", a), ""))
-    if (!strcmp(a, "--disc")) opt.disc = VAL();
+    if (!strcmp(a, "--disc")) { const char* v = VAL(); if (!opt.disc) opt.disc = v; else if (!opt.disc2) opt.disc2 = v; else die("more than two disc images were given"); }
+    else if (!strcmp(a, "--undub-disc") || !strcmp(a, "--other-disc")) { if (opt.disc2) die("more than two disc images were given"); opt.disc2 = VAL(); }
     else if (!strcmp(a, "--dest")) opt.dest = VAL();
     else if (!strcmp(a, "--data")) opt.data = VAL();
     else if (!strcmp(a, "--common-key")) {
@@ -296,7 +303,16 @@ static void prompt_line(const char* question, char* out, size_t n);
 
 // Fills key from the first source that is given. A source that is given but wrong ends the program with a
 // message naming the source (never the value). Returns a description of the source for the log.
+static const char* get_common_key_once(uint8_t key[16]);
+// The key is asked for once per run and kept in memory for a second image (never written anywhere).
 static const char* get_common_key(uint8_t key[16]) {
+  static uint8_t kept[16];
+  static const char* from;
+  if (!from) from = get_common_key_once(kept);
+  memcpy(key, kept, 16);
+  return from;
+}
+static const char* get_common_key_once(uint8_t key[16]) {
   static char src[PATH_MAX_LEN + 64];
   char p[PATH_MAX_LEN], dir[PATH_MAX_LEN];
   const char* wrong = "is not the Wii common key (it has the right form, but its fingerprint does not match).\n"
@@ -427,7 +443,19 @@ static int dol_assets_hash(char out[41]) {
   return ok;
 }
 
-static disc* identify_disc(const char* path) {
+// One disc image of this run. version: which of the two game versions its data is.
+enum { VER_US = 0, VER_UNDUB = 1, VER_OTHER = 2 };
+static const char* const k_ver_key[] = {"us", "undub", "custom"};
+static const char* const k_ver_name[] = {"US Wii release", "undub (Japanese voices, original names, subtitled movies)", "modified data"};
+typedef struct {
+  disc* d;
+  char path[PATH_MAX_LEN];
+  uint8_t* dol;
+  size_t dol_size;
+  int version;
+} image;
+
+static disc* identify_disc(const char* path, image* im) {
   char err[512];
   if (plat_file_size(path) < 0) die("the disc image '%s' does not exist (or is a folder)", path);
   disc* d = disc_open(path, err, sizeof err);
@@ -469,6 +497,8 @@ static disc* identify_disc(const char* path) {
     if (df) { fwrite(g_dol, 1, g_dol_size, df); fclose(df); }
   }
   const char* want = mf("dol_sha1", "");
+  im->version = VER_OTHER;
+  if (!strcmp(hex, mf("undub_dol_sha1", "5fd99ac89aaa6251d393436af581bdc585397eab"))) im->version = VER_UNDUB;
   if (strcmp(hex, want) != 0) {
     // A modified program. What the build takes from main.dol are the byte ranges of assets.txt; if those are
     // the original bytes the build is exactly the same, and the image is accepted with a warning that code
@@ -503,8 +533,15 @@ static disc* identify_disc(const char* path) {
   if (*retail && strcmp(retail, lh) != 0)
     say("  note:     the file list differs from the retail disc: the image's data is modified (for example an undub).\n"
         "            The data is used as it is on the image; whether the port runs with it is not checked here.");
-  else if (*retail && !strcmp(hex, want))
+  else if (*retail && !strcmp(hex, want)) {
     say("  the image matches the supported retail disc (game ID, program, file list).");
+    im->version = VER_US;
+  }
+  say("  version:  %s", k_ver_name[im->version]);
+  im->d = d;
+  snprintf(im->path, sizeof im->path, "%s", path);
+  im->dol = g_dol;
+  im->dol_size = g_dol_size;
   return d;
 }
 
@@ -582,6 +619,187 @@ static void extract_files(disc* d, const char* data_root) {
   if (g_renamed) say("  note: %d file(s) with non-ASCII names were stored with '_' in place of those characters", g_renamed);
   say("  %d files, %.2f GB in %.0f s (%d already present, sizes checked against the disc's file table)", done_files,
       (double)total / 1e9, plat_now() - t0, skipped);
+}
+
+// ---------------------------------------------------------------- step 2b: the second game version (overlay)
+// The second image is not extracted as a whole: only its files whose content differs from the base tree are
+// stored, in DEST/data/<version>-files, with a list (swv-overlay.txt) that the game checks before it offers that
+// version. Which files differ is found by comparing every file of the image with the base file, byte for byte;
+// nothing is assumed about names.
+#define OVERLAY_LIST "swv-overlay.txt"
+
+// 0: the image's file equals the host file; 1: it differs (or the host file is missing / has another size).
+static int image_file_differs(disc* d, const disc_file* f, const char* host, uint8_t* buf, uint8_t* buf2, size_t bufsz, uint64_t* read_bytes) {
+  if (plat_file_size(host) != (int64_t)f->size) return 1;
+  FILE* h = plat_fopen(host, "rb");
+  if (!h) return 1;
+  uint64_t left = f->size, off = f->offset;
+  int differs = 0;
+  while (left && !differs) {
+    size_t take = left < bufsz ? (size_t)left : bufsz;
+    if (disc_part_read(d, off, buf, take) != 0) die("reading %s from the image failed: %s", f->path, disc_error(d));
+    if (fread(buf2, 1, take, h) != take || memcmp(buf, buf2, take) != 0) differs = 1;
+    left -= take; off += take; *read_bytes += take;
+  }
+  fclose(h);
+  return differs;
+}
+
+struct prune_ctx { const char* root; const char* rel; char** keep; int nkeep; int removed; };
+static int keep_cmp(const void* a, const void* b) { return strcmp(*(char* const*)a, *(char* const*)b); }
+static void prune_cb(const char* name, int is_dir, void* u) {
+  struct prune_ctx* c = (struct prune_ctx*)u;
+  char rel[PATH_MAX_LEN], full[PATH_MAX_LEN];
+  if (c->rel[0]) snprintf(rel, sizeof rel, "%s/%s", c->rel, name);
+  else snprintf(rel, sizeof rel, "%s", name);
+  join(full, sizeof full, c->root, rel);
+#ifdef _WIN32
+  for (char* q = full; *q; q++) if (*q == '/') *q = PATH_SEP;
+#endif
+  if (is_dir) {
+    struct prune_ctx sub = *c;
+    sub.rel = rel;
+    sub.removed = 0;
+    plat_list_dir(full, prune_cb, &sub);
+    c->removed += sub.removed;
+    return;
+  }
+  if (!c->rel[0] && (!strcmp(name, OVERLAY_LIST) || !strcmp(name, OVERLAY_LIST ".part"))) return;
+  const char* key = rel;
+  if (!bsearch(&key, c->keep, (size_t)c->nkeep, sizeof(char*), keep_cmp)) {
+    plat_remove_file(full);
+    c->removed++;
+  }
+}
+
+// Returns 1 when the overlay is complete. `need` (may be NULL): only compare, add the bytes that would be written.
+static int install_overlay(image* im, const char* base_root, const char* over_root, int base_version, uint64_t* need) {
+  disc* d = im->d;
+  int n = disc_file_count(d), ndiff = 0, present = 0;
+  uint64_t total = disc_total_file_bytes(d), done = 0, rd = 0, diff_bytes = 0;
+  double t0 = plat_now(), last = 0;
+  size_t bufsz = 0x7C00 * 64;
+  uint8_t* buf = (uint8_t*)malloc(bufsz);
+  uint8_t* buf2 = (uint8_t*)malloc(bufsz);
+  char* differs = (char*)calloc((size_t)n + 1, 1); // 1: differs from base; 2: and already in the overlay
+  for (int i = 0; i < n; i++) {
+    const disc_file* f = disc_file_at(d, i);
+    char host[PATH_MAX_LEN], over[PATH_MAX_LEN];
+    out_path(host, sizeof host, base_root, f->path, 0);
+    if (image_file_differs(d, f, host, buf, buf2, bufsz, &rd)) {
+      differs[i] = 1;
+      ndiff++;
+      diff_bytes += f->size;
+      out_path(over, sizeof over, over_root, f->path, 0);
+      if (!opt.force && !image_file_differs(d, f, over, buf, buf2, bufsz, &rd)) { differs[i] = 2; present++; }
+      else if (need) *need += f->size;
+    }
+    done += f->size;
+    double now = plat_now();
+    if (now - last > 0.25) {
+      last = now;
+      progress("  comparing   %5.1f%%  %6.0f / %.0f MB  %4.0f MB/s  %d differ  %s", 100.0 * (double)done / (double)(total ? total : 1),
+               (double)done / 1e6, (double)total / 1e6, (double)rd / 1e6 / (now - t0 + 0.001), ndiff, strrchr(f->path, '/') ? strrchr(f->path, '/') + 1 : f->path);
+    }
+  }
+  say("  compared %d files with the installed %s data in %.0f s: %d differ (%.2f GB)%s", n, k_ver_name[base_version], plat_now() - t0,
+      ndiff, (double)diff_bytes / 1e9, present ? ", some already installed" : "");
+  if (need) { free(buf); free(buf2); free(differs); return 0; }
+  if (ndiff == 0) {
+    say("  the two images hold the same data: there is no second version to install");
+    free(buf); free(buf2); free(differs);
+    return 0;
+  }
+  // the list is taken away first: an interrupted run leaves an overlay the game does not use
+  char list[PATH_MAX_LEN], list_part[PATH_MAX_LEN];
+  join(list, sizeof list, over_root, OVERLAY_LIST);
+  snprintf(list_part, sizeof list_part, "%s.part", list);
+  plat_mkdirs(over_root);
+  plat_remove_file(list);
+  uint64_t written = 0, towrite = 0;
+  for (int i = 0; i < n; i++) if (differs[i] == 1) towrite += disc_file_at(d, i)->size;
+  t0 = plat_now();
+  for (int i = 0; i < n; i++) {
+    if (differs[i] != 1) continue;
+    const disc_file* f = disc_file_at(d, i);
+    char out[PATH_MAX_LEN], part[PATH_MAX_LEN];
+    out_path(out, sizeof out, over_root, f->path, 0);
+    mkparent(out);
+    snprintf(part, sizeof part, "%s.part", out);
+    FILE* o = plat_fopen(part, "wb");
+    if (!o) die("cannot create %s (is the destination writable?)", part);
+    uint64_t left = f->size, off = f->offset;
+    while (left) {
+      size_t take = left < bufsz ? (size_t)left : bufsz;
+      if (disc_part_read(d, off, buf, take) != 0) die("reading %s from the image failed: %s", f->path, disc_error(d));
+      if (fwrite(buf, 1, take, o) != take) die("writing %s failed (disk full?)", out);
+      left -= take; off += take; written += take;
+      double now = plat_now();
+      if (now - last > 0.25) {
+        last = now;
+        progress("  extracting  %5.1f%%  %6.0f / %.0f MB  %4.0f MB/s  %s", 100.0 * (double)written / (double)(towrite ? towrite : 1),
+                 (double)written / 1e6, (double)towrite / 1e6, (double)written / 1e6 / (now - t0 + 0.001), strrchr(f->path, '/') ? strrchr(f->path, '/') + 1 : f->path);
+      }
+    }
+    if (fclose(o) != 0) die("writing %s failed (disk full?)", out);
+    if (plat_rename(part, out) != 0) die("cannot rename %s", part);
+  }
+  // files of an earlier overlay that are not part of this one must go: the game takes every file it finds there
+  char** keep = (char**)malloc(sizeof(char*) * (size_t)(ndiff + 1));
+  int nkeep = 0;
+  for (int i = 0; i < n; i++) {
+    if (!differs[i]) continue;
+    char tmp[PATH_MAX_LEN];
+    out_path(tmp, sizeof tmp, "", disc_file_at(d, i)->path, 0);
+    char* rel = tmp;
+    while (*rel == PATH_SEP || *rel == '/') rel++;
+    for (char* q = rel; *q; q++) if (*q == '\\') *q = '/';
+    keep[nkeep++] = xstrdup(rel);
+  }
+  qsort(keep, (size_t)nkeep, sizeof(char*), keep_cmp);
+  struct prune_ctx pc = {over_root, "", keep, nkeep, 0};
+  plat_list_dir(over_root, prune_cb, &pc);
+  // the list: sizes are checked again from disk, then "complete" is the last line
+  FILE* lf = plat_fopen(list_part, "wb");
+  if (!lf) die("cannot write %s", list_part);
+  fprintf(lf, "# Sakura Wars V PC port: files of the %s version that differ from the installed %s data.\n"
+              "# Written by swv-install; the game uses this folder only if every file listed is present.\n"
+              "version=%s\nbase=%s\n", k_ver_key[im->version], k_ver_key[base_version], k_ver_key[im->version], k_ver_key[base_version]);
+  int listed = 0;
+  for (int i = 0; i < n; i++) {
+    if (!differs[i]) continue;
+    const disc_file* f = disc_file_at(d, i);
+    char out[PATH_MAX_LEN], tmp[PATH_MAX_LEN];
+    out_path(out, sizeof out, over_root, f->path, 0);
+    if (plat_file_size(out) != (int64_t)f->size) die("%s has the wrong size after extraction", out);
+    out_path(tmp, sizeof tmp, "", f->path, 0);
+    char* rel = tmp;
+    while (*rel == PATH_SEP || *rel == '/') rel++;
+    for (char* q = rel; *q; q++) if (*q == '\\') *q = '/';
+    fprintf(lf, "F %llu %s\n", (unsigned long long)f->size, rel);
+    listed++;
+  }
+  fprintf(lf, "complete=%d\n", listed);
+  if (fclose(lf) != 0 || plat_rename(list_part, list) != 0) die("cannot write %s", list);
+  say("  %d files of the %s version, %.2f GB, in %s (%d written now in %.0f s%s)", listed, k_ver_key[im->version], (double)diff_bytes / 1e9,
+      over_root, listed - present, plat_now() - t0, pc.removed ? "; files of an older overlay removed" : "");
+  for (int i = 0; i < nkeep; i++) free(keep[i]);
+  free(keep); free(buf); free(buf2); free(differs);
+  return 1;
+}
+
+// 1 if the folder holds a complete overlay list for (version, base).
+static int overlay_complete(const char* over_root, int version, int base_version) {
+  char list[PATH_MAX_LEN], want[64];
+  join(list, sizeof list, over_root, OVERLAY_LIST);
+  char* t = read_text(list, NULL);
+  if (!t) return 0;
+  snprintf(want, sizeof want, "version=%s\n", k_ver_key[version]);
+  int ok = strstr(t, want) != NULL;
+  snprintf(want, sizeof want, "base=%s\n", k_ver_key[base_version]);
+  ok = ok && strstr(t, want) != NULL && strstr(t, "\ncomplete=") != NULL;
+  free(t);
+  return ok;
 }
 
 // ---------------------------------------------------------------- step 3: asset includes from main.dol
@@ -939,17 +1157,24 @@ static void copy_dir(const char* payload, const char* sub, const char* dest) {
   plat_list_dir(from, copy_cb, &c);
 }
 
-static void write_ini(const char* dest, const char* data_root) {
-  char ini[PATH_MAX_LEN], text[PATH_MAX_LEN + 512];
+// data= (the base tree), data_version= (which game version it is), overlay= (the folder with the other version's
+// differing files, only when it is complete). Every other line is kept: the user's own (backend=...) and the
+// settings the game writes itself (volumes, display, game_version).
+static void write_ini(const char* dest, const char* data_root, const char* data_version, const char* overlay) {
+  char ini[PATH_MAX_LEN];
+  size_t cap = 3 * PATH_MAX_LEN + 65536;
+  char* text = (char*)malloc(cap);
   join(ini, sizeof ini, dest, "sakurawars5.ini");
-  // keep lines the user added (backend=...), replace data=
   char* old = read_text(ini, NULL);
-  int n = snprintf(text, sizeof text, "data=%s\n", data_root);
+  int n = snprintf(text, cap, "data=%s\ndata_version=%s\n", data_root, data_version);
+  if (overlay && *overlay) n += snprintf(text + n, cap - (size_t)n, "overlay=%s\n", overlay);
   if (old) {
     char** lines;
     int nl = split_lines(old, &lines);
     for (int i = 0; i < nl; i++)
-      if (strncmp(lines[i], "data=", 5) != 0 && n + strlen(lines[i]) + 2 < sizeof text) n += snprintf(text + n, sizeof text - (size_t)n, "%s\n", lines[i]);
+      if (strncmp(lines[i], "data=", 5) != 0 && strncmp(lines[i], "data_version=", 13) != 0 && strncmp(lines[i], "overlay=", 8) != 0 &&
+          (size_t)n + strlen(lines[i]) + 2 < cap)
+        n += snprintf(text + n, cap - (size_t)n, "%s\n", lines[i]);
     free(lines);
     free(old);
   }
@@ -957,6 +1182,24 @@ static void write_ini(const char* dest, const char* data_root) {
   if (!f) die("cannot write %s", ini);
   fwrite(text, 1, (size_t)n, f);
   fclose(f);
+  free(text);
+}
+
+// One value of an existing sakurawars5.ini ("" if absent). Returns a malloc'ed string.
+static char* ini_get(const char* dest, const char* key) {
+  char ini[PATH_MAX_LEN];
+  join(ini, sizeof ini, dest, "sakurawars5.ini");
+  char* old = read_text(ini, NULL);
+  char* out = xstrdup("");
+  if (!old) return out;
+  char** lines;
+  int nl = split_lines(old, &lines);
+  size_t kl = strlen(key);
+  for (int i = 0; i < nl; i++)
+    if (!strncmp(lines[i], key, kl) && lines[i][kl] == '=') { free(out); out = xstrdup(lines[i] + kl + 1); }
+  free(lines);
+  free(old);
+  return out;
 }
 
 // ---------------------------------------------------------------- step 7: verify
@@ -1045,10 +1288,26 @@ int main(int argc, char** argv) {
       plat_abspath(tmp, disc_path, sizeof disc_path);
     }
   }
-  say("\n[1/7] Identifying the disc image");
-  disc* d = identify_disc(disc_path);
+  say("\n[1/7] Identifying the disc image%s", opt.disc2 ? "s" : "");
+  image img[2];
+  memset(img, 0, sizeof img);
+  int nimg = 1;
+  identify_disc(disc_path, &img[0]);
+  if (opt.disc2) {
+    char p2[PATH_MAX_LEN];
+    plat_abspath(opt.disc2, p2, sizeof p2);
+    say("");
+    identify_disc(p2, &img[1]);
+    nimg = 2;
+    if (img[0].version == img[1].version)
+      die("both images are the %s version: a second image must be the other version\n"
+          "       (one image of the US Wii release, one with the undub applied).", k_ver_name[img[0].version]);
+    if (img[0].version == VER_OTHER || img[1].version == VER_OTHER)
+      die("one of the images has modified data that is neither the US Wii release nor the known undub.\n"
+          "       Such an image can be installed on its own (--disc alone), not as one of two versions.");
+  }
   if (opt.check_only) {
-    say("\nThis image can be installed.");
+    say("\n%s can be installed.", nimg == 2 ? "These images" : "This image");
     finish(0);
   }
 
@@ -1077,7 +1336,7 @@ int main(int argc, char** argv) {
   join(logp, sizeof logp, dest, "install.log");
   g_log = plat_fopen(logp, "ab");
   if (g_log) fprintf(g_log, "\n==== swv-install " VERSION " (%s, payload %s) ====\nimage: %s (%s), %s rev %d\n", mf("target", "?"), mf("version", "?"),
-                     disc_path, disc_format(d), disc_game_id(d), disc_revision(d));
+                     disc_path, disc_format(img[0].d), disc_game_id(img[0].d), disc_revision(img[0].d));
   if (opt.data) plat_abspath(opt.data, data_root, sizeof data_root);
   else {
     join(tmp, sizeof tmp, dest, "data");
@@ -1085,20 +1344,76 @@ int main(int argc, char** argv) {
   }
   say("  installing into %s", dest);
 
+  // --- which image is the base tree, which one the second version
+  // An installation that exists keeps its base: its data tree is not replaced, the other version is added to it.
+  // A new one takes the US release as the base when it is given, else the image that is given.
+  int base_version = -1, have_base_tree = 0;
+  {
+    char probe[PATH_MAX_LEN];
+    join(probe, sizeof probe, data_root, "DISK1");
+    char* dv = ini_get(dest, "data_version");
+    char* dd = ini_get(dest, "data");
+    int known = plat_is_dir(probe) && *dd && !strcmp(dd, data_root); // this installation's own record of its data
+    have_base_tree = plat_is_dir(probe) && (opt.data || known);
+    if (known) base_version = !strcmp(dv, "undub") ? VER_UNDUB : !strcmp(dv, "custom") ? VER_OTHER : VER_US;
+    free(dv);
+    free(dd);
+  }
+  if (base_version < 0) {
+    base_version = img[0].version;
+    for (int i = 0; i < nimg; i++) if (img[i].version == VER_US) base_version = VER_US;
+    if (opt.data) base_version = img[0].version; // --data in a new installation: the folder is taken to be the first image's data
+  }
+  image* base_img = NULL;
+  image* other_img = NULL;
+  for (int i = 0; i < nimg; i++) {
+    if (img[i].version == base_version && !base_img) base_img = &img[i];
+    else if (!other_img) other_img = &img[i];
+  }
+  if (other_img && (other_img->version == VER_OTHER || base_version == VER_OTHER))
+    die("this folder holds an installation with %s, and the image given is %s.\n"
+        "       A second version can only be added when one is the US Wii release and the other the undub.\n"
+        "       Use another --dest for a separate installation.", k_ver_name[base_version], k_ver_name[other_img->version]);
+  if (!base_img && !have_base_tree)
+    die("internal error: no image for the base data"); // cannot happen: a new installation takes its base from the images
+  disc* d = base_img ? base_img->d : NULL;
+  char over_root[PATH_MAX_LEN] = "";
+  {
+    char name[64];
+    snprintf(name, sizeof name, "%s-files", k_ver_key[base_version == VER_US ? VER_UNDUB : VER_US]);
+    join(tmp, sizeof tmp, dest, "data");
+    join(over_root, sizeof over_root, tmp, name);
+  }
+  if (have_base_tree && !base_img)
+    say("  this folder already holds the %s data; the image given is the other version and is added to it", k_ver_name[base_version]);
+  else if (other_img)
+    say("  base data: %s; second version: %s", k_ver_name[base_version], k_ver_name[other_img->version]);
+  // the program is built from the dol of any of the images (the parts the build uses are the same in all)
+  g_dol = img[0].dol;
+  g_dol_size = img[0].dol_size;
+
   // --- space, toolchain
   step(2, "Checking disk space and the build tools");
   uint64_t need = 400ull << 20;
-  if (!opt.data) {
+  if (!opt.data && d) {
     // files that are already there with the right size do not count
     for (int i = 0; i < disc_file_count(d); i++) {
       const disc_file* f = disc_file_at(d, i);
       out_path(tmp, sizeof tmp, data_root, f->path, 0);
       if (opt.force || plat_file_size(tmp) != (int64_t)f->size) need += f->size;
     }
-  } else {
+  } else if (opt.data) {
     char probe[PATH_MAX_LEN];
     join(probe, sizeof probe, data_root, "DISK1");
     if (!plat_is_dir(probe)) die("--data %s: this folder does not contain DISK1", data_root);
+  }
+  // The second version: what it needs is known only after comparing. When the base tree is already there the
+  // comparison is made now; for a new installation its size is estimated (the undub differs in about 4.1 GB).
+  if (other_img) {
+    if (have_base_tree || opt.data) {
+      say("  comparing the second image with the installed data to see what it adds ...");
+      install_overlay(other_img, data_root, over_root, base_version, &need);
+    } else need += 4200ull << 20;
   }
   int64_t avail = plat_free_space(dest);
   say("  space needed: %.1f GB, available: %.1f GB", (double)need / 1e9, (double)avail / 1e9);
@@ -1114,12 +1429,21 @@ int main(int argc, char** argv) {
 
   double t_start = plat_now();
   step(3, opt.data ? "Game data (using the folder given with --data)" : "Extracting the game data from the disc image");
-  if (!opt.data) extract_files(d, data_root);
+  if (!opt.data && d) extract_files(d, data_root);
   else say("  %s", data_root);
   {
     char probe[PATH_MAX_LEN];
     join(probe, sizeof probe, data_root, "DISK1");
     if (!plat_is_dir(probe)) die("the extracted data has no DISK1 folder (%s): unexpected disc layout", data_root);
+  }
+
+  int have_overlay = 0;
+  if (other_img) {
+    say("  second version (%s): its files that differ from the base data", k_ver_name[other_img->version]);
+    have_overlay = install_overlay(other_img, data_root, over_root, base_version, NULL);
+  } else if (base_version != VER_OTHER && overlay_complete(over_root, base_version == VER_US ? VER_UNDUB : VER_US, base_version)) {
+    have_overlay = 1; // installed by an earlier run
+    say("  the second version installed earlier is kept (%s)", over_root);
   }
 
   step(4, "Compiling the game (this is the long step)");
@@ -1145,9 +1469,21 @@ int main(int argc, char** argv) {
   link_game(payload, build, dest, tus, ntus);
 
   step(6, "Writing settings and documentation");
-  write_ini(dest, data_root);
+  write_ini(dest, data_root, k_ver_key[base_version], have_overlay ? over_root : "");
   copy_dir(payload, "docs", dest);
   say("  sakurawars5.ini: data=%s", data_root);
+  say("                   data_version=%s", k_ver_key[base_version]);
+  if (have_overlay) {
+    say("                   overlay=%s", over_root);
+    say("  Both game versions are installed. Which one the game uses is the \"Game version\" row of its PC settings\n"
+        "  (F1, or from the Options screen); a change there is used from the next start. Until one is chosen it is\n"
+        "  the version installed first, the %s.", k_ver_name[base_version]);
+  } else if (base_version == VER_UNDUB)
+    say("  Only the undub version is installed (the game's \"Game version\" setting is fixed to it). To add the US\n"
+        "  Wii release, run the installer again with that image and the same folder.");
+  else if (base_version == VER_US)
+    say("  Only the US Wii release is installed. To add the undub version (Japanese voices), run the installer\n"
+        "  again with an undub image and the same folder.");
 
   step(7, "Checking the installed game");
   int ok = 1;
@@ -1159,7 +1495,7 @@ int main(int argc, char** argv) {
         "  The build itself is complete; start the game from a desktop session.");
 #endif
   else ok = verify(build, dest);
-  disc_close(d);
+  for (int i = 0; i < nimg; i++) disc_close(img[i].d);
   if (!ok)
     die("the installed game did not pass its test run. The files were left in place.\n"
         "       If this machine has no usable 32-bit graphics/SDL libraries the game cannot start here; the\n"

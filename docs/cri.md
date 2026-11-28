@@ -141,6 +141,16 @@ disc access went through the gcCi/mfCi/ROFS devices of CVFS.
   changes no retail file and no file of an undub image built with the corrected kit. This is the right layer
   because the game reads all its data files through ADXF (section 1).
 
+* **Host additions for the PC settings** (`docs/options.md`; all in `swv/cri.h`):
+  `swv_cri_set_overlay_root(dir)`: a second tree that `resolve_path` looks at first (the installed files of the
+  other game version); `swv_cri_audio_set_category_gain(cat, gain)` and `swv_cri_adxt_set_category(adxt, cat)`:
+  every mixer voice belongs to a volume category (movies: `MOVIE`; an ADXT player: what the game's sound manager
+  says it is, `VOICE` or `MUSIC`), whose gain is applied per voice and ramped over 20 ms; at exactly 1.0 the
+  voice is mixed by the unchanged code path; `swv_cri_hold_movies(on)`: pauses every movie (clock and sound)
+  on top of the game's own pause state, for the time the settings screen holds the game.
+  `SWV_CRI_LOG=1` logs each started stream with its category, each AFS partition's host file and each file
+  taken from the overlay.
+
 ## 4. Threading model
 
 * **One server thread** ("CRI server") does all background work: ADXF reads, ADX decode-ahead, SFD demux

@@ -3,6 +3,7 @@
 // The game's file layer (IzAdxFile) uses ADXF for every disc file: ADXF_Open / ADXF_OpenAfs, then
 // ADXF_ReadNw32 (fn_8022BEFC) with polling of ADXF_GetStat. Reads run on the CRI server thread in chunks;
 // the status is an atomic, so polling never blocks on a read in progress.
+#include <stdlib.h>
 #include <string.h>
 
 #include <map>
@@ -237,6 +238,7 @@ int32_t ADXF_LoadPartitionNw(int32_t ptid, const char* fname, void* dir, void* p
     std::lock_guard<std::mutex> lk(g_pt_m);
     auto& p = g_pt[ptid];
     p.fname = fname;
+    if (const char* tr = getenv("SWV_CRI_LOG"); tr && *tr == '1') log("AFS partition %d: %s -> %s", ptid, fname, host.c_str());
     if (!ok) {
         p.afs.reset();
         p.stat = ADXF_STAT_ERROR;

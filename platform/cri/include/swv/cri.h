@@ -17,6 +17,10 @@ extern "C" {
  * the directory that contains DISK1 (an extracted disc's DATA/files). Default: $SWV_DISC_ROOT, else ".". */
 void swv_cri_set_root(const char *host_dir);
 const char *swv_cri_get_root(void);
+/* Optional second tree that is looked at first: a file that exists below it replaces the file of the same game
+ * path below the root (the installed files of the other game version, docs/options.md). NULL or "" = none.
+ * Set it before the game opens files: an open file is not affected, and results are cached per path. */
+void swv_cri_set_overlay_root(const char *host_dir);
 /* Resolves a game path to a host path (case-insensitive fallback). Returns 1 if the file exists. */
 int swv_cri_resolve_path(const char *cri_path, char *out, int out_size);
 
@@ -29,6 +33,16 @@ int swv_cri_audio_get_rate(void);
 int swv_cri_audio_pull(int16_t *out, int frames);
 /* Master gain applied after mixing (linear, default 1.0). */
 void swv_cri_audio_set_master_gain(float gain);
+/* Volume categories (the port's volume settings, docs/options.md). Every voice belongs to one; a category's gain
+ * (linear, default 1.0) is applied per voice in the mixer and ramped over 20 ms when it changes. At 1.0 the mix
+ * is exactly what it is without this setting. Movies are MOVIE; an ADXT player has the category the host gives
+ * it with swv_cri_adxt_set_category (the game's voice players and its BGM player), NONE (always 1.0) until then. */
+enum { SWV_CRI_CAT_NONE = 0, SWV_CRI_CAT_VOICE = 1, SWV_CRI_CAT_MUSIC = 2, SWV_CRI_CAT_MOVIE = 3, SWV_CRI_CAT_COUNT = 4 };
+void swv_cri_audio_set_category_gain(int category, float gain);
+void swv_cri_adxt_set_category(void *adxt, int category);
+/* Holds (1) or releases (0) every movie: picture clock and sound stop together, the game's own pause state is
+ * kept. For a host that stops the game loop (the port's settings screen). */
+void swv_cri_hold_movies(int on);
 
 /* ---- server ----
  * Background work (file reads for ADXF, ADX decode-ahead, SFD demux and MPEG decode) runs on one server

@@ -6,6 +6,8 @@
 // GXBegin announced). Functions that do not touch the FIFO (GXInitLight*, GXGet*) skip it: they may be
 // called from other threads.
 #include "bridge.hpp"
+
+#include <atomic>
 #include "swv/gfx.h"
 
 #include <cstdio>
@@ -123,12 +125,14 @@ struct SoftAdditive {
   GXAlphaOp op = GX_AOP_AND;
   bool relaxed = false;
 } s_soft;
+std::atomic<int> s_softSetting{-1};  // swv_gfx_set_soft_additive: -1 = not set, the environment decides
 bool soft_additive_on() {
-  static const bool on = [] {
+  static const bool envOn = [] {
     const char* v = std::getenv("SWV_SOFT_ADDITIVE");
     return !v || std::atoi(v) != 0;
   }();
-  return on;
+  const int set = s_softSetting.load(std::memory_order_relaxed);
+  return set < 0 ? envOn : set != 0;
 }
 // Re-send the alpha test when the blend / depth state changes whether it is relaxed.
 void soft_additive_sync(bool force) {
@@ -346,3 +350,7 @@ SWV_RENDER_MODE(GXNtsc480Prog, {VI_TVMODE_NTSC_PROG, 640, 480, 480, 40, 0, 640, 
                                 GX_FALSE, RM_AA_OFF, RM_NOFILTER})
 SWV_RENDER_MODE(GXEurgb60Hz480Prog, {static_cast<VITVMode>(VI_TVMODE(VI_EURGB60, VI_PROGRESSIVE)), 640, 480, 480,
                                      40, 0, 640, 480, VI_XFBMODE_SF, GX_FALSE, GX_FALSE, RM_AA_OFF, RM_NOFILTER})
+
+// Host setting (the port's options, docs/options.md): 1 = soft glow edges, 0 = as on the Wii, -1 = back to the
+// default (SWV_SOFT_ADDITIVE, else on). Takes effect with the next blend / alpha-test state the game sets.
+extern "C" void swv_gfx_set_soft_additive(int on) { s_softSetting.store(on < 0 ? -1 : (on ? 1 : 0)); }

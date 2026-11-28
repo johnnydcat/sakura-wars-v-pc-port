@@ -17,6 +17,8 @@ namespace {
 SDL_AudioStream* g_stream = nullptr;
 std::atomic<uint64_t> g_callbacks{0}, g_frames{0};
 std::atomic<bool> g_cri{true};
+std::atomic<float> g_masterTarget{1.0f};
+float g_masterCur = 1.0f;  // audio thread only
 bool g_initedSubsystem = false;
 
 bool TraceAudio() {
@@ -41,6 +43,18 @@ void SDLCALL StreamCallback(void*, SDL_AudioStream* stream, int additional, int)
             for (int i = 0; i < n * 2; i++) {
                 int v = int(a[size_t(i)]) + int(b[size_t(i)]);
                 a[size_t(i)] = int16_t(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+            }
+        }
+        const float tgt = g_masterTarget.load();
+        if (g_masterCur != 1.0f || tgt != 1.0f) {  // master volume; untouched samples while it is exactly 1.0
+            const float step = 1.0f / (0.02f * float(SWV_SND_RATE));
+            for (int i = 0; i < n; i++) {
+                if (g_masterCur < tgt) g_masterCur = g_masterCur + step > tgt ? tgt : g_masterCur + step;
+                else if (g_masterCur > tgt) g_masterCur = g_masterCur - step < tgt ? tgt : g_masterCur - step;
+                for (int c = 0; c < 2; c++) {
+                    const long v = lrintf(float(a[size_t(i) * 2 + c]) * g_masterCur);
+                    a[size_t(i) * 2 + c] = int16_t(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+                }
             }
         }
         if (TraceAudio()) {
@@ -112,5 +126,6 @@ void swv_audio_shutdown(void) {
 uint64_t swv_audio_callback_count(void) { return g_callbacks.load(); }
 uint64_t swv_audio_frames_delivered(void) { return g_frames.load(); }
 void swv_audio_set_cri_enabled(int on) { g_cri.store(on != 0); }
+void swv_audio_set_master_gain(float gain) { g_masterTarget.store(gain < 0 ? 0 : (gain > 4.0f ? 4.0f : gain)); }
 
 }  // extern "C"

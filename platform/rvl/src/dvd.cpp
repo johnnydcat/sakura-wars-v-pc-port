@@ -150,6 +150,19 @@ void walk(const fs::path &dir, u32 self, const std::string &rel) {
     }
 }
 
+std::string g_overlay;
+
+/* Relative path of entry e with the names as they are on disk (the overlay tree is written by the installer with
+ * the same names as the root tree). */
+std::string rel_path_exact(u32 e) {
+    std::string r;
+    while (e != 0) {
+        r = r.empty() ? g_fst[e].name : g_fst[e].name + "/" + r;
+        e = g_fst[e].parent;
+    }
+    return r;
+}
+
 void build_index_locked() {
     g_fst.clear();
     g_byPath.clear();
@@ -162,6 +175,24 @@ void build_index_locked() {
     }
     walk(swvfs::p(g_root), 0, "");
     g_fst[0].next = (u32)g_fst.size();
+    /* Overlay tree (swv_set_data_overlay): a file that exists there under the same relative path replaces the
+     * root's file (host path and size). Files that exist only in the overlay are not added: the two game
+     * versions have the same file list. */
+    if (!g_overlay.empty() && fs::is_directory(swvfs::p(g_overlay))) {
+        size_t n = 0;
+        for (auto &kv : g_byPath) {
+            Entry &e = g_fst[kv.second];
+            if (e.dir) continue;
+            fs::path p = swvfs::p(g_overlay) / swvfs::p(rel_path_exact(kv.second));
+            std::error_code ec;
+            if (fs::is_regular_file(p, ec)) {
+                e.host = swvfs::s(p);
+                e.size = (u64)fs::file_size(p, ec);
+                n++;
+            }
+        }
+        if (log_all()) SWV_LOG("DVD: %zu files taken from the overlay %s", n, g_overlay.c_str());
+    }
     if (log_all()) SWV_LOG("DVD: indexed %zu entries below %s", g_fst.size(), g_root.c_str());
 }
 
@@ -367,6 +398,11 @@ void swv_set_data_root(const char *path) {
     g_root = path ? path : "";
     g_rootSet = true;
     if (!g_fst.empty()) build_index_locked(); /* re-index if DVDInit already ran */
+}
+void swv_set_data_overlay(const char *path) {
+    std::lock_guard<std::mutex> l(g_idxM);
+    g_overlay = path ? path : "";
+    if (!g_fst.empty()) build_index_locked();
 }
 const char *swv_data_root(void) {
     std::lock_guard<std::mutex> l(g_idxM);

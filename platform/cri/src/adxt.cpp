@@ -1,4 +1,5 @@
 // ADXT: ADX playback handles. Each handle decodes ahead on the server thread into a mixer Voice.
+#include <stdlib.h>
 #include <string.h>
 
 #include <map>
@@ -15,6 +16,7 @@ struct swv_adxt_obj : public Servable {
     int vol = 0;
     int pan[2] = {ADXT_PAN_AUTO, ADXT_PAN_AUTO};
     bool pause = false;
+    int category = SWV_CRI_CAT_NONE;  // swv_cri_adxt_set_category: which volume setting applies
     bool lpflg = true;      // header loop points honoured (ADXT default)
     bool file_loop = false; // *Lp start functions: restart the file at its end
     int32_t err = 0;
@@ -36,6 +38,18 @@ namespace {
 std::mutex g_t_m;
 std::map<swv_adxt_obj*, std::shared_ptr<swv_adxt_obj>> g_handles;
 int g_init_cnt = 0;
+
+// SWV_CRI_LOG=1: one line per started stream with the volume category of its player (dev)
+bool trace_starts() {
+    static const bool on = [] {
+        const char* e = getenv("SWV_CRI_LOG");
+        return e && *e == '1';
+    }();
+    return on;
+}
+const char* cat_name(int c) {
+    return c == SWV_CRI_CAT_VOICE ? "voice" : c == SWV_CRI_CAT_MUSIC ? "music" : c == SWV_CRI_CAT_MOVIE ? "movie" : "none";
+}
 
 std::shared_ptr<swv_adxt_obj> lookup(ADXT h) {
     std::lock_guard<std::mutex> lk(g_t_m);
@@ -91,6 +105,7 @@ void swv_adxt_obj::start_locked(bool loop_file) {
         voice = std::make_shared<Voice>(in.channels, in.sample_rate, in.sample_rate / 2);  // 0.5 s ahead
         mixer_add(voice);
     }
+    voice->set_category(category);
     voice->clear();
     voice->set_volume_db10(vol);
     voice->set_pan(0, pan[0]);
@@ -208,6 +223,7 @@ static void start_fname(ADXT h, const char* fname, bool lp) {
         report_error("E8101202 ADXT: can't open '%s'", fname);
         return;
     }
+    if (trace_starts()) log("ADXT start (%s player): %s%s", cat_name(o->category), fname, lp ? " (loop)" : "");
     o->start_locked(lp);
 }
 
@@ -227,6 +243,7 @@ static void start_afs(ADXT h, int32_t ptid, int32_t flid, bool lp) {
         report_error("E8101202 adxt_StartAfs: can't open partition %d file %d", ptid, flid);
         return;
     }
+    if (trace_starts()) log("ADXT start (%s player): AFS partition %d entry %d", cat_name(o->category), ptid, flid);
     o->start_locked(lp);
 }
 
@@ -373,3 +390,13 @@ void ADXT_ExecHndl(ADXT h) {
 void ADXT_TermSupply(ADXT h) {}
 
 }  // extern "C"
+
+// Host side (swv/cri.h): the role the game gives this player (its voice players, its BGM player), so that the
+// port's volume settings follow the game's own grouping.
+extern "C" void swv_cri_adxt_set_category(void* adxt, int category) {
+    auto o = lookup((ADXT)adxt);
+    if (!o) return;
+    std::lock_guard<std::mutex> lk(o->m);
+    o->category = category;
+    if (o->voice) o->voice->set_category(category);
+}

@@ -530,6 +530,12 @@ using namespace swvsnd;
 
 extern "C" {
 
+// Host volume of the nw4r sounds (the port's "Sound effects" setting): target and the value reached so far, ramped
+// over 20 ms of output. At exactly 1.0 the samples take the same path as before the setting existed.
+static std::atomic<float> g_hostGainTarget{1.0f};
+static float g_hostGainCur = 1.0f;  // audio thread only
+void swv_snd_set_gain(float gain) { g_hostGainTarget.store(gain < 0 ? 0 : (gain > 4.0f ? 4.0f : gain)); }
+
 int swv_snd_mix(int16_t* out, int frames) {
     if (!out || frames <= 0) return 0;
     static thread_local std::vector<float> tmp;
@@ -539,6 +545,18 @@ int swv_snd_mix(int16_t* out, int frames) {
         MixLocked(tmp.data(), frames);
     }
     FlushAxCallback();
+    const float tgt = g_hostGainTarget.load();
+    if (g_hostGainCur != 1.0f || tgt != 1.0f) {
+        const float step = 1.0f / (0.02f * float(SWV_SND_RATE));
+        float cur = g_hostGainCur;
+        for (int i = 0; i < frames; i++) {
+            if (cur < tgt) cur = cur + step > tgt ? tgt : cur + step;
+            else if (cur > tgt) cur = cur - step < tgt ? tgt : cur - step;
+            tmp[size_t(i) * 2] *= cur;
+            tmp[size_t(i) * 2 + 1] *= cur;
+        }
+        g_hostGainCur = cur;
+    }
     for (int i = 0; i < frames * 2; i++) {
         float x = tmp[size_t(i)] * 32768.0f;
         int v = int(lrintf(x));

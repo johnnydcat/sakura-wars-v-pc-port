@@ -44,6 +44,9 @@ void swv_irq_post(void (*fn)(void *), void *arg);
  * it are case-insensitive. */
 void        swv_set_data_root(const char *path);
 const char *swv_data_root(void);
+/* Optional overlay tree: a file below it replaces the root's file of the same relative path (the installed
+ * files of the other game version, docs/options.md). NULL or "" = none. Set before the game starts. */
+void        swv_set_data_overlay(const char *path);
 /* Resolve a disc path (any case, with or without leading '/') to a host
  * path under the data root. Returns 0 on success. */
 int         swv_dvd_resolve(const char *disc_path, char *out, size_t out_size);
