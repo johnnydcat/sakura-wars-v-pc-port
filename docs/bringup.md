@@ -54,7 +54,7 @@ something, the later section is right. The current state of the whole game is th
 - [Session 17 — sub](#session-17--sub): undub movie subtitles: flicker and the gallery's missing subtitles fixed (one cause, `mwPlyGetCurFrm`); the soft outline at 6x is the Wii's look
 - [Session 18 — font](#session-18--font): sharp text edges above 1x (deviation 11): shader edge on the font's alpha, outline copies joined; setting "Text edges"
 - [Session 18 — gui](#session-18--gui): the installer's window (tkinter wizard around `swv-install --porcelain`), the undub made from the PS2 discs into the overlay (= the image's overlay, file for file), added later or removed; Python bundled per platform
-- [Session 19 — walk](#session-19--walk): "free movement is locked to 8 directions": the Wii walks the same way (the game's own per-axis dead zone), no port bug; Dolphin and PC tables, the walk probe
+- [Session 19 — walk](#session-19--walk): "free movement is locked to 8 directions": the Wii walks the same way (the game's own per-axis dead zone), no port bug; Dolphin and PC tables, the walk probe; then (owner's decision) the "Map walking: Free" setting, default on (deviation 12), and a round Standard stick dead zone
 
 ## Build and run
 
@@ -3188,3 +3188,68 @@ a little later on diagonals than now. Needs the owner's decision.
 A physical controller (the virtual SDL gamepad covers SDL → aurora → bridge, not a device's own calibration);
 the Free & Easy Day theatre itself (same `AmvPuppet` code; the tests used the episode 3 theatre grounds of
 1031); a real Wii.
+
+### Addendum: "Map walking: Free (360°)", default on (owner's decision)
+
+**Game side** (decomp, `TARGET_PC`; `main.dol` SHA-1 unchanged `bcac2ab2…`). `IzPadClient_Update`
+(text_8037EDD0.cpp) keeps each axis's raw value before `IzPadAxis_ToButtons` cuts it, in the axis record's unused
+last word (`rawPC`, cls/IzPadClient.h; centre while the axis is off, reset with the axis). `AmvPuppet_UpdatePad`
+(text_801F3EF4.cpp): with the setting on, the host reads axes 1 / 0 from `rawPC` (through `IzPadClient_MapAxis`)
+and applies one round dead zone of the axes' own 48 of 128: length ≤ 48 → 0, else the vector unchanged (raw /
+128, the value `GetAxisRawF` gives). Rescale: none, by choice. At the edge the length jumps from 0 to 0.375 exactly
+as the per-axis cut does along an axis today, which is above the game's walk threshold (0.2) and below the run
+threshold (0.93), so a part push walks and a full push runs as on the Wii, and along the axes the values are
+bit for bit the old ones. Off ("Original"): the two original lines. D-pad ±1 unchanged. Scans after the change:
+`narrow_return_scan` D 0 / I 0, `abi_check` 0, `indirect_call_scan` A 0 / B 0 / C 0, `bitfield_scan` 0,
+`proto_mismatch` nothing new.
+
+**Port side.** `swv_input_set_map_walk_free` / `swv_input_map_walk_free` (platform/gfx/src/input.cpp, swv/gfx.h;
+logs `[input] map walking: ...` on a change), setting `map_walk=free|original` (pc_settings), PC settings row
+"Map walking: Free (360°) / Original (Wii)" under Controller, `--set map_walk=...`, `SWV_MAP_WALK=free|original|0`.
+The game reads it every frame: in a run that flipped it between two turns of a stick circle (dev
+`SWV_WALK_TOGGLE`), the first turn gave 109 different headings and no walk frames, the second (Original) 58 and 25
+walk frames (the 22 / 68-degree quirk). Screen: `runs_walk/ui/ui_free.png`, `ui_orig.png`; choosing Original
+wrote `map_walk=original` to the run's ini.
+
+**Standard stick dead zone made round.** The first Free run through the virtual gamepad still snapped at part
+deflection: at 0.75 the 15° push arrived as (0.71, 0.00), because aurora's Standard cut (24.4 %, without rescale)
+is per axis and dropped the 0.19 component before the game. "Standard" now sets the controller profile's left
+dead zone to 0 and the bridge drops the Nunchuk stick while its length is ≤ the profile's former value (24.4 %),
+passing it unchanged beyond: outside that circle and along the axes the values are exactly the old ones; only
+small components of an off-axis push are now kept. The settings panel draws a circle for it. Custom percentages
+are unchanged. Menus and choices are decided by the game's own 37.5 % per-axis threshold, far above this; battle
+movement (game dead zone 0) now also keeps the small component.
+
+**Table** (vpad = SDL virtual gamepad through aurora and the bridge, Standard; heading of the game's move input,
+speed `+0xD8`; every 15° measured, a selection shown; Free with 5 % and with the dev injection agree within 1°):
+
+| stick | Original (Wii) | Free |
+|---|---|---|
+| 15°, 1.0 | 0°, run | 14.6°, run |
+| 30°, 1.0 | 30.4°, run | 30.4°, run |
+| 75°, 1.0 | 90°, run | 75.4°, run |
+| 105° / 165° / 195° / 255° / 285° / 345°, 1.0 | 90 / 180 / 180 / 270 / 270 / 0°, run | 104.6 / 165.4 / 194.6 / 255.4 / 284.6 / 345.4°, run |
+| 15° / 30° / 60° / 75°, 0.75 | 0 / 0 / 90 / 90°, walk | 15.3 / 30.3 / 59.7 / 74.7°, walk |
+| 120° / 150° / 210° / 240°, 0.75 | 90 / 180 / 180 / 270°, walk | 120.3 / 149.7 / 210.3 / 239.7°, walk |
+| 15° / 30° / 45° / 60°, 0.5 | 0 / 0 / stands / 90°, walk | 14.7 / 30.2 / 45.0 / 59.8°, walk |
+| axes (0 / 90 / 180 / 270°), any | same | same |
+
+The walked heading (from the position) equals the input heading wherever the host was not sliding along a wall.
+A full push runs at every angle with Free (circle run: 479 of 479 moving frames at speed 2.0; Original: 34 frames
+walk). **Original reproduces the earlier table exactly** (`fi_oo` against session 19's `pi_std2`: identical input
+rows; `fv_orig` against `pv_std` on the common angles: identical).
+
+**Circle and walls** (`SWV_WALK_CIRCLE=240:1:6`, new probe mode: two turns of the stick, a screenshot every 6
+frames): Free walks round arcs, Original straight segments with corners; on both the host meets the theatre
+facade and runs along it, and the position never reverses between frames (0 reversals in 480 frames each: no
+jitter). Pictures `runs_walk/circle_free.png`, `circle_original.png`, paths `circle_paths.png`. The autoplay's
+map walker (which steers with arbitrary stick angles) on 1031 with Free: 11 places reached, areas 5 → 4 → 3
+through their passages, no stall.
+
+**Untouched elsewhere:** `SWV_SLIPS_SELFTEST=1`: 0 of 96 combinations fail. Cameratron (1020): the autoplay's
+viewfinder moves and the tutorial and first photo pass, the run goes on to the map. Battle 2001 (`--god --attack
+10`, 40,000 frames): the tutorial's movement step, moves and the 1-2-3 attack chain, frames in `runs_walk/bat3.png`.
+Keyboard W A S D: digital, unchanged (8 directions).
+
+**Not tested:** a physical controller; the Free & Easy Day theatre itself (same code); a doorway in the strict
+sense (passages between areas were walked by the autoplay; the circle runs hit walls, not a door frame).

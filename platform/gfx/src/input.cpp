@@ -122,9 +122,12 @@ void apply_device_policy(s32 chan) {
   }
 }
 
-// Stick dead zone of the port's settings (swv_input_set_stick_deadzone). Negative: "standard", nothing is changed
-// here and aurora's own handling stays as it always was (each axis of both sticks is cut below 8000/32767 = 24.4 %,
-// without rescaling). 0..0.5: aurora's cut is switched off for the left stick and the Nunchuk stick gets a radial
+// Stick dead zone of the port's settings (swv_input_set_stick_deadzone). Negative: "standard": the size of aurora's
+// own cut (8000/32767 = 24.4 %, the controller profile's left value) without rescaling, as before, but round on the
+// Nunchuk stick: aurora's per-axis cut is switched off for the left stick and the bridge drops the stick while its
+// length is below that radius. A per-axis cut set every component below 24.4 % to 0, which snapped small angles
+// off an axis to the axis (session 19: with free map walking that showed as a quantised walk). Outside the radius
+// the values are exactly what they were; the right stick (pointer) keeps aurora's per-axis cut. 0..0.5: aurora's cut is switched off for the left stick and the Nunchuk stick gets a radial
 // dead zone with rescaling instead (below the radius: centre; above: the rest of the travel stretched to 0..1, so
 // full deflection stays full and every direction is reachable); the right stick, which moves the pointer, gets
 // the same value as aurora's per-axis cut.
@@ -133,6 +136,7 @@ float s_dzApplied = -2.f;                       // what aurora's profile was las
 aurora::input::SourceId s_dzSource{};
 bool s_dzSourceSet = false;
 std::optional<aurora::pad::ProfileSettings> s_dzOriginal;  // the controller profile's own values, to give back
+std::atomic<float> s_stdRadius{8000.f / 32767.f};  // standard: the round cut (the profile's left per-axis value)
 std::atomic<float> s_monRawX{0.f}, s_monRawY{0.f}, s_monOutX{0.f}, s_monOutY{0.f};
 
 void sync_aurora_deadzone() {
@@ -155,30 +159,33 @@ void sync_aurora_deadzone() {
     return;
   }
   if (!s_dzOriginal) {
-    if (dz < 0.f) {
-      return;  // standard and never changed: leave the profile alone
-    }
     s_dzOriginal = prof->settings;
   }
   aurora::pad::ProfileSettings st = *s_dzOriginal;
-  if (dz >= 0.f) {
+  if (dz < 0.f) {  // standard: the left stick's cut moves to the bridge, round and of the same size
+    s_stdRadius.store(st.useDeadzones ? st.leftStickDeadZone : 0.f, std::memory_order_relaxed);
+    st.leftStickDeadZone = 0.f;
+  } else {
     st.useDeadzones = true;
     st.leftStickDeadZone = 0.f;
     st.rightStickDeadZone = dz;
   }
   const bool ok = aurora::pad::set_settings(target, st);  // in memory only: the port never saves aurora's profiles
   std::fprintf(stderr, "[input] stick dead zone: %s (controller profile: left %.3f, right %.3f per axis%s)\n",
-               dz < 0.f ? "standard" : "radial, set in the PC settings", st.leftStickDeadZone, st.rightStickDeadZone,
+               dz < 0.f ? "standard (round, not rescaled)" : "radial, set in the PC settings", st.leftStickDeadZone, st.rightStickDeadZone,
                ok ? "" : "; NOT applied");
 }
 
-// The radial dead zone on one stick sample (custom mode only).
+// The radial dead zone on one stick sample: standard = a round cut without rescaling, custom = with rescaling.
 void apply_deadzone(float* x, float* y) {
   const float dz = s_deadzone.load(std::memory_order_relaxed);
+  const float m = std::sqrt(*x * *x + *y * *y);
   if (dz < 0.f) {
+    if (m <= s_stdRadius.load(std::memory_order_relaxed)) {
+      *x = *y = 0.f;
+    }
     return;
   }
-  const float m = std::sqrt(*x * *x + *y * *y);
   if (m <= dz || m <= 0.f) {
     *x = *y = 0.f;
     return;
@@ -391,6 +398,19 @@ extern "C" unsigned swv_input_poll(float* sx, float* sy) {
 extern "C" void swv_input_set_stick_deadzone(float dz) {
   s_deadzone.store(dz < 0.f ? -1.f : (dz > 0.5f ? 0.5f : dz), std::memory_order_relaxed);
 }
+// Host settings: map walking free (1, default) or original (0); the game reads it (swv/gfx.h).
+namespace {
+std::atomic<int> s_mapWalkFree{1};
+}
+extern "C" void swv_input_set_map_walk_free(int on) {
+  static int logged = -1;
+  s_mapWalkFree.store(on ? 1 : 0, std::memory_order_relaxed);
+  if (logged != (on ? 1 : 0)) {
+    logged = on ? 1 : 0;
+    std::fprintf(stderr, "[input] map walking: %s\n", on ? "free (360 degrees)" : "original (Wii)");
+  }
+}
+extern "C" int swv_input_map_walk_free(void) { return s_mapWalkFree.load(std::memory_order_relaxed); }
 // Host UI: the Nunchuk stick of the newest sample as the bridge got it from aurora (raw[2]) and as the game is
 // given it (out[2]). In standard mode aurora has already applied its own cut to "raw"; for the stick as the
 // controller reports it, see swv_input_stick_hw.

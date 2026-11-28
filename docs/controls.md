@@ -50,7 +50,7 @@ Turn.
 |---|---|---|---|
 | A (South) | A | confirm, lock on, attack | advance text, confirm |
 | B (East), right trigger | B | hold to dash | back / cancel in menus |
-| Left stick | Nunchuk stick | move | (LIPS analog) |
+| Left stick | Nunchuk stick | move (on the free-movement maps in every direction: "Map walking" in the PC settings) | (LIPS analog) |
 | D-pad | D-pad | wheel / target | menu cursor |
 | Left trigger | Z | guard | |
 | Left shoulder (LB) | C | yell | |
@@ -189,7 +189,7 @@ asked for. Sources: `src/main/main.cpp` (options, hotkeys), `src/main/dev_cheats
 `sakurawars5.ini` (working directory, then next to the executable; `--config FILE` names another): `data=DIR`,
 `backend=d3d11|d3d12|vulkan`, the lines the installer writes about the installed data (`data_version=`,
 `overlay=`), and the PC settings (`fullscreen`, `window`, `render_scale`, `soft_glow`, `text_edges`, `vsync`,
-`volume_master`, `volume_voice`, `volume_music`, `volume_sfx`, `volume_movie`, `stick_deadzone`, `game_version`), which the
+`volume_master`, `volume_voice`, `volume_music`, `volume_sfx`, `volume_movie`, `stick_deadzone`, `map_walk`, `game_version`), which the
 game writes itself when they are changed in the PC settings screen. Keys, values and precedence: [options.md](options.md).
 
 ### Hotkeys
@@ -220,6 +220,7 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 | `SWV_TILE_STITCH=0` | 2D pictures are drawn from the game's own tiles and sprites with their own texture coordinates at every internal resolution (default: above 640x480 the tiles are filtered across their borders, and sprite edges next to another sprite in their atlas are kept inside the sprite). `docs/deviations/README.md` entry 3 |
 | `SWV_SPRITE_CLAMP=0` | only the sprite-edge part of the above off (the picture tiles stay stitched) |
 | `SWV_GAME_VERSION=us\|undub` | as `--game-version` |
+| `SWV_MAP_WALK=free\|original` | map walking on the free-movement maps (default free, 360 degrees; `original` = the Wii's snapping walk). Overrides `map_walk=` of the ini. `docs/deviations/README.md` entry 12 |
 | `SWV_WPAD_DEVICE=core\|nunchuk\|classic` | force the emulated device (default: Wii Remote + Nunchuk) |
 | `SWV_LANGUAGE=N` | system language the game is told (default 1 = English); `--lang N` is the same |
 | `SWV_SOUND_MODE=N` | system sound setting the game is told (0 mono, 1 stereo, 2 surround; default 1) |
@@ -248,7 +249,7 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 | `SWV_AUTO_CAM=X,Y,Z` | dev, with `--autobattle`: where the Cameratron viewfinder is aimed (default -900,500) |
 | `SWV_AUTO_CAM_DUMP=N` | dev: frame dump of the N frames after each automatic Cameratron shot |
 | `SWV_AUTO_AMV_SHOTS=N[:EVERY]` | dev: screenshots of the first N frames of each automatic walk on the free-movement map |
-| `SWV_WALK_PROBE=log\|inject\|vpad` | dev: on the free-movement map, logs the host and the stick as the game reads it every frame (`[walk] f ...`) and replaces the autoplay's input there; `inject` plays a stick schedule (`SWV_WALK_ANGLES`, `SWV_WALK_RADII`, `SWV_WALK_HOLD`) through the dev stick injection, `vpad` the same schedule on an SDL virtual gamepad inside the process (the real gamepad path; run with `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` and `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x1209/0x5753`), `log` injects nothing (session 19, "walk") |
+| `SWV_WALK_PROBE=log\|inject\|vpad` | dev: on the free-movement map, logs the host and the stick as the game reads it every frame (`[walk] f ...`) and replaces the autoplay's input there; `inject` plays a stick schedule (`SWV_WALK_ANGLES`, `SWV_WALK_RADII`, `SWV_WALK_HOLD`; or `SWV_WALK_CIRCLE=FRAMES[:R[:SHOTEVERY]]`: two full turns of the stick, with a screenshot burst; `SWV_WALK_TOGGLE=1` flips "Map walking" between them) through the dev stick injection, `vpad` the same schedule on an SDL virtual gamepad inside the process (the real gamepad path; run with `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` and `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x1209/0x5753`), `log` injects nothing (session 19, "walk") |
 | `SWV_AUTO_GRID=1`, `SWV_AUTO_VERBOSE=1`, `SWV_AUTO_ADV_DEBUG=1` | dev: more autoplay output (path grid as text; unit state every 6 frames; waiting story units) |
 
 `SWV_DATA_ROOT` and `SWV_DISC_ROOT` are read by the platform libraries only when nothing set their data root,

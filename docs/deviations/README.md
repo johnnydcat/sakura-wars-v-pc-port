@@ -16,6 +16,7 @@ Development aids that are off unless asked for (cheats, autoplay, tracing) are i
 | 10 | Stick dead zone setting | "Standard" = the input handling as before | leave it at Standard |
 | 8 | Volume settings: master, voices, music, sound effects, movies | 100 % each = the original mix | leave them at 100 % |
 | 9 | Two installed game versions (US Wii release / undub) chosen by a setting | the version installed first; a one-image installation has no choice | install one image |
+| 12 | Free (360-degree) walking on the free-movement maps | on | PC settings "Map walking: Original (Wii)", `map_walk=original`, or `SWV_MAP_WALK=original` |
 | 11 | Above native resolution: the game's text (its font) drawn with sharp edges; the copies that make a text outline joined into one band | on | automatic at 640x480; PC settings "Text edges: Original", or `SWV_TEXT_EDGES=0` |
 
 ## 1. Soft edges on additive glows (`SWV_SOFT_ADDITIVE`)
@@ -211,8 +212,11 @@ screen is deviation 5. Design and file layout: `docs/options.md`, "B.2 Game vers
 **Original:** the Nunchuk's stick as the Wii reports it; the game ignores each axis below 37.5 % where it
 reads directions.
 
-**Port:** a gamepad's stick is not a Nunchuk's, and worn sticks drift. "Standard" keeps what the port did
-before (each axis cut below 24.4 %). A value of 0–50 % replaces that, for the left stick, by a round dead zone
+**Port:** a gamepad's stick is not a Nunchuk's, and worn sticks drift. "Standard" ignores the stick while it is
+within 24.4 % of the centre, all around, and passes it unchanged beyond (the size of aurora's own cut, which used
+to be applied to each axis on its own and so also dropped the small component of a push just off an axis; made
+round in session 19, where it showed in free map walking; the game's own per-axis handling, which decides
+menus and directions, is far coarser, so nothing else changes). A value of 0–50 % replaces that, for the left stick, by a round dead zone
 with the remaining travel rescaled to the full range, and uses the same percentage per axis for the pointer
 stick. The game's own handling is untouched. `docs/options.md`, "Controller".
 
@@ -247,6 +251,27 @@ changed (identical frames). Implemented in `platform/gfx/src/gx_texobj.cpp`, aur
 `src/auto/text_800B8F94.c`, `text_8036E288.c`, `text_803926FC.c`. Also a row of the PC settings ("Text edges:
 Sharp / Original", `text_edges=` in `sakurawars5.ini`); the environment variable wins over the file.
 Details: `docs/gfx_bridge.md`, "Textures: text edges".
+
+## 12. Free walking on the maps (`SWV_MAP_WALK`)
+
+**Original:** on the free-movement maps (the theatre, the city, "The Free & Easy Day in N.Y.") the host walks
+along the stick's vector after the game's pad client has set every axis within 37.5 % of the centre to zero
+(`IzPadAxis_ToButtons`, 48 of 128 per axis). Near an axis the walk therefore snaps to it: at full deflection the
+host follows the stick only between 22 and 68 degrees of each quadrant, at three quarters only around the
+diagonals, at half deflection only along the four axes. It feels like eight directions. A full push 22 degrees
+off an axis walks instead of running (the vector left after the cut is shorter than the game's run threshold).
+Measured in Dolphin and on PC alike (`docs/bringup.md`, "Session 19 — walk").
+
+**Port:** with "Map walking: Free" (default) the host's stick is read before that per-axis cut and gets one round
+dead zone of the same 37.5 % instead: inside it the host stands, outside it the vector is used as it is (angle
+and length, not rescaled), so the host walks in the direction the stick points, at every angle. Walk and run keep
+the game's thresholds (length 0.2 / 0.93 of the vector): along the axes nothing changes, a full push runs at
+every angle, and a part push walks. Only the host's walking on these maps is affected: menus, choices, LIPS, the
+Cameratron and battles read the stick through other paths, and the D-pad still gives the game's ±1. The keyboard's
+W A S D are digital, so they still walk in eight directions. Implemented in the decomp under `TARGET_PC`
+(`AmvPuppet_UpdatePad`, text_801F3EF4.cpp; the pad client keeps each axis's value before the cut,
+text_8037EDD0.cpp) and the setting in `platform/gfx/src/input.cpp`. "Original (Wii)" restores the game's own
+handling exactly; the setting takes effect at once.
 
 ## Not listed: what a PC needs instead of a Wii
 

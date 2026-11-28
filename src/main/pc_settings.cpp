@@ -27,7 +27,7 @@ bool g_saveFailed = false;
 
 const char* const kKeys[] = {"fullscreen", "window",       "render_scale", "soft_glow",   "vsync",        "volume_master",
                              "volume_voice", "volume_music", "volume_sfx",  "volume_movie", "game_version",
-                             "stick_deadzone", "text_edges"};
+                             "stick_deadzone", "text_edges",  "map_walk"};
 
 int clamp_pct(int v) { return v < 0 ? 0 : (v > 100 ? 100 : v); }
 
@@ -89,6 +89,13 @@ int set_field(Settings& s, const std::string& key, const std::string& v) {
     }
     return parse_bool(v, &b) ? (s.textEdges = b, F_TEXT_EDGES) : -1;
   }
+  if (key == "map_walk") {
+    if (v == "free" || v == "original") {
+      s.mapWalkFree = v == "free";
+      return F_MAP_WALK;
+    }
+    return parse_bool(v, &b) ? (s.mapWalkFree = b, F_MAP_WALK) : -1;
+  }
   if (key == "vsync") {
     return parse_bool(v, &b) ? (s.vsync = b, F_VSYNC) : -1;
   }
@@ -146,6 +153,7 @@ std::string field_text(const Settings& s, Field f) {
   case F_GAME_VERSION: return s.gameVersion;
   case F_STICK_DEADZONE: return s.stickDeadzone < 0 ? "standard" : std::to_string(s.stickDeadzone);
   case F_TEXT_EDGES: return s.textEdges ? "sharp" : "original";
+  case F_MAP_WALK: return s.mapWalkFree ? "free" : "original";
   default: return "";
   }
 }
@@ -447,6 +455,9 @@ void apply_runtime() {
   }
   if (first || s.stickDeadzone != applied.stickDeadzone) {
     swv_input_set_stick_deadzone(s.stickDeadzone < 0 ? -1.0f : static_cast<float>(s.stickDeadzone) / 100.0f);
+  }
+  if (first || s.mapWalkFree != applied.mapWalkFree) {
+    swv_input_set_map_walk_free(s.mapWalkFree ? 1 : 0);
   }
   if (!first && s.vsync != applied.vsync) {  // the start-up value went into aurora's configuration
     aurora_enable_vsync(s.vsync);

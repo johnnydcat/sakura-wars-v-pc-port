@@ -67,7 +67,7 @@ struct Row {
   const char* help;
 };
 enum {
-  R_MODE, R_SCALE, R_GLOW, R_TEXT, R_VSYNC, R_MASTER, R_VOICE, R_MUSIC, R_SFX, R_MOVIE, R_DEADZONE, R_VERSION, R_DEFAULTS,
+  R_MODE, R_SCALE, R_GLOW, R_TEXT, R_VSYNC, R_MASTER, R_VOICE, R_MUSIC, R_SFX, R_MOVIE, R_DEADZONE, R_MAPWALK, R_VERSION, R_DEFAULTS,
   R_CLOSE, R_EXIT, R_COUNT
 };
 const Row kRows[R_COUNT] = {
@@ -92,11 +92,14 @@ const Row kRows[R_COUNT] = {
     {nullptr, "Movies", SLIDER, R_MOVIE,
      "Sound of the animated movies. A movie carries voices, music and effects in one track, so it has its own setting."},
     {"Controller", "Stick deadzone", SLIDER, R_DEADZONE,
-     "How far a gamepad stick must move before it counts. Standard: as before (each axis ignores its first 24 %). "
+     "How far a gamepad stick must move before it counts. Standard: the stick ignores its first 24 %, all around. "
      "0-50 %: a round dead zone, the rest of the travel rescaled. Raise it until the cross stays in the centre."},
+    {nullptr, "Map walking", CHOICE, R_MAPWALK,
+     "Walking around on the maps (the theatre, the city). Free: the stick moves in every direction. Original (Wii): "
+     "the game snaps the stick towards the four axes, which makes the walk feel like eight directions."},
     {"Game", "Game version", CHOICE, R_VERSION, ""},
     {nullptr, "Defaults", BUTTON, R_DEFAULTS,
-     "Windowed, automatic resolution, soft glow edges, sharp text edges, VSync off, every volume at 100 %, standard stick deadzone. "
+     "Windowed, automatic resolution, soft glow edges, sharp text edges, VSync off, every volume at 100 %, standard stick deadzone, free map walking. "
      "The game version is not changed."},
     {nullptr, "Close", BUTTON, R_CLOSE, "Back to the game. Settings are saved in sakurawars5.ini."},
     {nullptr, "Exit game", BUTTON, R_EXIT,
@@ -133,6 +136,7 @@ Field field_of(int id) {
   case R_SFX: return F_VOL_SFX;
   case R_MOVIE: return F_VOL_MOVIE;
   case R_DEADZONE: return F_STICK_DEADZONE;
+  case R_MAPWALK: return F_MAP_WALK;
   default: return F_GAME_VERSION;
   }
 }
@@ -206,6 +210,7 @@ std::string choice_text(int id) {
   case R_GLOW: return s.softGlow ? "Soft" : "As on the Wii";
   case R_TEXT: return s.textEdges ? "Sharp" : "Original";
   case R_VSYNC: return s.vsync ? "On" : "Off";
+  case R_MAPWALK: return s.mapWalkFree ? "Free (360\xc2\xb0)" : "Original (Wii)";
   case R_VERSION:
     return pending_version() == "undub" ? "Undub (Japanese voices)" : "US Wii release (English voices)";
   default: return "";
@@ -245,6 +250,7 @@ void change(int id, int dir) {
   case R_GLOW: s.softGlow = !s.softGlow; break;
   case R_TEXT: s.textEdges = !s.textEdges; break;
   case R_VSYNC: s.vsync = !s.vsync; break;
+  case R_MAPWALK: s.mapWalkFree = !s.mapWalkFree; break;
   case R_VERSION: s.gameVersion = pending_version() == "undub" ? "us" : "undub"; break;
   case R_DEADZONE:
     // Standard, then 0 % to 50 % in steps of 5
@@ -279,8 +285,9 @@ void defaults() {
   s.vsync = d.vsync;
   s.volMaster = s.volVoice = s.volMusic = s.volSfx = s.volMovie = 100;
   s.stickDeadzone = d.stickDeadzone;
+  s.mapWalkFree = d.mapWalkFree;
   for (int f : {F_FULLSCREEN, F_RENDER_SCALE, F_SOFT_GLOW, F_TEXT_EDGES, F_VSYNC, F_VOL_MASTER, F_VOL_VOICE, F_VOL_MUSIC, F_VOL_SFX,
-                F_VOL_MOVIE, F_STICK_DEADZONE}) {
+                F_VOL_MOVIE, F_STICK_DEADZONE, F_MAP_WALK}) {
     touch(static_cast<Field>(f));
   }
   g_dirty = true;
@@ -502,9 +509,8 @@ void draw(const Layout& L) {
     const int dz = get().stickDeadzone;
     if (dz > 0) {
       dl->AddCircle(c, rad * static_cast<float>(dz) / 100.0f, kPanelEdge, 32);
-    } else if (dz < 0) {  // standard: a cross-shaped zone, each axis on its own
-      const float h = rad * 8000.0f / 32767.0f;
-      dl->AddRect(ImVec2(c.x - h, c.y - h), ImVec2(c.x + h, c.y + h), kPanelEdge);
+    } else if (dz < 0) {  // standard: a round zone of 24.4 %, not rescaled (platform/gfx/src/input.cpp)
+      dl->AddCircle(c, rad * 8000.0f / 32767.0f, kPanelEdge, 32);
     }
     dl->AddCircleFilled(ImVec2(c.x + hw[0] * rad, c.y - hw[1] * rad), std::max(2.0f, L.fs * 0.2f), kText);
     const ImVec2 o(c.x + out[0] * rad, c.y - out[1] * rad);

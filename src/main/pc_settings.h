@@ -17,6 +17,7 @@ struct Settings {
   int volMaster = 100, volVoice = 100, volMusic = 100, volSfx = 100, volMovie = 100;  // per cent
   std::string gameVersion;        // "us" | "undub"; empty = the version of the base data tree
   int stickDeadzone = -1;         // per cent 0..50 (radial, rescaled); -1 = standard (aurora's own handling)
+  bool mapWalkFree = true;        // free-movement maps: 360-degree walking (deviation 12); false = as on the Wii
 };
 
 // What is installed (written by swv-install into the ini and the overlay's manifest).
@@ -32,7 +33,7 @@ struct DataInfo {
 // Field ids for the override / touched bookkeeping.
 enum Field {
   F_FULLSCREEN, F_WINDOW, F_RENDER_SCALE, F_SOFT_GLOW, F_VSYNC, F_VOL_MASTER, F_VOL_VOICE, F_VOL_MUSIC, F_VOL_SFX,
-  F_VOL_MOVIE, F_GAME_VERSION, F_STICK_DEADZONE, F_TEXT_EDGES, F_COUNT
+  F_VOL_MOVIE, F_GAME_VERSION, F_STICK_DEADZONE, F_TEXT_EDGES, F_MAP_WALK, F_COUNT
 };
 
 // Reads the ini (path "" = sakurawars5.ini in the working directory, then next to the executable). Unknown
@@ -58,7 +59,8 @@ void detect_data(const std::string& dataRoot);
 std::string active_version();
 const char* version_label(const std::string& v);  // "US Wii release" / "Undub"
 
-// Pushes the values into the platform layers (volumes, render scale, glow and text edges, VSync). Safe to call often.
+// Pushes the values into the platform layers (volumes, render scale, glow and text edges, VSync, stick
+// dead zone, map walking). Safe to call often.
 void apply_runtime();
 
 }  // namespace swvpc

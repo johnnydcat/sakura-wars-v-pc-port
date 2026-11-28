@@ -888,6 +888,9 @@ int main(int argc, char** argv) {
     swvpc::override_value("text_edges", std::strcmp(e, "0") == 0 || std::strcmp(e, "original") == 0 ? "original"
                                                                                                          : "sharp");
   }
+  if (const char* e = std::getenv("SWV_MAP_WALK")) {
+    swvpc::override_value("map_walk", std::strcmp(e, "0") == 0 || std::strcmp(e, "original") == 0 ? "original" : "free");
+  }
   if (const char* e = std::getenv("SWV_GAME_VERSION")) {
     overrides.insert(overrides.begin(), {"game_version", e});
   }

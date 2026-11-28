@@ -80,6 +80,11 @@ void swv_input_set_stick_deadzone(float dz);
 void swv_input_stick_monitor(float *raw, float *out);
 int swv_input_stick_hw(float *xy);
 int swv_input_stick_clicks_held(void);
+/* Map walking setting (docs/options.md, deviation 12): 1 = free (the host on the free-movement maps follows the
+ * stick in every direction, one round dead zone), 0 = original (the game's per-axis dead zone, as on the Wii).
+ * Read by the game (decomp AmvPuppet_UpdatePad) every frame. */
+void swv_input_set_map_walk_free(int on);
+int swv_input_map_walk_free(void);
 unsigned swv_input_last_hold(void);
 void swv_input_suppress_until_release(void);
 

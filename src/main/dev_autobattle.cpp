@@ -71,6 +71,8 @@ void SysCaution_StateCmdPrint(void* self);   // decomp text_800C7EB0.cpp: a mess
 int MrsClickLayer_HitTestScene(void* layer, int x, int y);  // decomp text_80082D1C.cpp: area id under a point
 void swv_input_inject_pointer(int active, float x, float y);  // platform/gfx/src/input.cpp
 void swv_dev_key(int scancode, int down);  // main.cpp (DEV): an SDL keyboard event, as --key sends them
+void swv_input_set_map_walk_free(int on);  // platform/gfx/src/input.cpp (the "Map walking" setting)
+int swv_input_map_walk_free(void);
 // stick LIPS (decomp text_801DB44C.cpp): the gesture table (33 entries of 0x20 bytes: +8 name, +0xC start angle,
 // +0x10 arc, +0x1C flags) and the recognizer of one dial (it only touches the dial record)
 extern const unsigned char lbl_803C5368[];
@@ -2235,7 +2237,31 @@ extern "C" int swv_walk_probe_step(unsigned frame, unsigned* buttons, int* stick
     std::fprintf(stderr, "[walk] probe %s from frame %u: %zu angles x %zu radii, %u frames each way\n", mode, start,
                  angles.size(), radii.size(), hold);
   }
-  if (inject) {
+  // SWV_WALK_CIRCLE=FRAMES[:R[:SHOTEVERY]]: two turns of the stick (SWV_WALK_TOGGLE: flip map walking between them)
+  static const char* circle = std::getenv("SWV_WALK_CIRCLE");
+  if (inject && circle != nullptr) {
+    const unsigned n = static_cast<unsigned>(std::atoi(circle));
+    const char* c1 = std::strchr(circle, ':');
+    const float r = c1 ? std::strtof(c1 + 1, nullptr) : 1.f;
+    const char* c2 = c1 ? std::strchr(c1 + 1, ':') : nullptr;
+    isx = isy = 0.f;
+    if (frame >= start && n > 0 && frame < start + 2 * n) {
+      if (frame == start) {
+        std::fprintf(stderr, "[walk] circle: %u frames per turn, r %.2f\n", n, r);
+        if (c2) {
+          swv_dev_shot_burst(2 * n, static_cast<unsigned>(std::atoi(c2 + 1)));
+        }
+      }
+      if (frame == start + n && std::getenv("SWV_WALK_TOGGLE")) {  // second turn with the other map walking
+        swv_input_set_map_walk_free(!swv_input_map_walk_free());
+      }
+      const float a = 6.2831853f * static_cast<float>(frame - start) / static_cast<float>(n);
+      isx = r * std::cos(a);
+      isy = r * std::sin(a);
+    } else if (frame == start + 2 * n) {
+      std::fprintf(stderr, "[walk] schedule done\n");
+    }
+  } else if (inject) {
     isx = isy = 0.f;
     if (frame >= start) {
       const unsigned k = (frame - start) / (2 * hold + 20), ph = (frame - start) % (2 * hold + 20);

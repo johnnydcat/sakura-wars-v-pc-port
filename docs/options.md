@@ -53,6 +53,7 @@ keyboard, right mouse button), HOME, Esc, F1, L3 + R3, the "Close" button or a c
 | Sound effects | 0–100 % | 100 % | everything from the game's sound archive: menu and battle sounds, jingles |
 | Movies | 0–100 % | 100 % | the sound track of the animated movies (voices, music and effects in one track) |
 | Stick deadzone | Standard, 0–50 % | Standard | see "Controller" below. While the row is selected the panel shows the left stick live |
+| Map walking | Free (360°) / Original (Wii) | Free | walking around on the free-movement maps: see "Controller: map walking" below ([deviation 12](deviations/README.md)). Takes effect at once |
 | Game version | US Wii release / Undub | what was installed first | see below. Takes effect at the next start |
 | Defaults | | | display (text edges included), volume and controller rows back to the defaults; the game version is left alone |
 | Close | | | back to the game |
@@ -65,8 +66,10 @@ before these settings existed. The volumes only turn down.
 
 For a gamepad whose sticks do not rest exactly in the centre ("drift").
 
-- **Standard** (default): what the port has always done. Each axis of both sticks ignores its first 24 % and
-  then jumps to the real value.
+- **Standard** (default): the left stick (the Nunchuk stick) is ignored while it is within 24 % of the centre, all
+  around, and passed on unchanged beyond that (no rescaling: it jumps to the real value). Until session 19 the same
+  24 % were cut from each axis on its own, which also dropped the small part of a push just off an axis; outside
+  the circle the values are the same as then. The right stick (the pointer) still ignores 24 % per axis.
 - **0–50 %**: a round dead zone for the left stick (the Nunchuk stick: movement, menus, the left dial). Inside
   the radius the stick counts as centred; outside it the rest of the travel is stretched to the full range, so
   a full push is still a full push in every direction and small movements start from zero instead of
@@ -84,11 +87,21 @@ direction registers at d + 0.5 x (1 - d) of the stick's travel, which is 50 % at
 20 %; full deflection always arrives as full. Where the game uses the analog value itself, the port's dead
 zone is the one that shapes it; which screens read which value was not traced.
 
-On the free-movement maps (walking around the theatre, the city) that dead zone of the game also shapes the
+### Controller: map walking
+
+On the free-movement maps (walking around the theatre, the city) the game's per-axis dead zone also shapes the
 direction, on the Wii as well: the host walks along the stick's vector after each axis below 37.5 % has been set
 to 0. Near an axis the walk therefore snaps to that axis, and at part deflection only a narrow band around the
-diagonals is left, so the walk feels like eight directions; it is the same on the Wii (`docs/bringup.md`,
-"Session 19 — walk"). The port's dead zone setting does not change this.
+diagonals is left, so the walk feels like eight directions (`docs/bringup.md`, "Session 19 — walk").
+
+- **Free (360°)** (default): the host's stick gets one round dead zone of the same 37.5 % instead; beyond it the
+  host walks exactly where the stick points. A part push walks, a full push runs, as before (the game's own
+  thresholds on the stick's length).
+- **Original (Wii)**: the game's handling, unchanged.
+
+Only the host's walking on these maps changes; menus, choices, LIPS, the Cameratron and battles are not affected.
+W A S D on the keyboard are digital and still give eight directions. `map_walk=` in the ini, `SWV_MAP_WALK=free|
+original`. [Deviation 12](deviations/README.md).
 
 ### Game version: US Wii release or Undub
 
@@ -126,13 +139,14 @@ written the settings last for the run, and the log says so.
 | `vsync` | `0`, `1` | |
 | `volume_master`, `volume_voice`, `volume_music`, `volume_sfx`, `volume_movie` | `0`…`100` | per cent |
 | `stick_deadzone` | `standard`, `0`…`50` | stick dead zone, per cent |
+| `map_walk` | `free`, `original` (also `1`, `0`) | map walking |
 | `game_version` | `us`, `undub` | the version to use; ignored (with a log line) when that version is not installed |
 | `data`, `data_version`, `overlay` | | written by the installer: the data folder, which version it holds (`us`, `undub`), and the folder with the other version's files. Not settings. `data_version` and `overlay` are used only while the data folder in use is the one `data=` names: with another folder (`--data`, `SWV_DATA`) that folder is read as it is |
 
 A key that is absent has its default. For one run, a value can be overridden without changing the file:
 `--fullscreen`, `--windowed`, `--window WxH`, `--game-version us|undub`, or `--set KEY=VALUE` for any key above;
-the environment variables `SWV_RENDER_SCALE`, `SWV_SOFT_ADDITIVE`, `SWV_TEXT_EDGES` and `SWV_GAME_VERSION` do the
-same. An
+the environment variables `SWV_RENDER_SCALE`, `SWV_SOFT_ADDITIVE`, `SWV_TEXT_EDGES`, `SWV_MAP_WALK` and
+`SWV_GAME_VERSION` do the same. An
 overridden value is shown in the screen and is written to the file only if it is then changed there.
 
 ## Design
@@ -233,7 +247,10 @@ arguments do not form a range), and the bridge adds nothing. The right stick mov
 24.4 % cut. Triggers become buttons at 95 %.
 
 The setting keeps exactly that as "Standard": nothing is touched, not even aurora's controller profile, so the
-default input is bit for bit what it was. With a value, the bridge (`platform/gfx/src/input.cpp`) sets the
+default input is bit for bit what it was. (Session 19 changed this: "Standard" now sets the profile's left dead zone to 0 and the
+bridge applies a round cut of the profile's former value, 24.4 %, without rescaling, to the Nunchuk stick; along
+the axes and outside that circle the values are the same as before. The per-axis cut had made free map walking
+snap at part deflection.) With a value, the bridge (`platform/gfx/src/input.cpp`) sets the
 profile's left dead zone to 0 and the right one to the value (in memory only; the port never writes aurora's
 profile file, and the original values are put back when the setting returns to Standard), and applies the
 radial dead zone with rescaling to the Nunchuk stick of every sample the game or the settings screen reads.
