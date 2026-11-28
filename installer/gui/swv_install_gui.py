@@ -122,7 +122,8 @@ class App(tk.Tk):
     def __init__(self, engine):
         super().__init__()
         self.engine = engine
-        self.title("Sakura Wars V (PC port): install")
+        release = engine.release()
+        self.title(f"Sakura Wars V (PC port){' ' + release if release else ''}: install")
         self.geometry("860x600")
         self.minsize(780, 540)
         self.protocol("WM_DELETE_WINDOW", self.cancel)
@@ -991,8 +992,10 @@ class App(tk.Tk):
 
         def q(a):
             return f'"{a}"' if (" " in a or not a) else a
-        prog = ("swv-install.exe" if eng.WINDOWS else
-                "./" + Path(os.environ["APPIMAGE"]).name if os.environ.get("APPIMAGE") else "./swv-install")
+        # the program the player started: the Windows setup program or the AppImage (both say so), else this folder's
+        prog = os.environ.get("SWV_INSTALLER_PROG") or ("swv-install.exe" if eng.WINDOWS else "./swv-install")
+        if not eng.WINDOWS and "/" not in prog:
+            prog = "./" + prog
         line = q(prog) + " " + " ".join(q(a) for a in args)
         return line.replace("--common-key-stdin", "--common-key-file KEYFILE")
 

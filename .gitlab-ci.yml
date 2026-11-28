@@ -1,168 +1,211 @@
-# CI of the PC port on GitLab (shared runners, no game data).
+# The port's pipeline: cheap checks on every push; the two installer packages on a release's tag (published as a
+# GitLab release) or on a "Run pipeline" from the web (kept as job artifacts). docs/release.md says how to use it.
 #
-# UNTESTED UNTIL ITS FIRST RUN: this file has never been executed by a GitLab runner. The repository had not been
-# pushed anywhere when it was written (2026-11-27). The commands of the jobs `checks` and the rvl/cri/snd part
-# of `linux-i686` were run by hand on the development machine (Arch Linux), outside a container; the package
-# installation, the caches, the runner limits and the job `windows-x86-cross` were not. Expect to fix things on
-# the first pipeline, then remove this paragraph (docs/windows_build.md, "CI", says the same).
+#   every push / merge request   checks: the Python and shell tools parse, the Wii common key is nowhere in the tree
+#                                (installer/keyscan.py), the installer's own tests (installer/tests/selftest.py)
+#   a release's tag              linux + windows: build the platform part from source and package it
+#                                (tools/ci_build.sh); sums: SHA256SUMS; upload: the files to the project's generic
+#                                package registry; release: the GitLab release with links to them.
+#                                A release's tag looks like a version (v0.1, v1.2.3, v1.0-rc1) AND is protected:
+#                                protect v* in Settings > Repository > Protected tags (maintainers only). Any other tag
+#                                does nothing here, so that not everyone who can push a tag can publish.
+#   "Run pipeline" (web)         linux + windows + sums, kept as artifacts for 30 days, nothing published
 #
-# What CI can and cannot build:
-#   * The game itself cannot be built here. Its translation units come from the decompilation and #include
-#     assets that the decompilation's build extracts from the original main.dol (build/SAKENS/include/assets),
-#     i.e. from the disc. So: -DSWV_WITH_GAME=OFF, and no installer artifact (installer/package.py needs a
-#     game build as reference).
-#   * The decompilation is public; a pinned commit of it is fetched (DECOMP_COMMIT below) because the platform
-#     layer swv_rvl compiles four of its SDK sources (RVL_SDK/mem) and checks its headers' layouts. No file
-#     that derives from the disc is in that repository.
-#   * Built: aurora + Dawn from source (32-bit), the GX bridge (swv_gfx), sound (swv_snd), CRI (swv_cri),
-#     the OS layer (swv_rvl) and its test program rvl_test, which is run without a disc (the DVD tests skip).
-#     Also the installer program, its --help and missing-payload paths, the scanner that proves the Wii common
-#     key is not in the tree, and syntax checks of the Python and shell tools.
-#   * Not run: anything that needs a window or a GPU (the aurora smoke test, the game).
+# No disc, no game file and no key is needed or used: the decomp's asset includes are placeholders
+# (installer/placeholder_assets.py), and package.py's checks (no game data or code, no key, no home path) run on
+# everything that is packaged and fail the job otherwise.
 #
-# Runner notes: Dawn is about 1,900 compile steps; on a 2-vCPU shared runner the first (uncached) build can take
-# longer than GitLab's default job timeout of 1 h. `timeout: 3h` below only helps if the project's CI/CD
-# timeout setting (Settings > CI/CD > General pipelines) allows it. Later runs use ccache.
+# Pins: the images by digest; Arch's packages by the Arch Linux Archive's snapshot of one day (ARCH_SNAPSHOT); the
+# decomp, the undub and every downloaded file by commit / SHA-256 in installer/pins.py; the aurora submodule by its
+# commit; aurora's CMake dependencies by commit / tag / SHA-256 in cmake/aurora.cmake and extern/aurora/cmake.
+#
+# STATE (2026-11-28): NEVER RUN BY A RUNNER IN THIS FORM. The repository's first pipeline ran with the older file
+# (checks + platform builds only), result unknown here. What was exercised, outside a container, on the development
+# machine (Arch Linux, the same toolchain versions): every command of `checks`; tools/ci_build.sh linux and windows
+# from a fresh clone of the pushed main + this change, in `env -i` with only PATH/HOME/LANG, the decomp at its
+# pinned commit (fetched from a local clone: the repository is private), the declared downloads only, no access to
+# a disc, a dol or earlier build folders (the Windows xwin splat was an existing one: the licence step itself was
+# not run); the packages it made were installed and run (Linux natively, Windows under Wine).
+# NOT exercised: the images, the Arch snapshot repository, the caches, the runner tags and time limits, the job
+# token fetch of the private decomp, the upload and the release jobs, the YAML against GitLab's own linter. Expect
+# to fix things on the first run (docs/release.md, "First run").
 
 stages:
   - check
-  - build
+  - package
+  - release
 
 variables:
   GIT_SUBMODULE_STRATEGY: recursive          # extern/aurora
   GIT_SUBMODULE_FORCE_HTTPS: "true"
-  # The decompilation, pinned. Update together with the port when the port needs a newer decomp.
-  DECOMP_URL: https://gitlab.com/johnny-d-cat-group/sakura-wars-v-decomp.git
-  DECOMP_COMMIT: 8b14005fbe6e2562201b40eff6d5c0f53f4e9e28      # branch pc-port, 2026-11-27
-  DECOMP_DIR: $CI_PROJECT_DIR/.ci/decomp
-  # FetchContent sources (Dawn with its third_party is 1.3 GB unpacked) and compiler cache, both cached below
-  DEPS_DIR: $CI_PROJECT_DIR/.ci/deps
-  CCACHE_DIR: $CI_PROJECT_DIR/.ci/ccache
-  CCACHE_BASEDIR: $CI_PROJECT_DIR
-  CCACHE_MAXSIZE: 3G
+  # Arch Linux, the distribution the port is developed on, as of one day: the image by digest, its packages from
+  # the Arch Linux Archive of the same day (https://archive.archlinux.org/repos/), so a rebuild gets the same compilers
+  ARCH_IMAGE: "archlinux:base-20261122.0.629543@sha256:375a401bb3c6376b37f40b6dfa25067db37ec78d0b7af67ae6315f43a0184a9d"
+  ARCH_SNAPSHOT: "2026/11/22"
+  # GitLab's own CLI for the release keyword (as in the Sakura Wars 1 port's pipeline)
+  GLAB_IMAGE: "registry.gitlab.com/gitlab-org/cli:v1.131.0@sha256:fc499cf163a192f07b46f8ac1d40fbda6a0abea592a9a3d5cdcd2210317a1799"
+  REGISTRY: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/sakura-wars-v-setup/${CI_COMMIT_TAG}"
+  CI_WORK: "${CI_PROJECT_DIR}/.ci"
+  DOWNLOADS: "${CI_PROJECT_DIR}/.ci/dl"
+  CCACHE_DIR: "${CI_PROJECT_DIR}/.ci/ccache"
+  CCACHE_BASEDIR: "${CI_PROJECT_DIR}"
+  CCACHE_MAXSIZE: "4G"
   CCACHE_COMPILERCHECK: content
+  # the private decomp, fetched with this job's token: the decomp project must allow it (docs/release.md)
+  DECOMP_SOURCE: "https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.com/johnny-d-cat-group/sakura-wars-v-decomp.git"
 
-# The toolchain file cmake/toolchain-i686-linux.cmake is written for Arch Linux's multilib layout (/usr/lib32),
-# the development host. archlinux:latest is a rolling image: a toolchain update can break the build without a
-# change in this repository.
+# a release's tag: a version, and protected
+.if-release: &if-release
+  if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?$/ && $CI_COMMIT_REF_PROTECTED == "true"
+
 .arch:
-  image: archlinux:latest
+  image: $ARCH_IMAGE
   before_script:
+    - echo "Server = https://archive.archlinux.org/repos/${ARCH_SNAPSHOT}/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
     - printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
-    - pacman -Syu --noconfirm --needed $ARCH_PACKAGES
+    - pacman -Syyuu --noconfirm --needed $ARCH_PACKAGES
     - git config --global --add safe.directory '*'
 
-# ── cheap checks: no Dawn ─────────────────────────────────────────────────────────────────────────────────
+# ── every push: no Dawn, a few minutes ───────────────────────────────────────────────────────────────────────
 checks:
   extends: .arch
   stage: check
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_PIPELINE_SOURCE == "web" || $CI_COMMIT_TAG
   variables:
-    ARCH_PACKAGES: git clang lld llvm python
-    CC: clang
+    ARCH_PACKAGES: git clang lld llvm python zstd
   script:
-    # the Python tools and the shell scripts parse
-    - python3 -m py_compile installer/*.py tools/*.py tools/*/*.py platform/gfx/tools/*.py
+    - python3 -m py_compile installer/*.py installer/gui/*.py installer/undub/*.py installer/tests/*.py tools/*.py tools/*/*.py platform/gfx/tools/*.py
     - for f in tools/*.sh tools/dev_runs/*.sh; do bash -n "$f"; done
-    # the Wii common key is not in the tree (the scanner first proves itself on a random value)
     - python3 installer/keyscan.py tree
-    # the installer program: builds statically, prints its help, refuses to run without its payload
-    - mkdir -p .ci/inst
-    - clang -O2 -Wall -Wextra -static -s -o .ci/inst/swv-install installer/src/swv_install.c installer/src/disc.c installer/src/crypto.c installer/src/plat.c
-    - .ci/inst/swv-install --help | tee .ci/inst/help.txt
-    - grep -q -- '--common-key-file' .ci/inst/help.txt
-    - |
-      set +e
-      .ci/inst/swv-install --check-disc --disc /nonexistent.iso < /dev/null > .ci/inst/nopayload.txt 2>&1
-      rc=$?
-      set -e
-      cat .ci/inst/nopayload.txt
-      test "$rc" = 1
-      grep -q "payload folder is missing" .ci/inst/nopayload.txt
+    - python3 installer/tests/selftest.py
 
-# ── Linux i686: aurora + Dawn + the platform layers ───────────────────────────────────────────────────────
-linux-i686:
+# ── the packages: a release's tag, or "Run pipeline" ──────────────────────────────────────────────────────────
+# One job per platform: the platform part is built from source (aurora + Dawn: ~2,000 compile steps) and packaged
+# in the same job, because passing a build folder of several GB between jobs costs more than it saves. The
+# dependency sources and the compiler cache are kept per pins (cache key: the files that pin them); a cold run is
+# ~25 min on 16 threads (development machine, tools/ci_build.sh), so expect 1-2 h on an 8-vCPU hosted runner and
+# far less with a warm ccache. The project's CI/CD job timeout must allow `timeout` below.
+.package:
   extends: .arch
-  stage: build
+  stage: package
   timeout: 3h
+  tags:
+    - saas-linux-large-amd64
+  rules:
+    - *if-release
+    - if: $CI_PIPELINE_SOURCE == "web"
   variables:
     ARCH_PACKAGES: >-
-      git base-devel clang lld llvm cmake ninja python ccache
-      lib32-glibc lib32-gcc-libs lib32-sdl3 sdl3 lib32-vulkan-icd-loader vulkan-headers
-      lib32-zlib lib32-libpng lib32-freetype2 lib32-zstd zlib libpng freetype2 zstd
-      libx11 libxrandr libxinerama libxcursor libxi libxext wayland libxkbcommon
-      lib32-libx11 lib32-wayland lib32-libxkbcommon
-  cache:
-    key: linux-i686-v1                      # bump to throw the cache away
+      git base-devel clang lld llvm cmake ninja python ccache zstd
+      lib32-glibc lib32-gcc-libs lib32-vulkan-icd-loader vulkan-headers
+      lib32-zlib lib32-libpng lib32-freetype2 lib32-zstd zlib libpng freetype2
+      libx11 libxext libxrandr libxinerama libxcursor libxi libxfixes libxss libxtst wayland wayland-protocols
+      libxkbcommon libdecor libpulse pipewire alsa-lib
+      lib32-libx11 lib32-libxext lib32-libxrandr lib32-libxinerama lib32-libxcursor lib32-libxi lib32-libxfixes
+      lib32-libxss lib32-wayland lib32-libxkbcommon lib32-libpulse lib32-pipewire lib32-alsa-lib
+    CMAKE_C_COMPILER_LAUNCHER: ccache
+    CMAKE_CXX_COMPILER_LAUNCHER: ccache
+  artifacts:
     paths:
-      - .ci/ccache/
-      - .ci/deps/*-src/
-      - .ci/deps/*-subbuild/
-  script:
-    - mkdir -p .ci
-    - |
-      if [ "$(git -C "$DECOMP_DIR" rev-parse HEAD 2>/dev/null)" != "$DECOMP_COMMIT" ]; then
-        rm -rf "$DECOMP_DIR" && git init -q "$DECOMP_DIR"
-        git -C "$DECOMP_DIR" fetch -q --depth 1 "$DECOMP_URL" "$DECOMP_COMMIT"
-        git -C "$DECOMP_DIR" checkout -q FETCH_HEAD
-      fi
-    - ccache --zero-stats
-    - >
-      cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-      -DCMAKE_TOOLCHAIN_FILE=$CI_PROJECT_DIR/cmake/toolchain-i686-linux.cmake
-      -DSWV_WITH_GAME=OFF -DSWV_RELEASE_BUILD=ON -DSWV_DEFAULT_DATA_ROOT=
-      -DSWV_DECOMP_DIR=$DECOMP_DIR -DFETCHCONTENT_BASE_DIR=$DEPS_DIR
-      -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-    # the cheap layers first, so that their errors show before the long Dawn build
-    - cmake --build build --target swv_rvl rvl_test swv_cri swv_snd
-    # OS layer tests: threads, alarms, heaps, NAND; the DVD tests skip without a disc
-    - SWV_TEST_DISC=/nonexistent build/platform/rvl/rvl_test/rvl_test "$CI_PROJECT_DIR/.ci"
-    - cmake --build build --target swv_gfx
-    - ccache --show-stats
-    # release hygiene: no path of the build machine in the libraries (cmake/release.cmake)
-    - |
-      if grep -r -a -l -F -e "$CI_PROJECT_DIR" -e "$HOME/" --include='*.a' build .ci/deps/*-build 2>/dev/null; then
-        echo "build paths found in the libraries listed above"; exit 1
-      fi
+      - dist/
+    expire_in: 30 days
 
-# ── Windows x86, cross-compiled like the developers do (docs/windows_build.md). Manual: `xwin` downloads the
-#    Microsoft CRT and Windows SDK, which needs their licence accepted: start the job by hand with the variable
-#    XWIN_ACCEPT_LICENSE=yes if you accept it. Never run so far. ──────────────────────────────────────────────
-windows-x86-cross:
-  extends: .arch
-  stage: build
-  timeout: 3h
-  when: manual
-  allow_failure: true
-  variables:
-    ARCH_PACKAGES: git base-devel clang lld llvm cmake ninja python ccache rust
-    XWIN_DIR: $CI_PROJECT_DIR/.ci/xwin-x86
+linux:
+  extends: .package
   cache:
-    key: windows-x86-v1
+    key:
+      prefix: linux
+      files: [installer/pins.py, cmake/aurora.cmake]
     paths:
+      - .ci/dl/
       - .ci/ccache/
-      - .ci/deps/*-src/
-      - .ci/deps/*-subbuild/
-      - .ci/xwin-x86/
-      - .ci/cargo/
+      - build-release-linux/_deps/*-src/
   script:
-    - test "$XWIN_ACCEPT_LICENSE" = yes || { echo "set XWIN_ACCEPT_LICENSE=yes to accept the Microsoft licence terms xwin asks for"; exit 1; }
-    - mkdir -p .ci
+    - tools/ci_build.sh linux
+    - ls -l dist
+
+windows:
+  extends: .package
+  cache:
+    key:
+      prefix: windows
+      files: [installer/pins.py, cmake/aurora.cmake]
+    paths:
+      - .ci/dl/
+      - .ci/ccache/
+      - .ci/xwin-x86/
+      - build-release-windows/_deps/*-src/
+  script:
+    # Microsoft's CRT and Windows SDK are downloaded by xwin under Microsoft's licence: the project owner accepts it
+    # by setting the CI/CD variable ACCEPT_MICROSOFT_LICENCE to "yes"; without it this job stops with a message
+    - tools/ci_build.sh windows
+    - ls -l dist
+
+sums:
+  stage: release
+  image: $ARCH_IMAGE
+  rules:
+    - *if-release
+    - if: $CI_PIPELINE_SOURCE == "web"
+  needs:
+    - job: linux
+      artifacts: true
+    - job: windows
+      artifacts: true
+  script:
+    - cd dist && rm -f SHA256SUMS && sha256sum SakuraWarsV-setup-* > SHA256SUMS && cat SHA256SUMS
+  artifacts:
+    paths:
+      - dist/
+    expire_in: 30 days
+
+upload:
+  stage: release
+  image: $ARCH_IMAGE
+  rules:
+    - *if-release
+  needs:
+    - job: sums
+      artifacts: true
+  script:
     - |
-      if [ ! -f "$XWIN_DIR/crt/include/vcruntime.h" ]; then
-        cargo install xwin --locked --root .ci/cargo
-        .ci/cargo/bin/xwin --accept-license --arch x86 splat --output "$XWIN_DIR"
-      fi
-    - |
-      if [ "$(git -C "$DECOMP_DIR" rev-parse HEAD 2>/dev/null)" != "$DECOMP_COMMIT" ]; then
-        rm -rf "$DECOMP_DIR" && git init -q "$DECOMP_DIR"
-        git -C "$DECOMP_DIR" fetch -q --depth 1 "$DECOMP_URL" "$DECOMP_COMMIT"
-        git -C "$DECOMP_DIR" checkout -q FETCH_HEAD
-      fi
-    - >
-      cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
-      -DCMAKE_TOOLCHAIN_FILE=$CI_PROJECT_DIR/cmake/toolchain-i686-windows-clangcl.cmake
-      -DSWV_WITH_GAME=OFF -DSWV_RELEASE_BUILD=ON -DSWV_DEFAULT_DATA_ROOT=
-      -DSWV_DECOMP_DIR=$DECOMP_DIR -DFETCHCONTENT_BASE_DIR=$DEPS_DIR
-      -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-    - cmake --build build-win --target swv_rvl rvl_test swv_cri swv_snd
-    - cmake --build build-win --target swv_gfx webgpu_dawn
+      cd dist
+      for f in SakuraWarsV-setup-* SHA256SUMS; do
+        curl --fail --silent --show-error --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file "$f" "${REGISTRY}/${f}"
+        echo "uploaded $f"
+      done
+      # the version in the files' names: the tag without its "v" (installer/package.py names them so)
+      echo "RELEASE_VERSION=${CI_COMMIT_TAG#v}" > ../release.env
+  artifacts:
+    reports:
+      dotenv: release.env
+
+release:
+  stage: release
+  image: $GLAB_IMAGE
+  rules:
+    - *if-release
+  needs:
+    - job: upload
+      artifacts: true
+  script:
+    - echo "Release ${CI_COMMIT_TAG} (files of version ${RELEASE_VERSION})"
+  release:
+    tag_name: $CI_COMMIT_TAG
+    name: "Sakura Wars V PC port ${CI_COMMIT_TAG}"
+    description: >-
+      The installer for Windows (one program, 64-bit) and Linux (an AppImage, 64-bit); both build the 32-bit game on
+      your computer from your own Wii disc image and contain nothing of the game. SHA256SUMS has the SHA-256 of both
+      files. See the README's "Installing".
+    assets:
+      links:
+        - name: "Windows: SakuraWarsV-setup-${RELEASE_VERSION}-windows-x64.exe"
+          url: "${REGISTRY}/SakuraWarsV-setup-${RELEASE_VERSION}-windows-x64.exe"
+          link_type: package
+        - name: "Linux: SakuraWarsV-setup-${RELEASE_VERSION}-x86_64.AppImage"
+          url: "${REGISTRY}/SakuraWarsV-setup-${RELEASE_VERSION}-x86_64.AppImage"
+          link_type: package
+        - name: "SHA256SUMS"
+          url: "${REGISTRY}/SHA256SUMS"
+          link_type: other

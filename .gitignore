@@ -12,3 +12,6 @@ compile_commands.json
 __pycache__/
 *.pyc
 /dist/
+
+# the release pipeline's work folder (tools/ci_build.sh)
+/.ci/

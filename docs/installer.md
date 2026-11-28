@@ -390,7 +390,7 @@ linking stay in `swv-install` (plain C), which keeps working on its own. The GUI
 | Getting the patcher into the installer | a copy committed in the port; a git submodule; **a pinned snapshot copied at packaging time** | **snapshot at packaging time**: `package.py --undub-repo DIR --undub-commit REV` takes `patcher/lib/*.py`, `patcher/recipe.json`, `patcher/patches/` and `LICENSE` from that commit (`git archive`, so the working tree's state does not matter) and records the commit in `payload/undub/VERSION.txt` |
 | Where (b) runs | in the GUI's process; **as a child of the engine** | **child of the engine**: `swv-install --ps2-disc ISO [--jpn-disc ISO]` runs the bundled Python on `swv_undub.py`, which speaks the same protocol on the same stdout. So the command line can do it too, and a GUI-less install with the undub from discs is one command |
 | Linux package | AppImage with Python inside (SW1's way: FUSE, read-only mount; a key file "next to the program" is impossible); **a `.tar.xz` folder with the same Python** | first **`.tar.xz`**; then, owner decision after session 18, an **AppImage** (`SakuraWarsV-installer-x86_64.AppImage`, below "The AppImage"); the `.tar.xz` only with `package.py --tarball`. The Python is python-build-standalone's relocatable CPython with Tcl/Tk linked in (SW1 uses the same project), so nothing of the system's Python is needed; the game's build still needs the system's clang and 32-bit libraries (Checks page) |
-| Windows package | PyInstaller one-file exe (SW1; needs Windows to build); python.org's embeddable zip (has no tkinter); **python-build-standalone's Windows build (has tkinter) in the folder** | **python-build-standalone**, packaged on Linux like everything else; `SakuraWarsV-setup.exe` (a 20-line C launcher, built with the same cross toolchain as `swv-install.exe`) starts `python\pythonw.exe` on the wizard |
+| Windows package | PyInstaller one-file exe (SW1; needs Windows to build); python.org's embeddable zip (has no tkinter); **python-build-standalone's Windows build (has tkinter) in the folder** | **python-build-standalone**, packaged on Linux like everything else; first a zip with `SakuraWarsV-setup.exe` (a 20-line C launcher); since session 20 (owner request) **one program**, `SakuraWarsV-setup-VERSION-windows-x64.exe`, below "The Windows package: one program"; the zip only with `package.py --zip` |
 
 ### The protocol (`swv-install --porcelain`)
 
@@ -484,8 +484,8 @@ so that a test can click through every page and take screenshots without touchin
 
 ### User guide (the window)
 
-Linux: make `SakuraWarsV-installer-x86_64.AppImage` executable and start it without arguments (or with
-`--gui`). Windows: unpack the zip and double-click `SakuraWarsV-setup.exe` (SmartScreen: see "Windows:
+Linux: make `SakuraWarsV-setup-VERSION-x86_64.AppImage` executable and start it without arguments (or with
+`--gui`). Windows: double-click `SakuraWarsV-setup-VERSION-windows-x64.exe` (SmartScreen: see "Windows:
 SmartScreen" below). Then:
 
 - **New installation**: Next on Checks; Task "New installation"; choose the `.wbfs` / `.iso` / `.ciso` of the US
@@ -512,7 +512,8 @@ SmartScreen" below). Then:
 
 Owner decision after the first version of this section: the Linux download is an AppImage, as the Sakura
 Wars 1 port's (`packaging/build_appimage.py` there). `package.py linux` makes
-`dist/SakuraWarsV-installer-x86_64.AppImage`: the name says the architecture of the file itself, a 64-bit
+`dist/SakuraWarsV-setup-VERSION-x86_64.AppImage` (session 20: named with the release; before,
+`SakuraWarsV-installer-x86_64.AppImage`): the name says the architecture of the file itself, a 64-bit
 x86 program (the engine, the bundled Python, the runtime); the game it builds is 32-bit (i686).
 
 - **Tools**, as SW1 pins them, given to `package.py` (it downloads nothing) and checked by SHA-256:
@@ -541,16 +542,63 @@ x86 program (the engine, the bundled Python, the runtime); the game it builds is
   file's `--help` must start the installer.
 - `dist/SHA256SUMS` lists the SHA-256 of every artifact in `dist/` (written by each `package.py` run).
 
+### The Windows package: one program (session 20)
+
+Owner request: "make it so the Windows package is a plain exe instead of the zip, like the Sakura Wars 1 PC port".
+`package.py windows` makes `dist/SakuraWarsV-setup-VERSION-windows-x64.exe` (about 100 MB): a 64-bit installer in
+the sense that matters to the player (its Python and its compiler are 64-bit programs; the launcher itself is a
+32-bit x86 program, which every 64-bit Windows runs) that builds the 32-bit game.
+
+| Mechanism | Verdict |
+|---|---|
+| PyInstaller one-file (SW1) | needs Windows to build (we cross-build on Linux); its bootloader is a common antivirus false-positive pattern; it would unpack Python on every start |
+| 7-Zip / NSIS / Inno Setup self-extractors | another tool and format to pin and license; NSIS/Inno can be cross-built but are full installer languages for what is "unpack a folder once" |
+| **own launcher + appended package** | **chosen**: `installer/win/setup_launcher.c` (~550 lines, built with the same clang-cl / lld-link as `swv-install.exe`) followed by the staged folder: every file compressed on its own (raw deflate, zlib level 9; stored when that is not smaller), an index (path, offset, sizes, SHA-256 per file) and a 128-byte trailer (magic `SWVSFX01`, offsets, sizes, the index's SHA-256). Decompression: `installer/win/inflate.h`, our own RFC 1951 decoder (puff-style; tested against zlib on Linux by `installer/tests/selftest.py`) |
+
+Behaviour:
+
+- **Cache**: the folder is unpacked once into `%LOCALAPPDATA%\SakuraWarsV-installer\<build id>` (the build id: the
+  first 16 hex digits of the index's SHA-256, so it names the content), every file checked against its SHA-256, into
+  `<id>.tmp-<pid>` first and then renamed, with `.complete` written last. A later start checks that every file is
+  there with its size (3,100 stats) and unpacks again only what is missing. After a successful unpack, other builds'
+  folders are deleted. Not enough space: a message with the MB needed and free, before anything is written.
+  `--setup-info` prints the cache folder, `--setup-clean` deletes it, `--setup-extract DIR` unpacks the whole folder
+  (README, licences, the old zip's contents) somewhere else.
+- **Starting**: no arguments: the window (`python\pythonw.exe -I gui\swv_install_gui.py`); `--gui ARGS`: the window
+  with arguments; anything else: `swv-install.exe` with the arguments exactly as given (the command line after the
+  program's own name is passed on verbatim), waited for, its exit code returned. `SWV_KEY_DIR` (the exe's folder:
+  `common-key.txt` / `.bin` there are found) and `SWV_INSTALLER_PROG` (its name, for the command line the window
+  shows) are set for both.
+- **Console**: it is a console program, so the command line behaves normally (cmd and PowerShell wait for it, output
+  appears where it was started, exit codes work). Started by a double-click it has a console of its own: that window
+  is hidden at once when the cache is ready, and shown with a progress line only while the first start unpacks
+  (about 270 MB: a few seconds). Double-clicked with arguments (a file dropped on it) it waits for Enter at the end.
+- **Two at once**: both unpack into their own `.tmp-<pid>` folder; one rename wins, the other deletes its copy and
+  uses the winner's. A folder without `.complete` (a clean-up that was cut short) is replaced.
+- **Paths**: all file APIs are the wide (UTF-16) ones with `\\?\` long paths, so a non-ASCII user name in
+  `%LOCALAPPDATA%` and long paths work; the exe itself is only read, so it can sit on a read-only medium.
+- **Antivirus**: a program that writes programs into `%LOCALAPPDATA%` and starts them is a pattern some heuristics
+  dislike. In its favour: no packer or obfuscation (the files are plain deflate, the launcher is small and readable),
+  no network, nothing in the registry. Not testable here (Wine).
+- **Checks**: `package.py` unpacks the finished exe with a Python implementation of the same format
+  (`unpack_sfx`), compares the file list with the staged folder and runs the content, key and path checks on what
+  came out; the key scan and the home-path scan also run on the exe file itself.
+- `package.py windows --zip` still makes the folder as a zip (with its old `SakuraWarsV-setup.exe` launcher).
+
+Tested (session 20, Wine 11.22, private prefix; docs/bringup.md "Session 20 — release"): first start unpacks in
+about 9 s, cached starts in 0.2 s; GUI tour, US installation (game objects bit-identical), the undub from the discs;
+cache repair after deleting 15 files; two instances at once; `--setup-clean`; the program in a folder with spaces
+and non-ASCII letters, with a `common-key.txt` beside it. Not on real Windows.
+
 ### Windows: SmartScreen
 
-`SakuraWarsV-setup.exe` and `swv-install.exe` are not code-signed (signing needs a paid certificate tied to a
-verified identity). Windows SmartScreen may therefore show "Windows protected your PC" when one of them is
-started from a downloaded zip for the first time: "More info", then "Run anyway". Unblocking the zip in its
-Properties before unpacking avoids it (the files then carry no download mark). The command-line installer
-`swv-install.exe` in the same folder is the alternative to the window; there is no `install.ps1` (it could not
-be tested here: Wine has no PowerShell). Whether a download is the real one: its SHA-256 against the
-`SHA256SUMS` published with the release (`Get-FileHash` in PowerShell). Not seen on real Windows: SmartScreen's
-behaviour was not observed (Wine has none).
+The setup program is not code-signed (signing needs a paid certificate tied to a verified identity). Windows
+SmartScreen may therefore show "Windows protected your PC" when it is started after a download for the first time:
+"More info", then "Run anyway". It is the one program to allow: what it unpacks carries no download mark. The
+command line is the same program with arguments (`SakuraWarsV-setup-VERSION-windows-x64.exe --help`). There is no
+`install.ps1` (it could not be tested here: Wine has no PowerShell). Whether a download is the real one: its SHA-256
+against the `SHA256SUMS` published with the release (`Get-FileHash` in PowerShell). Not seen on real Windows:
+SmartScreen's behaviour was not observed (Wine has none).
 
 ### Results (session 18, 2026-11-28)
 

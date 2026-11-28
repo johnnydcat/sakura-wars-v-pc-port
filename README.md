@@ -31,20 +31,19 @@ the log.
 A release is one download per platform with everything the installer needs, its own Python included; nothing is
 downloaded while installing:
 
-- **Linux:** `SakuraWarsV-installer-x86_64.AppImage`, one file (a 64-bit program that builds the 32-bit game).
+- **Linux:** `SakuraWarsV-setup-VERSION-x86_64.AppImage`, one file (a 64-bit program that builds the 32-bit game).
   Make it executable (`chmod +x`) and start it. Without FUSE, start it with `--appimage-extract-and-run` (the
   unpacked copy, about 130 MB, stays in `$TMPDIR/appimage_extracted_*` and can be deleted afterwards). The
   installed game does not need the AppImage afterwards.
-- **Windows:** `SakuraWarsV-installer-windows-x86.zip`; unpack it and start `SakuraWarsV-setup.exe`. It is not
-  code-signed (signing needs a paid certificate tied to a verified identity), so SmartScreen may show "Windows
-  protected your PC" the first time: choose "More info", then "Run anyway" (the same for `swv-install.exe`, the
-  command-line installer in the same folder). Unblocking the zip in its Properties before unpacking avoids the
-  question.
+- **Windows:** `SakuraWarsV-setup-VERSION-windows-x64.exe`, one program (64-bit Windows 10 or 11; it builds the
+  32-bit game). Double-click it. The first start unpacks it once (about 270 MB, a few seconds) into
+  `%LOCALAPPDATA%\SakuraWarsV-installer`; `--setup-clean` deletes that again. It is not code-signed (signing needs a
+  paid certificate tied to a verified identity), so SmartScreen may show "Windows protected your PC" the first
+  time: choose "More info", then "Run anyway".
 - **Is it the real download?** Compare its SHA-256 with the `SHA256SUMS` published with the release
-  (`sha256sum -c SHA256SUMS`; on Windows, PowerShell: `Get-FileHash SakuraWarsV-installer-windows-x86.zip`).
+  (`sha256sum -c SHA256SUMS`; on Windows, PowerShell: `Get-FileHash SakuraWarsV-setup-VERSION-windows-x64.exe`).
 
-**With the window (recommended).** Start the AppImage without arguments (Linux) or `SakuraWarsV-setup.exe`
-(Windows). A wizard leads through the steps: what the computer needs (Linux: clang and
+**With the window (recommended).** Start the AppImage or the Windows program without arguments. A wizard leads through the steps: what the computer needs (Linux: clang and
 the 32-bit libraries, with the package names when something is missing; Windows: nothing, a compiler is
 bundled), new installation or a change to an existing one, the disc image (your own dump of the US disc as
 `.iso`, `.wbfs` or `.ciso`; RVZ/WIA/GCZ: convert to ISO with Dolphin first), the undub, the Wii common key, the
@@ -63,7 +62,8 @@ repair an installation or rebuild it after a new release, and explain uninstalli
 or a key file), checks it at once and never stores or logs it.
 
 **Without the window**, the same program does the work: on Linux the AppImage with arguments
-(`./SakuraWarsV-installer-x86_64.AppImage --help`; written `swv-install` below), on Windows `swv-install.exe`:
+(`./SakuraWarsV-setup-VERSION-x86_64.AppImage --help`), on Windows the setup program with arguments, in a command
+prompt or PowerShell (`SakuraWarsV-setup-VERSION-windows-x64.exe --help`); both are written `swv-install` below:
 
 ```sh
 swv-install --disc PATH/TO/IMAGE --dest FOLDER [--undub-disc UNDUB-IMAGE | --ps2-disc PS2-DISC2.iso [--jpn-disc JAPAN.iso]]
@@ -120,8 +120,9 @@ Prerequisites, running under Wine and the list of things only real Windows can c
 ```sh
 tools/build_release.sh linux      # -> build-release-linux/
 tools/build_release.sh windows    # -> build-release-windows/  (cross build, needs the xwin splat)
-python3 installer/package.py linux
-python3 installer/package.py windows --llvm-win /path/to/clang+llvm-N-x86_64-pc-windows-msvc
+python3 installer/fetch_deps.py --dir DOWNLOADS      # the pinned downloads (installer/pins.py), checked by SHA-256
+python3 installer/package.py linux --downloads DOWNLOADS
+python3 installer/package.py windows --downloads DOWNLOADS
 ```
 
 `tools/build_release.sh` is the release configuration: `Release`, no default data root, and no path of the
@@ -134,8 +135,10 @@ whoever packages is in the output.
 `tools/package_linux.sh` and `tools/package_windows.sh` make folders with the compiled game for your own
 testing (`dist/dev-only/`). Those are not release artifacts.
 
-CI: [`.gitlab-ci.yml`](.gitlab-ci.yml) builds the platform layers without the game and runs the checks that
-need no game data. It has not run yet ([docs/windows_build.md](docs/windows_build.md), "CI").
+Releases are built by the pipeline ([`.gitlab-ci.yml`](.gitlab-ci.yml)) on a protected `v*` tag, from a clean
+checkout with no disc (placeholder asset includes), and published as a GitLab release with `SHA256SUMS`;
+`tools/ci_build.sh linux|windows` does the same locally. How to cut a release and what to set up once:
+[docs/release.md](docs/release.md).
 
 ## Playing
 

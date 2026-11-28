@@ -141,7 +141,7 @@ written the settings last for the run, and the log says so.
 | `stick_deadzone` | `standard`, `0`…`50` | stick dead zone, per cent |
 | `map_walk` | `free`, `original` (also `1`, `0`) | map walking |
 | `game_version` | `us`, `undub` | the version to use; ignored (with a log line) when that version is not installed |
-| `data`, `data_version`, `overlay` | | written by the installer: the data folder, which version it holds (`us`, `undub`), and the folder with the other version's files. Not settings. `data_version` and `overlay` are used only while the data folder in use is the one `data=` names: with another folder (`--data`, `SWV_DATA`) that folder is read as it is |
+| `data`, `data_version`, `overlay`, `installed_with` | | written by the installer: the data folder, which version it holds (`us`, `undub`), the folder with the other version's files, and the installer release that wrote them. Not settings. `data_version` and `overlay` are used only while the data folder in use is the one `data=` names: with another folder (`--data`, `SWV_DATA`) that folder is read as it is |
 
 A key that is absent has its default. For one run, a value can be overridden without changing the file:
 `--fullscreen`, `--windowed`, `--window WxH`, `--game-version us|undub`, or `--set KEY=VALUE` for any key above;

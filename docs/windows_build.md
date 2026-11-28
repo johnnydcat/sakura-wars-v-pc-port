@@ -202,8 +202,8 @@ Explorer, the console closes before the log line can be read).
 
 ## Packaging
 
-What gets released is the installer: `installer/package.py windows` from `build-release-windows/`
-(`docs/installer.md`).
+What gets released is the installer: `installer/package.py windows` from `build-release-windows/`, one program
+`dist/SakuraWarsV-setup-VERSION-windows-x64.exe` (`docs/installer.md`, `docs/release.md`).
 
 For testing on your own machines only, **not for release** (the folders contain the compiled game):
 
@@ -225,28 +225,15 @@ packages the user needs. Both report strings in the binaries that contain the bu
 The packaged Windows folder was run under wine from its own directory with only a `sakurawars5.ini`
 (`data=`, `backend=vulkan`): boots and renders (2026-11-26, a build before the release configuration).
 
-## CI (`.gitlab-ci.yml`, untested: it has never run)
+## CI (`.gitlab-ci.yml`)
 
-The repository is meant for GitLab; the earlier GitHub workflow (`.github/workflows/build.yml`, which had never
-run either) was removed. **`.gitlab-ci.yml` has not been executed by a runner yet**: the repository had not been
-pushed when it was written. Expect to fix things on the first pipeline. What was tried by hand on the
-development machine is listed below.
-
-The game cannot be built in CI: its TUs `#include` assets that the decomp's build extracts from the original
-`main.dol`. The decomp itself is public, so the jobs fetch a pinned commit of it (`DECOMP_COMMIT`), which the OS
-layer needs (`swv_rvl` compiles four of its SDK sources and checks header layouts), and configure with
-`-DSWV_WITH_GAME=OFF -DSWV_RELEASE_BUILD=ON`.
-
-| Job | What it does | Tried by hand |
-|---|---|---|
-| `checks` | byte-compiles the Python tools, `bash -n` on the scripts, `installer/keyscan.py tree` (the common key is not in the tree; includes the scanner's self test), builds `swv-install` statically and checks `--help` and the missing-payload error | all commands, on the dev machine |
-| `linux-i686` | Arch container with `[multilib]`; aurora + Dawn from source, `swv_gfx`, `swv_snd`, `swv_cri`, `swv_rvl`; runs `rvl_test` without a disc (129 checks, the DVD tests skip); fails if a build path is in a library. Dawn's sources and a ccache are cached | `swv_rvl` + `rvl_test` against the pinned decomp commit (129 passed); the same options build the whole tree in `tools/build_release.sh linux`. Not tried: the container, the package list, the caches |
-| `windows-x86-cross` | manual job: the developers' cross build (clang-cl, xwin) with the same targets. Manual because `xwin` downloads the Microsoft CRT/SDK and needs their licence accepted (`XWIN_ACCEPT_LICENSE=yes`) | not at all in this form (the cross build itself is `tools/build_release.sh windows`) |
-
-Not in CI: the installer artifacts (`package.py` needs a game build), anything that opens a window (the aurora
-smoke test, the game), a native Windows build. On 2-vCPU shared runners the first, uncached Dawn build may
-exceed the default job timeout of one hour; the jobs ask for three, which the project's CI/CD settings must
-allow.
+Session 20 replaced the earlier pipeline (platform layers only, no packages) with the release pipeline described in
+[release.md](release.md): `checks` on every push; on a protected `v*` tag or a web pipeline the jobs `linux` and
+`windows` run `tools/ci_build.sh`, which builds the release configuration from a clean checkout with placeholder
+asset includes (no disc) and packages it; the Windows job is the developers' cross build (clang-cl, xwin), and it
+refuses to fetch Microsoft's CRT/SDK unless the owner has set `ACCEPT_MICROSOFT_LICENCE=yes`. The Windows package
+is one program, `SakuraWarsV-setup-VERSION-windows-x64.exe` ([installer.md](installer.md), "The Windows package:
+one program"). What was and was not exercised is in the file's header and in release.md.
 
 ## Native Windows (not tried)
 

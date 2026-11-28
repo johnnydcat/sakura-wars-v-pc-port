@@ -1,0 +1,94 @@
+#!/bin/bash
+# tools/ci_build.sh linux|windows [--release VERSION]
+#
+# A release package from a clean checkout, with no disc and no file of the game: what the release pipeline runs
+# (.gitlab-ci.yml) and what a developer can run to reproduce it (docs/release.md). Everything is fetched by the pins
+# of installer/pins.py (and the port's own CMake pins for aurora's dependencies) into $CI_WORK (default .ci/):
+#
+#   1. the decompilation at DECOMP_COMMIT_FULL, and placeholder asset includes for it (installer/placeholder_assets.py:
+#      zeros of the right names and sizes; the real ones come from the player's dol at install time)
+#   2. the undub repository at UNDUB_COMMIT_FULL (its patcher is vendored into the package)
+#   3. the downloads of installer/fetch_deps.py (Python with Tk, AppImage tools, LLVM for Windows), checked by SHA-256
+#   4. tools/build_release.sh TARGET (a release build of the platform part; CMake fetches Dawn, SDL3 and the rest)
+#   5. installer/package.py TARGET: the package in dist/, with every content check (no game data or code, no Wii
+#      common key, no home path) on what it contains
+#
+# Windows also needs Microsoft's CRT and Windows SDK, which xwin downloads from Microsoft; that is accepting
+# Microsoft's licence, which this script does only with ACCEPT_MICROSOFT_LICENCE=yes (the project owner's decision,
+# set in the pipeline's variables). XWIN_DIR names an existing splat instead (a developer's ~/.cache/xwin-x86).
+#
+# Variables: CI_WORK (default ROOT/.ci), XWIN_DIR, ACCEPT_MICROSOFT_LICENCE, JOBS, DOWNLOADS (default CI_WORK/dl:
+# a folder of earlier downloads can be named; each file is checked), DECOMP_SOURCE / UNDUB_SOURCE (a local clone to
+# fetch the pinned commits from instead of the URL in installer/pins.py; the commit must be the pinned one either way).
+# The decomp repository is private: in the pipeline DECOMP_SOURCE is its URL with the job token
+# (https://gitlab-ci-token:$CI_JOB_TOKEN@gitlab.com/...; the decomp project must allow the port's job token,
+# docs/release.md).
+set -euo pipefail
+ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+TARGET=${1:?linux or windows}; shift
+RELEASE=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --release) RELEASE=$2; shift 2 ;;
+    *) echo "ci_build: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+CI_WORK=${CI_WORK:-$ROOT/.ci}
+XWIN_DIR=${XWIN_DIR:-}
+DOWNLOADS=${DOWNLOADS:-$CI_WORK/dl}
+mkdir -p "$CI_WORK" "$DOWNLOADS"
+pin() { python3 -c "import sys; sys.path.insert(0, '$ROOT/installer'); import pins; print(pins.$1)"; }
+t0=$(date +%s)
+step() { echo; echo "== ci_build $TARGET: $* ($(( $(date +%s) - t0 )) s)"; }
+
+checkout() {  # checkout DIR URL COMMIT: DIR holds exactly COMMIT (fetched shallow)
+  local dir=$1 url=$2 commit=$3
+  if [ "$(git -C "$dir" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
+    rm -rf "$dir"
+    git init -q "$dir"
+    git -C "$dir" fetch -q --depth 1 "$url" "$commit"
+    git -C "$dir" checkout -q FETCH_HEAD
+  fi
+  [ "$(git -C "$dir" rev-parse HEAD)" = "$commit" ] || { echo "ci_build: $dir is not at $commit" >&2; exit 1; }
+}
+
+step "sources"
+DECOMP=$CI_WORK/decomp
+checkout "$DECOMP" "${DECOMP_SOURCE:-$(pin DECOMP_URL)}" "$(pin DECOMP_COMMIT_FULL)"
+python3 "$ROOT/installer/placeholder_assets.py" "$DECOMP"
+UNDUB=$CI_WORK/undub
+checkout "$UNDUB" "${UNDUB_SOURCE:-$(pin UNDUB_URL)}" "$(pin UNDUB_COMMIT_FULL)"
+
+step "downloads"
+only=python-$TARGET,pbs-licence
+[ "$TARGET" = linux ] && only=$only,appimagetool,appimage-runtime,appimage-runtime-licence
+[ "$TARGET" = windows ] && only=$only,llvm-windows,llvm-licence
+python3 "$ROOT/installer/fetch_deps.py" --dir "$DOWNLOADS" --only "$only"
+
+if [ "$TARGET" = windows ]; then
+  step "Microsoft CRT and Windows SDK (xwin)"
+  if [ -z "${XWIN_DIR:-}" ]; then
+    if [ "${ACCEPT_MICROSOFT_LICENCE:-}" != yes ]; then
+      echo "ci_build: the Windows build needs Microsoft's CRT and Windows SDK, which xwin downloads under Microsoft's" >&2
+      echo "          licence (https://go.microsoft.com/fwlink/?LinkId=2086102). Set ACCEPT_MICROSOFT_LICENCE=yes if you" >&2
+      echo "          accept it, or XWIN_DIR to an existing splat." >&2
+      exit 1
+    fi
+    python3 "$ROOT/installer/fetch_deps.py" --dir "$DOWNLOADS" --only xwin
+    XWIN_DIR=$CI_WORK/xwin-x86
+    if [ ! -f "$XWIN_DIR/crt/include/vcruntime.h" ]; then
+      tar -xzf "$DOWNLOADS/$(python3 -c "import sys; sys.path.insert(0, '$ROOT/installer'); import pins; print(pins.FILES['xwin'][0])")" -C "$CI_WORK"
+      "$CI_WORK"/xwin-*/xwin --accept-license --arch x86 --cache-dir "$CI_WORK/xwin-cache" splat --output "$XWIN_DIR"
+    fi
+  fi
+  export XWIN_DIR
+fi
+
+step "release build (tools/build_release.sh $TARGET)"
+"$ROOT/tools/build_release.sh" "$TARGET" ${JOBS:+--jobs "$JOBS"} -- -DSWV_DECOMP_DIR="$DECOMP" ${XWIN_DIR:+-DSWV_XWIN_DIR="$XWIN_DIR"}
+
+step "package (installer/package.py $TARGET)"
+python3 "$ROOT/installer/package.py" "$TARGET" --downloads "$DOWNLOADS" --undub-repo "$UNDUB" \
+  ${XWIN_DIR:+--xwin "$XWIN_DIR"} ${RELEASE:+--release "$RELEASE"}
+step "done"
+ls -l "$ROOT/dist"

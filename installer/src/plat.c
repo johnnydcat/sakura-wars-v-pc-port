@@ -294,6 +294,19 @@ void plat_stdin_echo(int on) {
   if (!GetConsoleMode(h, &mode)) return;
   SetConsoleMode(h, on ? mode | ENABLE_ECHO_INPUT : mode & ~(DWORD)ENABLE_ECHO_INPUT);
 }
+const char* plat_getenv(const char* name) {
+  // the wide environment, as UTF-8 (getenv() converts to the ANSI code page: a non-ASCII path would be lost)
+  static char out[8][PATH_MAX_LEN];
+  static int slot;
+  wchar_t* w = widen(name);
+  wchar_t val[32768];
+  DWORD n = GetEnvironmentVariableW(w, val, 32768);
+  free(w);
+  if (n == 0 || n >= 32768) return NULL;
+  char* o = out[slot++ & 7];
+  narrow(val, o, PATH_MAX_LEN);
+  return o;
+}
 void plat_unsetenv(const char* name) {
   wchar_t* w = widen(name);
   SetEnvironmentVariableW(w, NULL);
@@ -502,6 +515,7 @@ void plat_stdin_echo(int on) {
   tcsetattr(0, TCSANOW, &tio);
 }
 void plat_unsetenv(const char* name) { unsetenv(name); }
+const char* plat_getenv(const char* name) { return getenv(name); }
 int plat_started_from_gui(void) { return 0; }
 #endif
 

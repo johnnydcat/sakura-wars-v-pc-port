@@ -3,7 +3,8 @@
 
     installer/package.py linux   [--build build-release-linux]   [--work DIR] [--out dist] [--shared-libstdcxx]
     installer/package.py windows [--build build-release-windows] [--work DIR] [--out dist] --llvm-win DIR
-    ... [--python-archive PBS.tar.gz --python-licences DIR] [--undub-repo DIR] [--undub-commit REV]
+    ... --downloads DIR        (installer/fetch_deps.py's folder: Python, LLVM, AppImage tools, by SHA-256)
+    ... [--release VERSION] [--zip | --tarball] [--undub-repo DIR] [--undub-commit REV]
     ... [--reuse-payload STAGED-TREE]   (developer: only the installer programs, the GUI and the Python are new)
 
 It does not configure or build aurora / Dawn: it reuses the archives of an existing build directory of the
@@ -22,15 +23,19 @@ build.ninja. What it does itself:
      the game needs + its import library;
   6. stages the GUI (installer/gui, docs/installer.md section 7): the wizard, its own Python with Tcl/Tk
      (python-build-standalone, --python-archive: the archive is checked against the SHA-256 pinned below), the
-     launcher (install-gui on Linux, SakuraWarsV-setup.exe on Windows), and the undub builder
+     launcher (install-gui in the AppImage; on Windows the setup program starts it), and the undub builder
      (installer/undub/swv_undub.py + the undub patcher's lib/recipe/patches from a pinned commit of the undub
      repository, --undub-repo / --undub-commit, recorded in payload/undub/VERSION.txt);
   7. writes the payload lists, documentation and licences, checks that no game code, data or art and no Wii
      common key and no home directory / user name of the packaging machine is in the output (the key is never in the repository either: the user supplies it to
-     swv-install; installer/keyscan.py), and packs dist/SakuraWarsV-installer-<target>.{tar.xz,zip}.
+     swv-install; installer/keyscan.py), and makes dist/SakuraWarsV-setup-VERSION-x86_64.AppImage or
+     dist/SakuraWarsV-setup-VERSION-windows-x64.exe (one program: installer/win/setup_launcher.c + the folder),
+     unpacks the result again and runs the same checks on it; dist/SHA256SUMS.
 
 The reference build needs the asset includes dtk extracted for the decomp (DECOMP/build/SAKENS/include); they
-are read at packaging time only and never copied.
+are read at packaging time only and never copied. Without a disc, installer/placeholder_assets.py writes zeros of
+the same names and sizes (docs/release.md, "No disc"): then assets_sha1 is the constant ASSETS_SHA1 and the
+recorded object hash leaves out the units that include them (objects_sha256_skip), as it always does.
 """
 import argparse
 import concurrent.futures
@@ -46,7 +51,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import keyscan  # noqa: E402  (installer/keyscan.py: the scan that proves the Wii common key is not in what ships)
+import keyscan  # noqa: E402
+import pins  # noqa: E402  (installer/pins.py: every file and commit a release is built from, with its SHA-256)  (installer/keyscan.py: the scan that proves the Wii common key is not in what ships)
 
 PORT = Path(__file__).resolve().parent.parent
 INST = PORT / "installer"
@@ -54,44 +60,23 @@ DOL_SHA1 = "bcac2ab28662d7cb7460a520d5e90cf8e5d4aa60"
 RETAIL_LIST_SHA1 = "204159b397f92ccaa93fa653711b5af590246007"  # swv-install --check-disc on the retail image
 DOL_SIZE = 4440800
 UNDUB_DOL_SHA1 = "5fd99ac89aaa6251d393436af581bdc585397eab"  # sakura-wars-v-wii-undub dolpatch.py applied to the retail dol
+# SHA-1 over the byte ranges of the retail main.dol that the asset includes hold (assets.txt order). A hash of the
+# player's data, not the data: it lets swv-install accept a modified dol whose build inputs are the original bytes.
+# Kept here so that a package can be made without the dol (installer/placeholder_assets.py); with real includes it
+# is computed and must equal this.
+ASSETS_SHA1 = "54238056d2e174e3915e56e825132f5db8ee9cda"
 GAME_TARGET = "swv_game"
 # The Python the GUI runs with: python-build-standalone (https://github.com/astral-sh/python-build-standalone),
 # CPython with Tcl/Tk linked in (Linux) or beside it (Windows), relocatable, needs nothing of the system's. One
 # release, named by its date; the SHA-256 are those of the release's SHA256SUMS. --python-archive gives the file,
 # downloaded beforehand (package.py does not download anything).
-PBS_RELEASE = "20261110"
+# (the files and their SHA-256: installer/pins.py)
+PBS_RELEASE = pins.PBS_RELEASE
 PBS_URL = f"https://github.com/astral-sh/python-build-standalone/releases/download/{PBS_RELEASE}/"
-PYTHON_ARCHIVES = {
-    "linux": ("cpython-3.12.16+20261110-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
-              "6a9e62dad033790aef722dbd370e0ce76ce17b73627ba3ae679f537049350b39"),
-    "windows": ("cpython-3.12.16+20261110-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
-                "355ee61b8207b91574491b1c6dc9b0ebb4408fc56bfafe498f3ef439314b52dc"),
-}
-# The licences of what is linked into that Python, from the project's repository at the release's tag
-# (https://raw.githubusercontent.com/astral-sh/python-build-standalone/20261110/LICENSE.<name>.txt) and Tk's own
-# (https://raw.githubusercontent.com/tcltk/tk/core-9-0-4/license.terms): --python-licences DIR has them.
-PBS_LICENCES = {
-    "LICENSE.bdb.txt": "3bdff06e69991c94664f2ef5c5f8096f60b7dbec071756ea6cc26b445e06ec5b",
-    "LICENSE.bzip2.txt": "1f38bbc7caacafd65169276d759c0d88c991b753b643ce35d0e45ea1971dd441",
-    "LICENSE.expat.txt": "122f2c27000472a201d337b9b31f7eb2b52d091b02857061a8880371612d9534",
-    "LICENSE.libX11.txt": "2daec087a88e7c9b8082557cdeebad5bbb8155a4137472f0b22e269cd99d0c1e",
-    "LICENSE.libXau.txt": "56abe29bb1d9806a9e04fa9f80fed2c0f18027594df3f098148d814aef6bddfa",
-    "LICENSE.libedit.txt": "29cea33c32bbc9785142386377915612a2fa786482c46843383384aded2e09b1",
-    "LICENSE.libffi.txt": "deaf3a42effb551a5b140fa9afefed183a27f1341c6d1bf430d106a5e6931fc0",
-    "LICENSE.liblzma.txt": "9a4062de0a2c388a98cf35a35d348b62fa97c838a71c3c28ee1a2d7d0a565b02",
-    "LICENSE.libuuid.txt": "122ee1f7e258f2c3c0e538a75c037684f420454bf3850ddc74ce750bbf5fe86b",
-    "LICENSE.libxcb.txt": "c5ffbfeaa501071ceeb97b7de2c0d703fdaa35de01c0fb6cbac1c28453a3e9fd",
-    "LICENSE.mpdecimal.txt": "669512af7219f58be03a398766d7c9da11a3b3df9d3f05cb74c5ceca25c8da3b",
-    "LICENSE.ncurses.txt": "87a4c4442337b8968ef956031c406b74f9cb7149b7ba87311bdaba534816201c",
-    "LICENSE.openssl-3.txt": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
-    "LICENSE.sqlite.txt": "38bef3d28b24f145ea293bd3b6eb4b20396982abc8303128fb493986ea5bc719",
-    "LICENSE.tcl.txt": "c0a69a2bfd757361ec7e6143973b103c90409316b49e9c88db26ad6388e79f16",
-    "LICENSE.tix.txt": "3ac5cdd0bef6c43ce34c6a7ced452081d9e5a0bf94082b9f9147d23ec9e214f5",
-    "LICENSE.zlib-ng.txt": "6c9f0d975b41afaa34d22f55bb8986ce69e5cb7ad327cb2b28820cd425edf5ee",
-    "LICENSE.zlib.txt": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
-    "LICENSE.zstd.txt": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8",
-    "tk-9.0.4-license.terms": "2cde822b93ca16ae535c954b7dfe658b4ad10df2a193628d1b358f1765e8b198",
-}
+PYTHON_ARCHIVES = {t: (pins.FILES[f"python-{t}"][0], pins.FILES[f"python-{t}"][2]) for t in ("linux", "windows")}
+# The licences of what is linked into that Python, from the project's repository at the release's tag and Tk's own:
+# --python-licences DIR has them (installer/fetch_deps.py puts them into DOWNLOADS/pbs-licences).
+PBS_LICENCES = {v[0]: v[2] for k, v in pins.FILES.items() if k.startswith("pbs-licence:")}
 # what each Python has linked in (Windows: the DLLs beside python.exe; Tk 8.6's licence is in its own folder there)
 PBS_LICENCES_FOR = {
     "linux": list(PBS_LICENCES),
@@ -500,11 +485,17 @@ def prune_sources(payload, tus, cc_cmd, windows, assets_inc, work):
     if outside:
         die("game TUs read files outside the payload: " + ", ".join(outside[:10]))
     builtin = sorted({os.path.basename(u) for u in used if "/lib/clang/" in u})
-    return builtin
+    # the units that read an asset include (built from the player's dol): left out of the recorded object hash
+    asset_tus = []
+    for i, (_cmd, d) in enumerate(jobs):
+        if str(assets_inc) in d.read_text():
+            asset_tus.append(i)
+    log(f"translation units that include the dol's asset data: {asset_tus}")
+    return builtin, asset_tus
 
 
 # ---------------------------------------------------------------------------------------------------------
-README_INSTALLER = """Sakura Wars V: So Long, My Love -- PC port installer ({target})
+README_INSTALLER = """Sakura Wars V: So Long, My Love -- PC port installer {release} ({target})
 ======================================================================
 
 This is an unofficial PC port of the Wii game "Sakura Wars: So Long, My Love" (US release, game ID SAKENS).
@@ -608,7 +599,7 @@ What is inside this package
 README_GAME_HEAD = """Sakura Wars V: So Long, My Love -- PC port ({target})
 ======================================================================
 
-This folder was built by swv-install from your own disc image.
+This folder was built by the installer {release} (swv-install) from your own disc image.
 
   {exe}            the game (start this)
   sakurawars5.ini        settings; data= is the folder with the game data. The game's PC settings screen
@@ -636,7 +627,7 @@ def game_readme(target):
     body = re.sub(r"^(\d)\. ", lambda mm: f"{int(mm.group(1)) - 2}. ", body, flags=re.M)
     extra = ("\nDo not rename sakurawars5.exe: swvgame.dll (the game's program, built on your machine) is bound to that name.\n"
              if target == "windows" else "")
-    head = README_GAME_HEAD.format(target="Windows, 32-bit x86" if target == "windows" else "Linux, 32-bit x86",
+    head = README_GAME_HEAD.format(release=release_version_cached(), target="Windows, 32-bit x86" if target == "windows" else "Linux, 32-bit x86",
                                    exe="sakurawars5.exe" if target == "windows" else "sakurawars5    ", extra=extra)
     return head + "\n" + body
 
@@ -701,16 +692,17 @@ def stage_docs(stage, payload, target, b):
 def readme_parts(windows):
     """(needs, how, inside) of the installer's README for a target"""
     if not windows:
-        needs = ("  * clang, the 32-bit C/C++ link environment, and the 32-bit libraries the game uses (SDL 3, zlib, zstd,\n"
-                 "    libpng, FreeType, a 32-bit Vulkan driver). The installer checks this first and prints the package\n"
-                 "    names for Arch, Debian/Ubuntu and Fedora if something is missing.")
-        how = ("The installer is one file, SakuraWarsV-installer-x86_64.AppImage: a 64-bit Linux program that builds\n"
+        needs = ("  * clang, the 32-bit C/C++ link environment, and the 32-bit libraries the game uses (zlib, zstd, libpng,\n"
+                 "    FreeType, the desktop's X11 or Wayland and sound libraries, a 32-bit Vulkan driver; SDL 3 is part of\n"
+                 "    the game). The installer checks this first and prints the package names for Arch, Debian/Ubuntu and\n"
+                 "    Fedora if something is missing.")
+        how = ("The installer is one file, {linux_name}: a 64-bit Linux program that builds\n"
                "the 32-bit game. Make it executable (chmod +x, or the file manager's properties) and start it: without\n"
                "arguments a window leads through the steps (checks, disc image, undub, key, folder) and runs the\n"
                "installer. Without FUSE (some containers, very old systems) start it with --appimage-extract-and-run.\n"
                "The installed game does not need the AppImage afterwards. Check that the download is the real one: its\n"
                "SHA-256 must be the one published with the release (SHA256SUMS; sha256sum -c SHA256SUMS).\n\n"
-               "With arguments it is the command line (\"./SakuraWarsV-installer-x86_64.AppImage --help\"), for example:")
+               "With arguments it is the command line (\"./{linux_name} --help\"), for example:")
         inside = ("  install-gui        the installer's window (gui/; run with this computer's Python 3.8+ with tkinter\n"
                   "                     when it has one, else with the Python in python/)\n"
                   "  python/            Python 3.12 with Tcl/Tk (python-build-standalone), used only by the installer\n"
@@ -719,22 +711,26 @@ def readme_parts(windows):
     else:
         needs = ("  * 64-bit Windows 10 or 11 (the bundled compiler is a 64-bit program; the game itself is 32-bit)\n"
                  "  * a GPU with Direct3D 12, Direct3D 11 or Vulkan drivers")
-        how = ("Unpack this archive and double-click SakuraWarsV-setup.exe: a window leads through the steps (checks,\n"
-               "disc image, undub, key, folder) and runs the installer.\n\n"
-               "SakuraWarsV-setup.exe and swv-install.exe are not code-signed (that needs a paid certificate tied to a\n"
-               "verified identity), so Windows SmartScreen may say \"Windows protected your PC\" the first time: choose\n"
-               "\"More info\", then \"Run anyway\". (Unblocking the downloaded zip before unpacking it, in its Properties,\n"
-               "avoids the question.) Check that the download is the real one: its SHA-256 must be the one published\n"
-               "with the release (SHA256SUMS); in PowerShell: Get-FileHash SakuraWarsV-installer-windows-x86.zip\n\n"
-               "Or double-click swv-install.exe (it asks for the image, the key and the folder in a console window),\n"
-               "or run in a command prompt:")
+        how = ("The installer is one program, {windows_name}: a 64-bit Windows program (its\n"
+               "Python and compiler are 64-bit) that builds the 32-bit game. Double-click it: a window leads through the\n"
+               "steps (checks, disc image, undub, key, folder) and runs the installer. The first start unpacks it once\n"
+               "(about 270 MB, a few seconds) into %LOCALAPPDATA%\\SakuraWarsV-installer; later starts use that folder.\n"
+               "\"{windows_name} --setup-clean\" deletes it; \"--setup-extract FOLDER\" unpacks everything\n"
+               "(this README among it) into a folder of your choice; \"--setup-info\" says where the cache is.\n\n"
+               "It is not code-signed (that needs a paid certificate tied to a verified identity), so Windows SmartScreen\n"
+               "may say \"Windows protected your PC\" the first time: choose \"More info\", then \"Run anyway\". Check that the\n"
+               "download is the real one: its SHA-256 must be the one published with the release (SHA256SUMS); in\n"
+               "PowerShell: Get-FileHash {windows_name}\n\n"
+               "With arguments it is the command line, in the window it was started from (cmd or PowerShell):")
+
         inside = ("  payload/runtime    sakurawars5.exe (the platform part; it loads swvgame.dll, the game's program, which is\n"
                   "                     built on your machine) and webgpu_dawn.dll\n"
                   "  payload/toolchain  clang and lld-link from the LLVM project (Apache-2.0 with LLVM exception)\n"
-                  "  SakuraWarsV-setup.exe  starts the installer's window (gui/, with the Python in python/)\n"
+                  "  gui/               the installer's window, run with the Python in python/\n"
                   "  python/            Python 3.12 with Tcl/Tk (python-build-standalone), used only by the installer\n"
                   "  payload/undub      makes the undub from your PS2 discs (with the undub patcher's code and recipe)\n")
-    return needs, how, inside
+    names = artifact_names(release_version_cached())
+    return needs, how.replace("{linux_name}", names["linux"]).replace("{windows_name}", names["windows"]), inside
 
 
 def sha256_file(path):
@@ -846,7 +842,7 @@ def stage_gui(stage, payload, target, a, work):
         die("--python-archive PBS.tar.gz is needed for the GUI (or --no-gui): python-build-standalone "
             f"{PBS_RELEASE}, {PYTHON_ARCHIVES[target][0]}, from {PBS_URL}")
     interp = stage_python(stage, target, a.python_archive, a.python_licences)
-    commit = stage_undub(stage, payload, a.undub_repo, a.undub_commit)
+    commit = stage_undub(stage, payload, a.undub_repo, a.undub_commit or pins.UNDUB_COMMIT_FULL)
     gui = stage / "gui"
     gui.mkdir()
     for f in ("swv_install_gui.py", "swv_engine.py"):
@@ -884,7 +880,7 @@ def stage_gui(stage, payload, target, a, work):
         log(f"python check: Python {r.stdout.strip().replace(' ', ' with Tcl ')}")
         for p in list((stage / "python").rglob("__pycache__")):
             shutil.rmtree(p)
-    else:
+    elif a.zip:   # the folder form's launcher (the one-program form starts the window itself)
         xwin = a.xwin
         inc = [f"/imsvc{xwin}/crt/include", f"/imsvc{xwin}/sdk/include/ucrt", f"/imsvc{xwin}/sdk/include/um", f"/imsvc{xwin}/sdk/include/shared"]
         lib = [f"/libpath:{xwin}/crt/lib/x86", f"/libpath:{xwin}/sdk/lib/um/x86", f"/libpath:{xwin}/sdk/lib/ucrt/x86"]
@@ -894,7 +890,7 @@ def stage_gui(stage, payload, target, a, work):
              f"/clang:-ffile-prefix-map={PORT}=.", *inc, f"/Fo{obj}", "/c", INST / "win/gui_launcher.c"])
         run(["lld-link", "/nologo", f"/out:{stage / 'SakuraWarsV-setup.exe'}", "/subsystem:windows", "/entry:wWinMainCRTStartup", "/machine:x86",
              "/Brepro", *lib, obj, "kernel32.lib", "user32.lib"])
-    log(f"gui: {', '.join(sorted(p.name for p in gui.iterdir()))}; launcher {'install-gui' if target == 'linux' else 'SakuraWarsV-setup.exe'}")
+    log(f"gui: {', '.join(sorted(p.name for p in gui.iterdir()))}; launcher {'install-gui' if target == 'linux' else 'the setup program'}")
     return {"python": interp, "undub_patcher": commit}
 
 
@@ -971,6 +967,31 @@ def check_glibc_baseline(undefined):
             f"{'.'.join(map(str, GLIBC_BASELINE))} (define them in installer/linux/glibc_compat.c or raise GLIBC_BASELINE): {above}")
     log(f"glibc baseline: the newest glibc symbols the platform objects need are from {top} ({', '.join(sorted(need[top])[:6])}); "
         f"baseline {'.'.join(map(str, GLIBC_BASELINE))}")
+
+
+# DLLs that every Windows 10 / 11 has (what the host exe and Dawn import); anything else must be shipped next to them
+WINDOWS_SYSTEM_DLLS = {"kernel32.dll", "user32.dll", "gdi32.dll", "advapi32.dll", "shell32.dll", "ole32.dll", "oleaut32.dll",
+                       "imm32.dll", "version.dll", "winmm.dll", "setupapi.dll", "dxgi.dll", "d3d11.dll", "d3d12.dll",
+                       "ntdll.dll", "ws2_32.dll", "shlwapi.dll", "cfgmgr32.dll", "hid.dll", "dwmapi.dll", "uxtheme.dll",
+                       "bcrypt.dll", "crypt32.dll", "comdlg32.dll", "dbghelp.dll", "psapi.dll", "userenv.dll", "secur32.dll",
+                       "d3dcompiler_47.dll", "dcomp.dll", "dinput8.dll", "xinput1_4.dll"}
+
+
+def check_windows_imports(folder, extra=()):
+    """Every DLL the shipped programs import is part of Windows or ships next to them. (A clean build once made an
+    exe that needed libpng16.dll, cmake/aurora.cmake; the VC++ runtime DLLs must never be imported either.)"""
+    here = {p.name.lower() for p in folder.iterdir()} | {e.lower() for e in extra}
+    bad = []
+    for p in sorted(folder.glob("*")):
+        if p.suffix.lower() not in (".exe", ".dll"):
+            continue
+        r = subprocess.run(["llvm-readobj", "--coff-imports", str(p)], stdout=subprocess.PIPE, text=True)
+        for name in sorted({m.lower() for m in re.findall(r"^\s*Name: (\S+\.dll)$", r.stdout, re.M | re.I)}):
+            if name not in WINDOWS_SYSTEM_DLLS and name not in here and not name.startswith("api-ms-win-"):
+                bad.append(f"{p.name} imports {name}")
+    if bad:
+        die("the Windows programs import DLLs that are neither part of Windows nor shipped:\n  " + "\n  ".join(bad))
+    log(f"imports check: {', '.join(p.name for p in sorted(folder.glob('*.dll')) + sorted(folder.glob('*.exe')))} import only Windows' DLLs and each other")
 
 
 def check_no_common_key(paths, work):
@@ -1084,6 +1105,30 @@ def assets_sha1(assets_inc, table):
     return h.hexdigest()
 
 
+def checked_assets_sha1(assets_inc, decomp, placeholder):
+    if placeholder:
+        return ASSETS_SHA1
+    got = assets_sha1(assets_inc, assets_table(decomp))
+    if got != ASSETS_SHA1:
+        die(f"the asset includes' SHA-1 is {got}, not ASSETS_SHA1 {ASSETS_SHA1}: a different dol, or the decomp's extract "
+            "list changed (then update ASSETS_SHA1 from a build with the real includes)")
+    return got
+
+
+def release_version(a):
+    """the release a package is stamped with: --release, else the tag of a pipeline (v0.1.0 -> 0.1.0), else
+    0.0.0+<short commit>"""
+    v = getattr(a, "release", None) or os.environ.get("CI_COMMIT_TAG", "")
+    if v.startswith("v"):
+        v = v[1:]
+    if not v:
+        r = subprocess.run(["git", "-C", str(PORT), "rev-parse", "--short=10", "HEAD"], stdout=subprocess.PIPE, text=True)
+        v = "0.0.0+" + (r.stdout.strip() or "unknown")
+    if not re.fullmatch(r"[0-9A-Za-z.+-]+", v):
+        die(f"release version {v!r}: only letters, digits and . + -")
+    return v
+
+
 def git_rev(path):
     r = subprocess.run(["git", "-C", str(path), "rev-parse", "--short", "HEAD"], stdout=subprocess.PIPE, text=True)
     d = subprocess.run(["git", "-C", str(path), "status", "--porcelain", "--untracked-files=no"], stdout=subprocess.PIPE, text=True)
@@ -1107,14 +1152,26 @@ def main():
     ap.add_argument("--python-archive", help="python-build-standalone archive for the target (install_only_stripped; SHA-256 pinned here)")
     ap.add_argument("--python-licences", help="folder with python-build-standalone's LICENSE.*.txt and tk-9.0.4-license.terms (SHA-256 pinned here)")
     ap.add_argument("--undub-repo", default=str(PORT.parent / "sakura-wars-v-wii-undub"), help="the undub repository (its patcher is vendored)")
-    ap.add_argument("--undub-commit", default="HEAD", help="the commit of the undub repository to take the patcher from")
+    ap.add_argument("--undub-commit", default=None, help="the commit of the undub repository to take the patcher from")
     ap.add_argument("--appimagetool", help="linux: appimagetool 1.9.1 (appimagetool-x86_64.AppImage; SHA-256 pinned here)")
     ap.add_argument("--appimage-runtime", help="linux: the AppImage type2 runtime 20251108 (runtime-x86_64; SHA-256 pinned here)")
     ap.add_argument("--appimage-runtime-licence", help="linux: that runtime's LICENSE (SHA-256 pinned here)")
     ap.add_argument("--tarball", action="store_true", help="linux: also the folder as a .tar.xz (the AppImage's contents)")
+    ap.add_argument("--zip", action="store_true", help="windows: also the folder as a .zip (the setup program's contents)")
+    ap.add_argument("--release", help="the release version the package is stamped with (default: the pipeline's tag v*, else 0.0.0+<commit>)")
     ap.add_argument("--reuse-payload", help="developer: take payload/ and licences/ from this staged tree of an earlier run (the platform "
                     "part, sources, lists) instead of building them; the installer programs, the GUI and the Python are made new")
+    ap.add_argument("--downloads", help="the folder installer/fetch_deps.py filled: the defaults of --python-archive, "
+                    "--python-licences, --appimagetool, --appimage-runtime(-licence), --llvm-win")
     a = ap.parse_args()
+    if a.downloads:
+        d = Path(a.downloads).resolve()
+        a.python_archive = a.python_archive or str(d / pins.FILES[f"python-{a.target}"][0])
+        a.python_licences = a.python_licences or str(d / "pbs-licences")
+        a.appimagetool = a.appimagetool or str(d / pins.FILES["appimagetool"][0])
+        a.appimage_runtime = a.appimage_runtime or str(d / pins.FILES["appimage-runtime"][0])
+        a.appimage_runtime_licence = a.appimage_runtime_licence or str(d / pins.FILES["appimage-runtime-licence"][0])
+        a.llvm_win = a.llvm_win or str(d / pins.LLVM_WINDOWS_DIR)
     if a.reuse_payload:
         return main_reuse(a)
 
@@ -1134,9 +1191,15 @@ def main():
     log(f"target {a.target}; build dir {b.dir}; decomp {b.decomp} ({git_rev(b.decomp)}); port {git_rev(PORT)}")
     assets_inc = b.decomp / "build/SAKENS/include"
     if not (assets_inc / "assets").is_dir():
-        die(f"{assets_inc}/assets missing (run the decomp's ninja once): needed for the reference build only")
+        die(f"{assets_inc}/assets missing (run the decomp's ninja once, or without the disc installer/placeholder_assets.py): "
+            "needed for the reference build only")
+    placeholder = (assets_inc / "assets" / "PLACEHOLDER.txt").is_file()
+    if placeholder:
+        log("asset includes: PLACEHOLDERS (no dol): the reference game objects are built with zeros; the recorded object hash "
+            "leaves out the units that include them, and assets_sha1 is the constant ASSETS_SHA1")
 
     build_installer(a.target, work, stage, a.xwin)
+    release_version_cached(a)
     stage_docs(stage, payload, a.target, b)
 
     # ---- game sources and flags
@@ -1170,7 +1233,7 @@ def main():
         (payload / "win").mkdir()
         (payload / "win/swv_host_imports.h").write_text("/* placeholder until the reference build */\n")
 
-    builtin = prune_sources(payload, tus, cc_cmd, windows, assets_inc, work)
+    builtin, asset_tus = prune_sources(payload, tus, cc_cmd, windows, assets_inc, work)
     log(f"compiler builtin headers used by the game TUs: {', '.join(builtin)}")
 
     # ---- reference build of the game (not shipped)
@@ -1263,15 +1326,24 @@ def main():
             f.write("\n".join(link) + "\n")
         with open(payload / "preflight.rsp", "w") as f:
             f.write("\n".join(["-m32", "-no-pie", *shared]) + "\n")
+        sdl_shared = any("SDL3" in x for x in shared)
+        if sdl_shared:
+            needs_txt = "SDL 3, zlib, zstd, libpng, FreeType and a 32-bit Vulkan driver"
+            arch, deb, fed = "lib32-sdl3 ", "libsdl3-0:i386 ", "SDL3.i686 "
+        else:  # SDL 3 is linked into the game (release builds, cmake/aurora.cmake); it opens X11 / Wayland / sound itself
+            needs_txt = ("zlib, zstd, libpng, FreeType, a 32-bit Vulkan driver, and the 32-bit X11 or Wayland and\n"
+                         "       sound libraries of the desktop (SDL 3 itself is part of the game)")
+            arch, deb, fed = "lib32-libx11 lib32-libxext lib32-wayland lib32-libpulse ", "libx11-6:i386 libwayland-client0:i386 libpulse0:i386 ", \
+                "libX11.i686 libwayland-client.i686 pulseaudio-libs.i686 "
         (payload / "preflight_help.txt").write_text(
             "       Building needs clang and the 32-bit C/C++ link environment; running needs the 32-bit\n"
-            "       libraries of SDL 3, zlib, zstd, libpng, FreeType and a 32-bit Vulkan driver. Install:\n"
-            "         Arch:           clang lib32-glibc lib32-gcc-libs lib32-sdl3 lib32-zlib lib32-zstd lib32-libpng\n"
+            f"       libraries of {needs_txt}. Install:\n"
+            f"         Arch:           clang lib32-glibc lib32-gcc-libs {arch}lib32-zlib lib32-zstd lib32-libpng\n"
             "                         lib32-freetype2 lib32-vulkan-icd-loader + lib32-vulkan-radeon|-intel|lib32-nvidia-utils\n"
             "         Debian/Ubuntu:  dpkg --add-architecture i386; apt install clang gcc-multilib g++-multilib\n"
-            "                         libsdl3-0:i386 zlib1g:i386 libzstd1:i386 libpng16-16:i386 libfreetype6:i386\n"
+            f"                         {deb}zlib1g:i386 libzstd1:i386 libpng16-16:i386 libfreetype6:i386\n"
             "                         libvulkan1:i386 mesa-vulkan-drivers:i386\n"
-            "         Fedora:         clang glibc-devel.i686 libstdc++-devel.i686 libgcc.i686 SDL3.i686 zlib-ng-compat.i686\n"
+            f"         Fedora:         clang glibc-devel.i686 libstdc++-devel.i686 libgcc.i686 {fed}zlib-ng-compat.i686\n"
             "                         libzstd.i686 libpng.i686 freetype.i686 vulkan-loader.i686 mesa-vulkan-drivers.i686\n"
             "       The complete compiler/linker output is in DEST/.swv-install/build/preflight.log.\n")
         # prove the link with exactly the shipped inputs
@@ -1387,6 +1459,7 @@ def main():
         if wrong:
             die(f"sakurawars5.exe does not export these under their C names: {wrong[:10]}")
         shutil.copy(b.dir / "webgpu_dawn.dll", rt / "webgpu_dawn.dll")
+        check_windows_imports(rt, extra={"swvgame.dll"})
         for junk in (payload / "win").glob("*.exp"):
             junk.unlink()
         # game link, proven here with the cross lld-link and exactly the shipped inputs
@@ -1400,9 +1473,10 @@ def main():
         run(["lld-link", *ref_link], cwd=payload)
         log(f"reference link ok: swvgame.dll {ref_dll.stat().st_size / 1e6:.1f} MB, sakurawars5.exe {(rt / 'sakurawars5.exe').stat().st_size / 1e6:.1f} MB")
         h = hashlib.sha256()
-        for o in ref_objs:
-            h.update(Path(o).read_bytes())
-        log(f"game objects SHA-256 with the cross compiler: {h.hexdigest()}")
+        for i, o in enumerate(ref_objs):
+            if i not in asset_tus:   # (swv-install leaves the same units out: objects_sha256_skip)
+                h.update(Path(o).read_bytes())
+        log(f"game objects SHA-256 with the cross compiler (without the {len(asset_tus)} asset units): {h.hexdigest()}")
         cross_hash = h.hexdigest()
         # bundled toolchain: clang.exe (also the clang-cl driver), lld-link.exe, the builtin headers the game uses
         tc = payload / "toolchain"
@@ -1436,7 +1510,8 @@ def main():
     manifest.update({
         "format": "1", "version": f"port {git_rev(PORT)} / decomp {git_rev(b.decomp)} / {time.strftime('%Y-%m-%d')}",
         "game_id": "SAKENS", "dol_sha1": DOL_SHA1, "retail_list_sha1": RETAIL_LIST_SHA1,
-        "dol_size": str(DOL_SIZE), "assets_sha1": assets_sha1(assets_inc, assets_table(b.decomp)), "allow_modified_dol": "1",
+        "dol_size": str(DOL_SIZE), "assets_sha1": checked_assets_sha1(assets_inc, b.decomp, placeholder), "allow_modified_dol": "1",
+        "objects_sha256_skip": ",".join(str(i) for i in asset_tus),
         "undub_dol_sha1": UNDUB_DOL_SHA1,
         "known_dol." + UNDUB_DOL_SHA1: "the undub's movie-subtitle patch (the PC game has the same routine and draws the subtitles when the data has them)",
         "verify_args": "--null --frames 600", "verify_marker": "Sound Group [0] is loaded.", "verify_timeout": "300",
@@ -1483,13 +1558,24 @@ def main_reuse(a):
 # The Linux installer as an AppImage (docs/installer.md, section 7): as the Sakura Wars 1 port's
 # packaging/build_appimage.py, with its pinned appimagetool and runtime. package.py downloads nothing: the three
 # files are given with --appimagetool, --appimage-runtime, --appimage-runtime-licence and checked here.
-APPIMAGE_NAME = "SakuraWarsV-installer-x86_64.AppImage"
-APPIMAGETOOL = ("appimagetool-1.9.1-x86_64.AppImage", "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
-                "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0")
-APPIMAGE_RUNTIME = ("appimage-runtime-20251108-x86_64", "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64",
-                    "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d")
-APPIMAGE_RUNTIME_LICENCE = ("appimage-runtime-20251108-LICENSE", "https://raw.githubusercontent.com/AppImage/type2-runtime/20251108/LICENSE",
-                            "aa154fc9070614bbe7921f89db11efd1dba7a1f3a41685958110e2230f9c0ca1")
+
+_release = None
+
+
+def release_version_cached(a=None):
+    global _release
+    if _release is None:
+        _release = release_version(a)
+    return _release
+
+
+def artifact_names(release):
+    """the release's files: what the program is (the installer itself is 64-bit; the game it builds is 32-bit)"""
+    return {"linux": f"SakuraWarsV-setup-{release}-x86_64.AppImage", "windows": f"SakuraWarsV-setup-{release}-windows-x64.exe"}
+
+APPIMAGETOOL = pins.FILES["appimagetool"]
+APPIMAGE_RUNTIME = pins.FILES["appimage-runtime"]
+APPIMAGE_RUNTIME_LICENCE = pins.FILES["appimage-runtime-licence"]
 APPIMAGE_ID = "sakura-wars-v-installer"
 APPRUN = """#!/bin/sh
 # The Sakura Wars V PC port installer, packed as an AppImage (made by installer/package.py).
@@ -1504,7 +1590,8 @@ HERE="$APPDIR/opt/swv-installer"
 # a common-key.txt / common-key.bin next to the AppImage file is taken like one next to swv-install
 if [ -n "$APPIMAGE" ]; then
     SWV_KEY_DIR="$(dirname "$APPIMAGE")"
-    export SWV_KEY_DIR
+    SWV_INSTALLER_PROG="$(basename "$APPIMAGE")"
+    export SWV_KEY_DIR SWV_INSTALLER_PROG
 fi
 if [ "$1" = "--gui" ]; then
     shift
@@ -1575,7 +1662,7 @@ def pinned(path, entry, option):
     return path
 
 
-def build_appimage(a, work, stage, name, game_def):
+def build_appimage(a, work, stage, img_name, game_def):
     """dist/SakuraWarsV-installer-x86_64.AppImage: the staged tree under opt/swv-installer of an AppDir, packed
     with appimagetool and the pinned runtime; every check runs again on the AppDir and on the unpacked result."""
     tool = pinned(a.appimagetool, APPIMAGETOOL, "--appimagetool")
@@ -1599,7 +1686,7 @@ def build_appimage(a, work, stage, name, game_def):
     check_no_build_paths(appdir)
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    img = out / APPIMAGE_NAME
+    img = out / img_name
     img.unlink(missing_ok=True)
     tool.chmod(0o755)
     # appimagetool runs extracted (no FUSE needed here); its copy goes into the work folder, not /tmp
@@ -1621,6 +1708,7 @@ def build_appimage(a, work, stage, name, game_def):
     check_no_game_content(root, game_def, False, allowed=icon)
     check_no_common_key([root, img], work)
     check_no_build_paths(root)
+    check_no_build_paths_file(img)
     r = subprocess.run([str(img), "--help"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                        env={**os.environ, "APPIMAGE_EXTRACT_AND_RUN": "1", "TMPDIR": str(tmp)})
     if r.returncode != 0 or "swv-install" not in r.stdout:
@@ -1630,24 +1718,138 @@ def build_appimage(a, work, stage, name, game_def):
     log(f"artifact: {img} ({img.stat().st_size / 1e6:.1f} MB; its unpacked contents passed the same checks; --help runs)")
 
 
+# ---------------------------------------------------------------------------------------------------------
+# The Windows installer as one program (docs/installer.md, "The Windows package: one program"): the launcher
+# installer/win/setup_launcher.c, then every file of the staged folder compressed on its own (raw deflate, or stored
+# when that is not smaller), then the index (per file: path, offset, sizes, flags, SHA-256), then a 128-byte trailer.
+SFX_MAGIC = b"SWVSFX01"
+
+
+def build_launcher(a, work):
+    xwin = a.xwin
+    inc = [f"/imsvc{xwin}/crt/include", f"/imsvc{xwin}/sdk/include/ucrt", f"/imsvc{xwin}/sdk/include/um", f"/imsvc{xwin}/sdk/include/shared"]
+    lib = [f"/libpath:{xwin}/crt/lib/x86", f"/libpath:{xwin}/sdk/lib/um/x86", f"/libpath:{xwin}/sdk/lib/ucrt/x86"]
+    objdir = work / "launcher-obj"
+    objdir.mkdir(parents=True, exist_ok=True)
+    run(["clang-cl", "--target=i686-pc-windows-msvc", "/nologo", "/O2", "/MT", "/W3", "/D_CRT_SECURE_NO_WARNINGS", "/DUNICODE", "/D_UNICODE",
+         f"/clang:-ffile-prefix-map={PORT}=.", *inc, f"/Fo{objdir}/", "/c", INST / "win/setup_launcher.c", INST / "src/crypto.c"])
+    exe = work / "setup_launcher.exe"
+    run(["lld-link", "/nologo", f"/out:{exe}", "/subsystem:console", "/machine:x86", "/Brepro", *lib, objdir / "setup_launcher.obj",
+         objdir / "crypto.obj", "kernel32.lib", "user32.lib", "shell32.lib", "ole32.lib"])
+    return exe
+
+
+def build_sfx(launcher, stage, out):
+    import struct
+    import zlib
+    files = sorted(p for p in stage.rglob("*") if p.is_file())
+
+    def pack(p):
+        raw = p.read_bytes()
+        c = zlib.compressobj(9, zlib.DEFLATED, -15)
+        comp = c.compress(raw) + c.flush()
+        return (raw, comp, 0) if len(comp) < len(raw) else (raw, raw, 1)
+    index = bytearray()
+    total = 0
+    with open(out, "wb") as f, concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+        f.write(Path(launcher).read_bytes())
+        base = f.tell()
+        for p, (raw, comp, flags) in zip(files, ex.map(pack, files)):
+            rel = p.relative_to(stage).as_posix().encode("utf-8")
+            off = f.tell() - base
+            f.write(comp)
+            index += struct.pack("<I", len(rel)) + rel + struct.pack("<QQQI", off, len(comp), len(raw), flags) + hashlib.sha256(raw).digest()
+            total += len(raw)
+        ioff = f.tell() - base
+        f.write(index)
+        trailer = SFX_MAGIC + struct.pack("<QQQQII", base, ioff, len(index), total, len(files), 1) + hashlib.sha256(index).digest()
+        f.write(trailer.ljust(128, b"\0"))
+    return len(files), total
+
+
+def unpack_sfx(exe, dest):
+    """what the launcher does, in Python: every file out of the program into dest, each checked by its SHA-256"""
+    import struct
+    import zlib
+    data = Path(exe).read_bytes()
+    t = data[-128:]
+    if t[:8] != SFX_MAGIC:
+        die(f"{exe}: no package trailer")
+    base, ioff, isize, total, count, fmt = struct.unpack_from("<QQQQII", t, 8)
+    index = data[base + ioff:base + ioff + isize]
+    if hashlib.sha256(index).digest() != t[48:80]:
+        die(f"{exe}: index SHA-256 mismatch")
+    pos = 0
+    for _ in range(count):
+        (n,) = struct.unpack_from("<I", index, pos)
+        rel = index[pos + 4:pos + 4 + n].decode("utf-8")
+        off, csize, usize, flags = struct.unpack_from("<QQQI", index, pos + 4 + n)
+        sha = index[pos + 4 + n + 28:pos + 4 + n + 60]
+        pos += 4 + n + 60
+        comp = data[base + off:base + off + csize]
+        raw = comp if flags & 1 else zlib.decompress(comp, -15)
+        if len(raw) != usize or hashlib.sha256(raw).digest() != sha:
+            die(f"{exe}: {rel} does not unpack to its SHA-256")
+        out = dest / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(raw)
+    return count, total
+
+
+def build_windows_exe(a, work, stage, exe_name, game_def):
+    """dist/SakuraWarsV-setup-VERSION-windows-x64.exe; every check runs again on what it unpacks to"""
+    launcher = build_launcher(a, work)
+    out = Path(a.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    exe = out / exe_name
+    exe.unlink(missing_ok=True)
+    t0 = time.time()
+    n, total = build_sfx(launcher, stage, exe)
+    log(f"one program: {n} files, {total / 1e6:.1f} MB packed into {exe.stat().st_size / 1e6:.1f} MB in {time.time() - t0:.0f} s")
+    check = work / "sfx-check"
+    if check.exists():
+        shutil.rmtree(check)
+    unpack_sfx(exe, check)
+    a_files = sorted(p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file())
+    b_files = sorted(p.relative_to(check).as_posix() for p in check.rglob("*") if p.is_file())
+    if a_files != b_files:
+        die(f"{exe.name} does not unpack to the staged folder")
+    check_no_game_content(check, game_def, True)
+    check_no_common_key([check, exe], work)
+    check_no_build_paths(check)
+    check_no_build_paths_file(exe)
+    shutil.rmtree(check)
+    log(f"artifact: {exe} ({exe.stat().st_size / 1e6:.1f} MB; its unpacked contents passed the same checks)")
+
+
+def check_no_build_paths_file(path):
+    """the home directory / user-name check on one file as it is (the checks of a folder look at what it unpacks to)"""
+    data = Path(path).read_bytes()
+    for what, rx in build_identity():
+        if rx.search(data):
+            die(f"{path} contains {what}")
+
+
 def write_sha256sums(out):
     """dist/SHA256SUMS: the SHA-256 of every installer artifact in the folder (sha256sum format), published with a
     release so that a download can be checked"""
     out = Path(out)
-    files = sorted(p for p in out.glob("SakuraWarsV-installer-*") if p.is_file())
+    files = sorted(p for p in out.glob("SakuraWarsV-setup-*") if p.is_file())
     (out / "SHA256SUMS").write_text("".join(f"{sha256_file(p)}  {p.name}\n" for p in files))
     log(f"{out / 'SHA256SUMS'}: {', '.join(p.name for p in files)}")
 
 
 def finish_artifact(a, windows, work, stage, payload, name, manifest, game_def):
     """the GUI, the lists, the README, the checks, the archive"""
+    manifest["release"] = release_version_cached(a)
+    names = artifact_names(manifest["release"])
     if not a.no_gui:
         manifest.update(stage_gui(stage, payload, a.target, a, work))
     if not windows and not a.no_archive:
         lic = pinned(a.appimage_runtime_licence, APPIMAGE_RUNTIME_LICENCE, "--appimage-runtime-licence")
         (stage / "licences" / "LICENSE-AppImage-runtime.txt").write_text(
             "The AppImage runtime (https://github.com/AppImage/type2-runtime, release 20251108) is the start of the file\n"
-            f"{APPIMAGE_NAME}: it mounts (or unpacks) the rest and starts AppRun. Its licence, which also names what is\n"
+            f"{names['linux']}: it mounts (or unpacks) the rest and starts AppRun. Its licence, which also names what is\n"
             "linked into it:\n\n" + lic.read_text(errors="replace"))
     with open(payload / "manifest.txt", "w", newline="\n") as f:
         for k, v in manifest.items():
@@ -1655,7 +1857,7 @@ def finish_artifact(a, windows, work, stage, payload, name, manifest, game_def):
     needs, how, inside = readme_parts(windows)
     if a.no_gui:
         how = how.split("\n\n")[-1] if not windows else how
-    readme = README_INSTALLER.format(target="Windows" if windows else "Linux", needs=needs, how=how, inside=inside,
+    readme = README_INSTALLER.format(release=manifest["release"], target="Windows" if windows else "Linux", needs=needs, how=how, inside=inside,
                                      status=(" The Windows installer and game have so far only been run under Wine on\nLinux, "
                                              "never on a real Windows PC." if windows else ""),
                                      time=("Measured on the development machine (16 threads, NVMe): " +
@@ -1669,8 +1871,10 @@ def finish_artifact(a, windows, work, stage, payload, name, manifest, game_def):
     tree_listing(stage)
 
     if not a.no_archive and not windows:
-        build_appimage(a, work, stage, name, game_def)
-    if not a.no_archive and (windows or a.tarball):
+        build_appimage(a, work, stage, names["linux"], game_def)
+    if not a.no_archive and windows:
+        build_windows_exe(a, work, stage, names["windows"], game_def)
+    if not a.no_archive and ((windows and a.zip) or (not windows and a.tarball)):
         out = Path(a.out)
         out.mkdir(parents=True, exist_ok=True)
         if windows:

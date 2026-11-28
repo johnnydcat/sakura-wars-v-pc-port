@@ -49,6 +49,7 @@ int plat_pick_dir(const char* title, char* out, size_t n);
 void plat_default_dest(char* out, size_t n);
 int plat_stdin_is_terminal(void);          // 1 if a person can be asked on stdin
 void plat_stdin_echo(int on);              // terminal echo of typed input off/on (for the key prompt)
+const char* plat_getenv(const char* name);  // UTF-8 (on Windows from the wide environment); NULL if not set
 void plat_unsetenv(const char* name);      // removes a variable from this process's environment (and its children's)
 int plat_started_from_gui(void); // Windows: own console (double-clicked): keep the window open at the end
 #endif

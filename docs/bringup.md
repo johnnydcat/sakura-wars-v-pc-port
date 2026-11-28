@@ -55,6 +55,7 @@ something, the later section is right. The current state of the whole game is th
 - [Session 18 — font](#session-18--font): sharp text edges above 1x (deviation 11): shader edge on the font's alpha, outline copies joined; setting "Text edges"
 - [Session 18 — gui](#session-18--gui): the installer's window (tkinter wizard around `swv-install --porcelain`), the undub made from the PS2 discs into the overlay (= the image's overlay, file for file), added later or removed; Python bundled per platform
 - [Session 19 — walk](#session-19--walk): "free movement is locked to 8 directions": the Wii walks the same way (the game's own per-axis dead zone), no port bug; Dolphin and PC tables, the walk probe; then (owner's decision) the "Map walking: Free" setting, default on (deviation 12), and a round Standard stick dead zone
+- [Session 20 — release](#session-20--release): the Windows installer as one program (own self-extracting launcher), the release pipeline (`.gitlab-ci.yml`, `tools/ci_build.sh`), packaging from a clean clone without any game file (placeholder asset includes), static SDL 3 on Linux, version stamps
 
 ## Build and run
 
@@ -3253,3 +3254,48 @@ Keyboard W A S D: digital, unchanged (8 directions).
 
 **Not tested:** a physical controller; the Free & Easy Day theatre itself (same code); a doorway in the strict
 sense (passages between areas were walked by the autoplay; the circle runs hit walls, not a door frame).
+
+## Session 20 — release
+
+Owner requests: "make it so the Windows package is a plain exe instead of the zip, like the Sakura Wars 1 PC port"
+and "make it so that the installer will build in the repo on a pipeline to create releases". Design and use:
+[installer.md](installer.md), "The Windows package: one program"; [release.md](release.md).
+
+- **One Windows program**: `SakuraWarsV-setup-VERSION-windows-x64.exe` (99.5 MB): `installer/win/setup_launcher.c`
+  + the staged folder, each file raw-deflated, an index with per-file SHA-256, a trailer. Our own inflate
+  (`installer/win/inflate.h`). Unpacked once to `%LOCALAPPDATA%\SakuraWarsV-installer\<build id>`; later starts
+  check sizes and repair; no arguments = the window, arguments = `swv-install`; `--setup-info/-clean/-extract`.
+  `package.py` unpacks the result again in Python and checks it like the folder.
+- **Pipeline**: `checks` on every push (byte-compile, `bash -n`, `keyscan.py tree`, `installer/tests/selftest.py`);
+  on a protected `v*` tag or a web pipeline `linux` / `windows` (`tools/ci_build.sh`), `sums`, then on a tag
+  `upload` (generic package registry) and `release` (glab). Pins in `installer/pins.py` (decomp `9802fa8b02`,
+  undub `b91202bb`, every downloaded file by SHA-256; `installer/fetch_deps.py`), Arch image by digest, packages
+  from the Arch Linux Archive of 2026-11-22.
+- **Without the game**: `installer/placeholder_assets.py` writes zero asset includes; `ASSETS_SHA1` is a constant;
+  the object hash leaves out the two asset units (`objects_sha256_skip`). With placeholders the Windows reference
+  hash is `1c84b68d…`, the same as from the developer's build with the real includes, and a Wine installation from
+  the fresh-clone package reports "bit-identical".
+- **Fresh-clone proof** (port `main` 02d5426 cloned from GitLab + this change applied; decomp from its pinned commit;
+  `env -i` with PATH/HOME/LANG only; the declared downloads; Windows with the existing xwin splat): Linux 5 min 13 s
+  build + 53 s packaging, Windows 6 min 42 s + 75 s. Linux: the 634 game objects of an installation from the
+  fresh-clone AppImage are identical to those from the normally built AppImage; `payload/src`, `tus.txt`, the flags
+  and the manifest's game entries are identical; the game runs the same (frames 300-1200 and 2100 pixel-identical,
+  the rest the same scenes in another animation phase, as in earlier comparisons).
+- **Found by the clean build**: on a *first* configure aurora builds zlib and libpng shared on Windows
+  (`BUILD_SHARED_LIBS` not yet defined), so the fresh exe needed `libpng16.dll` and the installed game did not start
+  (0xC0000135). The developer's build directory had been reconfigured and never showed it. Fixed in
+  `cmake/aurora.cmake`; `package.py` now fails when a shipped Windows program imports a DLL that is neither
+  Windows' nor shipped. Also: static SDL 3 needs glibc-2.38 names (`strlcpy` & co., `__isoc23_wcstol`), now in
+  `installer/linux/glibc_compat.c`; and `swv-install` reads `SWV_KEY_DIR` / `TEMP` from the wide environment
+  (a non-ASCII folder lost them).
+- **SDL 3** is linked statically into the Linux platform part in release builds (built without libdecor: no 32-bit
+  libdecor on the build machine). The installed game needs no SDL 3 package.
+- **Versions**: `--release` / the tag's version / `0.0.0+<commit>`: file names, `swv-install --version`, the window's
+  title, the README, `installed_with=` in the ini, `release=` in `installed.txt`.
+- Wine tests (private prefix, own weston; the program in a folder named `Setup Ordner äöü`): first start unpacks
+  (~9 s) and the GUI tour; US installation (bit-identical, test run passed, start-menu entry); the undub from the
+  discs added; cached starts 0.2 s; 15 files deleted from the cache repaired; two instances at once (one rename
+  wins); `--setup-clean`; a wrong `common-key.txt` next to the program is found. Under Wine started from a Unix
+  shell the program believes it has a console of its own and asks for Enter at the end of a command-line run.
+- Not exercised: a GitLab runner (images, caches, job token, upload, release), xwin's licence step, real Windows
+  (SmartScreen, antivirus, the console when double-clicked), a non-ASCII user profile folder, another distribution.

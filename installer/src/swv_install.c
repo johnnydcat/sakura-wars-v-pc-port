@@ -236,7 +236,7 @@ static struct {
   int have_key_text, key_stdin;
   int jobs, force, keep_build, no_verify, check_only, yes;
   // front ends and the version add-ons (docs/installer.md, section 7)
-  int header_only, check_key, check_tools, status, remove_version;
+  int header_only, check_key, check_tools, status, remove_version, show_version;
   const char *ps2_disc, *jpn_disc, *python, *start_version, *cancel_file;
 } opt;
 
@@ -287,7 +287,8 @@ static void usage(void) {
     "  --check-tools    only check the build tools and libraries (Linux)\n"
     "  --common-key-stdin           read the key (32 hex digits) as the first line of standard input\n"
     "  --cancel-file PATH           stop (resumably) as soon as this file exists; exit code 3\n"
-    "  --python PROGRAM the Python for --ps2-disc (default: the one bundled with the installer)\n\n"
+    "  --python PROGRAM the Python for --ps2-disc (default: the one bundled with the installer)\n"
+    "  --version        print the installer's release and exit\n\n"
     "Run without --disc to be asked for the image. Re-running continues an interrupted installation.\n"
     "To uninstall, delete the folder; save games are stored elsewhere (see README.txt in the folder).\n\n"
     "The Wii common key: a disc image is encrypted, and reading it needs the 16-byte key that every Wii console\n"
@@ -341,6 +342,7 @@ static void parse_args(int argc, char** argv) {
     else if (!strcmp(a, "--common-key-stdin")) opt.key_stdin = 1;
     else if (!strcmp(a, "--yes") || !strcmp(a, "-y")) opt.yes = 1;
     else if (!strcmp(a, "--help") || !strcmp(a, "-h") || !strcmp(a, "/?")) { usage(); exit(0); }
+    else if (!strcmp(a, "--version")) opt.show_version = 1;
     else if (a[0] != '-' && !opt.disc) opt.disc = a; // an image dropped onto the program
     else { if (!g_porcelain) usage(); DIE("usage", "unknown option %s", a); }
 #undef VAL
@@ -482,7 +484,7 @@ static const char* get_common_key_once(uint8_t key[16]) {
   static const char* const names[] = {KEY_FILE_BIN, KEY_FILE_TXT};
   // also the folder of the AppImage the installer is packed in (its AppRun sets SWV_KEY_DIR: the program itself
   // lives in a read-only mount, where no file can be put next to it)
-  const char* kd = getenv("SWV_KEY_DIR");
+  const char* kd = plat_getenv("SWV_KEY_DIR");
   for (int i = 0; i < 4; i++) {
     if (i >= 2 && (!kd || !*kd)) break;
     join(p, sizeof p, i < 2 ? dir : kd, names[i % 2]);
@@ -1266,10 +1268,25 @@ static void compile_all(const char* payload, const char* build, const char* inc_
   *out_n = n;
 }
 
+// SHA-256 over the game objects, except the translation units named in the manifest's objects_sha256_skip (their
+// index in tus.txt, comma separated): the ones that #include the asset data taken from the player's main.dol. The
+// packager may have built its reference without that data (a release pipeline has no disc), so the hash covers
+// the rest, and assets_sha1 has already checked the dol bytes those units are built from.
+static int skip_tu(int i) {
+  const char* s = mf("objects_sha256_skip", "");
+  while (*s) {
+    if (atoi(s) == i) return 1;
+    s = strchr(s, ',');
+    if (!s) break;
+    s++;
+  }
+  return 0;
+}
 static void objects_hash(tu* tus, int n, char out[65]) {
   sha256_ctx c;
   sha256_init(&c);
   for (int i = 0; i < n; i++) {
+    if (skip_tu(i)) continue;
     size_t len;
     FILE* f = plat_fopen(tus[i].obj, "rb");
     if (!f) die("cannot read %s", tus[i].obj);
@@ -1370,7 +1387,7 @@ static void write_ini(const char* dest, const char* data_root, const char* data_
   char* text = (char*)malloc(cap);
   join(ini, sizeof ini, dest, "sakurawars5.ini");
   char* old = read_text(ini, NULL);
-  int n = snprintf(text, cap, "data=%s\ndata_version=%s\n", data_root, data_version);
+  int n = snprintf(text, cap, "data=%s\ndata_version=%s\ninstalled_with=%s\n", data_root, data_version, mf("release", "0.0.0"));
   if (overlay && *overlay) n += snprintf(text + n, cap - (size_t)n, "overlay=%s\n", overlay);
   if (start_version && *start_version) n += snprintf(text + n, cap - (size_t)n, "game_version=%s\n", start_version);
   if (old) {
@@ -1378,6 +1395,7 @@ static void write_ini(const char* dest, const char* data_root, const char* data_
     int nl = split_lines(old, &lines);
     for (int i = 0; i < nl; i++)
       if (strncmp(lines[i], "data=", 5) != 0 && strncmp(lines[i], "data_version=", 13) != 0 && strncmp(lines[i], "overlay=", 8) != 0 &&
+          strncmp(lines[i], "installed_with=", 15) != 0 &&
           !(start_version && !strncmp(lines[i], "game_version=", 13)) && (size_t)n + strlen(lines[i]) + 2 < cap)
         n += snprintf(text + n, cap - (size_t)n, "%s\n", lines[i]);
     free(lines);
@@ -1463,8 +1481,8 @@ static void write_installed(const char* state, const char* objects_hash) {
   join(p, sizeof p, state, INSTALLED_FILE);
   FILE* f = plat_fopen(p, "wb");
   if (!f) return;
-  fprintf(f, "# written by swv-install when the program in this folder was built\npayload=%s\nexe=%s\nobjects_sha256=%s\ninstaller=%s\n",
-          mf("version", "?"), mf("exe_name", "sakurawars5"), objects_hash, VERSION);
+  fprintf(f, "# written by swv-install when the program in this folder was built\npayload=%s\nexe=%s\nobjects_sha256=%s\ninstaller=%s\nrelease=%s\n",
+          mf("version", "?"), mf("exe_name", "sakurawars5"), objects_hash, VERSION, mf("release", "0.0.0"));
   fclose(f);
 }
 static char* installed_get(const char* dest, const char* key) {
@@ -1609,9 +1627,9 @@ static void do_remove_version(const char* dest) {
 
 // --check-tools: the Linux preflight in a temporary folder
 static void do_check_tools(const char* payload) {
-  const char* t = getenv("TMPDIR");
-  if (!t || !*t) t = getenv("TEMP");
-  if (!t || !*t) t = getenv("TMP");
+  const char* t = plat_getenv("TMPDIR");
+  if (!t || !*t) t = plat_getenv("TEMP");
+  if (!t || !*t) t = plat_getenv("TMP");
 #ifdef _WIN32
   if (!t || !*t) t = ".";
 #else
@@ -1781,14 +1799,20 @@ int main(int argc, char** argv) {
   g_mf_n = split_lines(mtext, &g_mf);
   snprintf(g_payload, sizeof g_payload, "%s", payload);
 
+  if (opt.show_version) {
+    printf("Sakura Wars V PC port installer %s (swv-install protocol %s; %s; payload %s)\n", mf("release", "0.0.0"), VERSION,
+           mf("target", "?"), mf("version", "?"));
+    finish(0);
+  }
   if (g_porcelain) {
     json_begin("start");
+    json_s("release", mf("release", "0.0.0"));
     json_s("installer", VERSION);
     json_s("target", mf("target", "?"));
     json_s("payload", mf("version", "?"));
     json_end();
   } else {
-    printf("Sakura Wars V: So Long, My Love -- PC port installer (%s, payload %s)\n", mf("target", "?"), mf("version", "?"));
+    printf("Sakura Wars V: So Long, My Love -- PC port installer %s (%s, payload %s)\n", mf("release", "0.0.0"), mf("target", "?"), mf("version", "?"));
     printf("This builds the game on your computer from your own Wii disc image. Nothing is downloaded.\n");
   }
 
@@ -2099,7 +2123,9 @@ int main(int argc, char** argv) {
     const char* want_oh = mf("objects_sha256", "");
     if (g_log) fprintf(g_log, "game objects SHA-256: %s\n", oh);
     if (*want_oh && !opt.cc) {
-      if (!strcmp(want_oh, oh)) say("  the compiled game code is bit-identical to the tested build (SHA-256 %.16s...)", oh);
+      if (!strcmp(want_oh, oh))
+        say("  the compiled game code is bit-identical to the tested build (SHA-256 %.16s...%s)", oh,
+            *mf("objects_sha256_skip", "") ? "; the units built from main.dol's data are checked through the dol" : "");
       else say("  WARNING: the compiled game code differs from the tested build.\n           expected %s\n           got      %s", want_oh, oh);
     } else {
       say("  game objects SHA-256 %s", oh);

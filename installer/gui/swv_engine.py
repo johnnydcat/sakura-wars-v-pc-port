@@ -31,6 +31,17 @@ class Engine:
     def available(self):
         return self.exe.is_file()
 
+    def release(self):
+        """the installer's release (release= in the payload's manifest.txt), "" if it does not say"""
+        manifest = (self.payload or self.exe.parent / "payload") / "manifest.txt"
+        try:
+            for line in manifest.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("release="):
+                    return line[8:].strip()
+        except OSError:
+            pass
+        return ""
+
     def command(self, args):
         cmd = [str(self.exe)]
         if self.payload:

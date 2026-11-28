@@ -40,6 +40,18 @@ if (WIN32)
   # SDL3.dll imports VCRUNTIME140.dll, i.e. needs the VC++ x86 redistributable on the user's machine.)
   set(AURORA_SDL3_PROVIDER vendor CACHE STRING "")
   set(AURORA_SDL3_LINKAGE static CACHE STRING "")
+  # aurora builds zlib and libpng shared on Windows when BUILD_SHARED_LIBS is not defined yet, which is the case in
+  # a first configure only (a later one finds BUILD_SHARED_LIBS=OFF in the cache): a fresh build directory then made
+  # an exe that needs libpng16.dll (found by the release pipeline's clean build, session 20). Defined here, so the
+  # first configure is like every later one: zlib and libpng static, only webgpu_dawn.dll next to the exe.
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "")
+elseif (SWV_RELEASE_BUILD)
+  # Release builds (tools/build_release.sh, the release pipeline): SDL3 from source (aurora's pinned tag), linked
+  # statically into the platform part, so that the installed game does not need the distribution's 32-bit SDL3,
+  # which Debian 12 and Ubuntu 22.04 / 24.04 do not have at all (docs/release.md, "Linux: SDL3"). SDL loads X11,
+  # Wayland, the audio servers and Vulkan with dlopen, so the game still runs on whatever the desktop has.
+  set(AURORA_SDL3_PROVIDER vendor CACHE STRING "")
+  set(AURORA_SDL3_LINKAGE static CACHE STRING "")
 else ()
   set(AURORA_SDL3_PROVIDER system CACHE STRING "")  # lib32-sdl3 (shared only)
   set(AURORA_SDL3_LINKAGE shared CACHE STRING "")
