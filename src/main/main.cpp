@@ -1030,3 +1030,13 @@ int main(int argc, char** argv) {
   std::fprintf(stderr, "[boot] the game's main returned %d\n", rc);
   exit_now(rc);
 }
+
+// The game's wrist-strap screen (SysStrap, decomp text_800E0908.cpp) asks this once it has loaded its pictures.
+// The port does not show the screen (docs/deviations/README.md); SWV_STRAP_SCREEN=1 shows it as the Wii does.
+extern "C" int swv_pc_skip_strap_screen(void) {
+  static const int skip = [] {
+    const char* e = std::getenv("SWV_STRAP_SCREEN");
+    return (e != nullptr && std::atoi(e) != 0) ? 0 : 1;
+  }();
+  return skip;
+}

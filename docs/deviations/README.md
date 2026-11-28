@@ -17,6 +17,7 @@ Development aids that are off unless asked for (cheats, autoplay, tracing) are i
 | 8 | Volume settings: master, voices, music, sound effects, movies | 100 % each = the original mix | leave them at 100 % |
 | 9 | Two installed game versions (US Wii release / undub) chosen by a setting | the version installed first; a one-image installation has no choice | install one image |
 | 12 | Free (360-degree) walking on the free-movement maps | on | PC settings "Map walking: Original (Wii)", `map_walk=original`, or `SWV_MAP_WALK=original` |
+| 13 | The Wii Remote wrist-strap screen at start-up is not shown | on | `SWV_STRAP_SCREEN=1` |
 | 11 | Above native resolution: the game's text (its font) drawn with sharp edges; the copies that make a text outline joined into one band | on | automatic at 640x480; PC settings "Text edges: Original", or `SWV_TEXT_EDGES=0` |
 
 ## 1. Soft edges on additive glows (`SWV_SOFT_ADDITIVE`)
@@ -272,6 +273,17 @@ W A S D are digital, so they still walk in eight directions. Implemented in the 
 (`AmvPuppet_UpdatePad`, text_801F3EF4.cpp; the pad client keeps each axis's value before the cut,
 text_8037EDD0.cpp) and the setting in `platform/gfx/src/input.cpp`. "Original (Wii)" restores the game's own
 handling exactly; the setting takes effect at once.
+
+## 13. No wrist-strap screen (`SWV_STRAP_SCREEN`)
+
+**Original:** the game starts with Nintendo's safety screen ("Put on and tighten the wrist strap…"), two pictures
+shown in turn for up to 20 seconds; any button skips it after the first second.
+
+**Port:** the screen is not shown: there is no Wii Remote to strap on. The game's start-up task still loads the
+two pictures and then goes straight to its end state without drawing them, so everything after it (the save
+check, the logos) runs as before. Implemented in the decomp under `TARGET_PC` (`SysStrap_Phase2Pre`,
+text_800E0908.cpp), asked from `swv_pc_skip_strap_screen` in `src/main/main.cpp`. `SWV_STRAP_SCREEN=1` shows the
+screen as the Wii does.
 
 ## Not listed: what a PC needs instead of a Wii
 

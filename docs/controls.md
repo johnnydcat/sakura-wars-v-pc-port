@@ -221,6 +221,7 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 | `SWV_SPRITE_CLAMP=0` | only the sprite-edge part of the above off (the picture tiles stay stitched) |
 | `SWV_GAME_VERSION=us\|undub` | as `--game-version` |
 | `SWV_MAP_WALK=free\|original` | map walking on the free-movement maps (default free, 360 degrees; `original` = the Wii's snapping walk). Overrides `map_walk=` of the ini. `docs/deviations/README.md` entry 12 |
+| `SWV_STRAP_SCREEN=1` | show the Wii Remote wrist-strap screen at start-up (the port skips it; deviation 13) |
 | `SWV_WPAD_DEVICE=core\|nunchuk\|classic` | force the emulated device (default: Wii Remote + Nunchuk) |
 | `SWV_LANGUAGE=N` | system language the game is told (default 1 = English); `--lang N` is the same |
 | `SWV_SOUND_MODE=N` | system sound setting the game is told (0 mono, 1 stereo, 2 surround; default 1) |
