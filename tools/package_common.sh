@@ -186,6 +186,7 @@ second. The game is held while it is open. It has:
             resolution, glow edges (soft / as on the Wii), VSync
   Volume    Master, Voices, Music, Sound effects, Movies: 0 to 100 %; 100 % is the game's original level
   Controller  Stick deadzone: Standard, or 0 to 50 % (for sticks that drift), with a live view of the stick
+  Exit game   quits the game after a question (a save that is being written is finished first)
   Game      Game version: "US Wii release" or "Undub" (Japanese voices, the characters' original names and
             subtitled movies, as one package). Both can be chosen only when both were installed: run
             swv-install with the US disc image and with an undub image (in either order, also later). The

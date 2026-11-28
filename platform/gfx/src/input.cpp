@@ -290,6 +290,13 @@ void convert(s32 chan, u8* gameBuf, const KPADStatus* src, s32 n) {
       }
     }
     if (n > 0) {
+      static const bool s_traceGame = [] {
+        const char* t = std::getenv("SWV_TRACE");
+        return t && (std::strstr(t, "input") || std::strstr(t, "all"));
+      }();
+      if (s_traceGame && k0->hold != s_lastHold.load(std::memory_order_relaxed)) {
+        std::fprintf(stderr, "[input] the game is given hold=%04x\n", k0->hold);
+      }
       s_lastHold.store(k0->hold, std::memory_order_relaxed);
     }
   }

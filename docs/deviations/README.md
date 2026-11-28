@@ -11,7 +11,7 @@ Development aids that are off unless asked for (cheats, autoplay, tracing) are i
 | 3 | Event-CG tile sampling inset above native resolution | on | automatic at 640x480 |
 | 4 | Keyboard, mouse and gamepad as one Wii Remote + Nunchuk | on | n/a |
 | 5 | Mod data only: movie subtitles and chunk-alignment repair for the fan undub | automatic, never with retail data | subtitles: none without the undub's program patch; repair: the Wii crashes on that data |
-| 6 | No HOME Button Menu; HOME opens the PC settings | always | n/a |
+| 6 | No HOME Button Menu and no "HOME not available" icon; HOME opens the PC settings | always | n/a |
 | 7 | "PC Settings" screen (HOME, F1) and its label on the game's Options screen | available; changes nothing until used | do not open it; the label cannot be turned off |
 | 10 | Stick dead zone setting | "Standard" = the input handling as before | leave it at Standard |
 | 8 | Volume settings: master, voices, music, sound effects, movies | 100 % each = the original mix | leave them at 100 % |
@@ -108,12 +108,14 @@ triggers, and the repair stays for images made with the first kit.
 **Original:** HOME opens the Wii's HOME Button Menu (return to the Wii Menu, reset, remote settings) and pauses
 the game.
 
-**Port:** there is no such menu. Where the Wii would open it, HOME (a gamepad's Guide button, Backspace) opens
-the port's PC settings screen instead (deviation 7), which also holds the game; the game's preparation for the
-menu (pausing and muting all sound, pointer on) is skipped (`GnkHbm_Calc`, `TARGET_PC`). Where the Wii forbids
-the menu (saving and similar moments) the game shows its "HOME not available" icon, as on the Wii, and the
-screen does not open. The library behind the menu is replaced by stubs (`platform/rvl/src/hbm_stub.c`), which
-are no longer reached. To leave the game, close the window, which takes the game's own power-off path.
+**Port:** there is no such menu. HOME (a gamepad's Guide button, Backspace) opens the port's PC settings screen
+instead (deviation 7), which holds the game and has an "Exit game" button. The game itself no longer reacts to
+the button (`GnkHbm_Calc`, `TARGET_PC`): the preparation for the menu (pausing and muting all sound, pointer
+on) does not run, and the "HOME not available" icon, which the Wii fades in when HOME is pressed during
+movies or saving, is never shown; the screen opens there too. That is safe because the screen only
+stops the game between two frames and cannot leave the game behind its back: exiting goes through the game's
+own shutdown, which waits for a save in progress (`docs/options.md`, "HOME" and "Exit game"). The library
+behind the menu is replaced by stubs (`platform/rvl/src/hbm_stub.c`), which are not reached.
 
 ## 7. PC Settings screen
 
@@ -131,7 +133,8 @@ music and voices go on. Its values are kept in `sakurawars5.ini`. Everything els
 
 Two things are visible without opening it: the label on the game's Options screen, and that the game does not
 advance while the screen is open (there is no such pause on the Wii outside the HOME menu). The game's code has
-two hooks for it (`SysOption_State3` and `GnkHbm_Calc`, `TARGET_PC`).
+two changes for it (`SysOption_State3` calls the port; `GnkHbm_Calc` ignores HOME; `TARGET_PC`). "Exit game" on
+the screen is the window's close button with a question in front.
 
 ## 8. Volume settings
 

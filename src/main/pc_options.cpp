@@ -50,6 +50,11 @@ bool g_waitRelease = false;
 int g_repeat = 0;
 int g_dragRow = -1;
 int g_mouseA = 0, g_releaseCount = 0;
+bool g_confirmExit = false;  // the "Exit the game?" question is showing
+bool g_confirmYes = false;   // its cursor: No (default) or Yes
+bool g_exitNow = false;      // Yes was chosen
+bool g_devClose = false;     // DEV: close at the next pass
+void (*g_exitCb)() = nullptr;
 ImVec2 g_lastMouse{-1, -1};
 std::string g_runningVersion;   // the version this run started with
 
@@ -63,7 +68,7 @@ struct Row {
 };
 enum {
   R_MODE, R_SCALE, R_GLOW, R_VSYNC, R_MASTER, R_VOICE, R_MUSIC, R_SFX, R_MOVIE, R_DEADZONE, R_VERSION, R_DEFAULTS,
-  R_CLOSE, R_COUNT
+  R_CLOSE, R_EXIT, R_COUNT
 };
 const Row kRows[R_COUNT] = {
     {"Display", "Display mode", CHOICE, R_MODE,
@@ -91,6 +96,9 @@ const Row kRows[R_COUNT] = {
      "Windowed, automatic resolution, soft glow edges, VSync off, every volume at 100 %, standard stick deadzone. "
      "The game version is not changed."},
     {nullptr, "Close", BUTTON, R_CLOSE, "Back to the game. Settings are saved in sakurawars5.ini."},
+    {nullptr, "Exit game", BUTTON, R_EXIT,
+     "Quits the game, after asking. Progress since the last save is lost; a save that is being written is finished "
+     "first."},
 };
 
 ImU32 rgba(int r, int g, int b, int a = 255) { return IM_COL32(r, g, b, a); }
@@ -331,7 +339,7 @@ Layout make_layout() {
     y += L.lh;
   }
   y += 0.25f * L.lh;
-  L.rowY[R_DEFAULTS] = L.rowY[R_CLOSE] = y;
+  L.rowY[R_DEFAULTS] = L.rowY[R_CLOSE] = L.rowY[R_EXIT] = y;
   y += 1.25f * L.lh;
   L.helpY = y;
   L.hintY = y + 3.2f * L.lh;
@@ -339,11 +347,47 @@ Layout make_layout() {
 }
 
 void button_rect(const Layout& L, int id, ImVec2* a, ImVec2* b) {
+  // three buttons side by side, centred: Defaults, Close, Exit game
   const float bw = 10.0f * L.fs * 0.6f + L.pad, gap = L.pad;
-  const float cx = (L.p0.x + L.p1.x) * 0.5f;
-  const float x = id == R_DEFAULTS ? cx - gap * 0.5f - bw : cx + gap * 0.5f;
+  const float x0 = (L.p0.x + L.p1.x) * 0.5f - (3.0f * bw + 2.0f * gap) * 0.5f;
+  const float x = x0 + static_cast<float>(id - R_DEFAULTS) * (bw + gap);
   *a = ImVec2(x, L.rowY[id]);
   *b = ImVec2(x + bw, L.rowY[id] + L.lh);
+}
+
+// The exit question: a box over the middle of the panel with No and Yes.
+void confirm_rects(const Layout& L, ImVec2* box0, ImVec2* box1, ImVec2* no0, ImVec2* no1, ImVec2* yes0, ImVec2* yes1) {
+  const float w = 30.0f * L.fs * 0.6f + 2.0f * L.pad, h = 5.2f * L.lh;
+  const ImVec2 c((L.p0.x + L.p1.x) * 0.5f, (L.p0.y + L.p1.y) * 0.5f);
+  *box0 = ImVec2(std::floor(c.x - w * 0.5f), std::floor(c.y - h * 0.5f));
+  *box1 = ImVec2(box0->x + w, box0->y + h);
+  const float bw = 6.0f * L.fs * 0.6f + L.pad, gap = 2.0f * L.pad, y = box1->y - L.pad - L.lh;
+  *no0 = ImVec2(c.x - gap * 0.5f - bw, y);
+  *no1 = ImVec2(no0->x + bw, y + L.lh);
+  *yes0 = ImVec2(c.x + gap * 0.5f, y);
+  *yes1 = ImVec2(yes0->x + bw, y + L.lh);
+}
+
+void draw_confirm(const Layout& L) {
+  ImDrawList* dl = ImGui::GetForegroundDrawList();
+  ImVec2 b0, b1, n0, n1, y0, y1;
+  confirm_rects(L, &b0, &b1, &n0, &n1, &y0, &y1);
+  dl->AddRectFilled(L.p0, L.p1, rgba(0, 0, 0, 140), L.fs * 0.5f);
+  dl->AddRectFilled(b0, b1, kPanel, L.fs * 0.5f);
+  dl->AddRect(b0, b1, kAccent, L.fs * 0.5f, 0, std::max(1.0f, L.fs / 13.0f));
+  auto centred = [&](float y, ImU32 col, const char* t) {
+    dl->AddText(L.font, L.fs, ImVec2(std::floor((b0.x + b1.x - text_w(L, t)) * 0.5f), std::floor(y)), col, t);
+  };
+  centred(b0.y + L.pad, kAccent, "Exit the game?");
+  centred(b0.y + L.pad + 1.3f * L.lh, kText, "Unsaved progress will be lost.");
+  auto button = [&](const ImVec2& a, const ImVec2& b, const char* t, bool sel) {
+    dl->AddRectFilled(a, b, sel ? kSel : kBarBg, L.fs * 0.3f);
+    dl->AddRect(a, b, sel ? kAccent : kDim, L.fs * 0.3f);
+    dl->AddText(L.font, L.fs, ImVec2(std::floor((a.x + b.x - text_w(L, t)) * 0.5f), std::floor(a.y + (L.lh - L.fs) * 0.5f)),
+                sel ? kAccent : kText, t);
+  };
+  button(n0, n1, "No", !g_confirmYes);
+  button(y0, y1, "Yes", g_confirmYes);
 }
 
 void row_rect(const Layout& L, int id, ImVec2* a, ImVec2* b) {
@@ -518,6 +562,7 @@ void open_now() {
   g_prevHold = 0;
   g_repeat = 0;
   g_lastMouse = ImGui::GetIO().MousePos;  // a pointer that rests over the panel selects nothing until it moves
+  g_confirmExit = false;
   swv_cri_hold_movies(1);
   std::fprintf(stderr, "[settings] PC settings opened\n");
 }
@@ -577,13 +622,39 @@ bool run_open() {
   }
   g_prevHold = hold;
 
+  if (g_confirmExit) {
+    // The exit question takes all input: Left / Right choose, A answers, anything that closes means No.
+    ImVec2 b0, b1, n0, n1, y0, y1;
+    confirm_rects(L, &b0, &b1, &n0, &n1, &y0, &y1);
+    const ImVec2 mp = io.MousePos;
+    const bool mMoved = mp.x != g_lastMouse.x || mp.y != g_lastMouse.y;
+    g_lastMouse = mp;
+    const bool click = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    if (trig & (kLeft | kRight | kUp | kDown)) g_confirmYes = !g_confirmYes;
+    if ((mMoved || click) && inside(mp, n0, n1)) g_confirmYes = false;
+    if ((mMoved || click) && inside(mp, y0, y1)) g_confirmYes = true;
+    const bool answer = (trig & kA) || (click && (inside(mp, n0, n1) || inside(mp, y0, y1)));
+    const bool cancel = (trig & (kB | kMinus | kPlus | kHome)) || (click && !inside(mp, b0, b1));
+    g_justOpened = false;
+    draw(L);
+    draw_confirm(L);
+    if (cancel || (answer && !g_confirmYes)) {
+      g_confirmExit = false;
+      return true;
+    }
+    if (answer) {
+      g_exitNow = true;
+      return false;  // closes the screen; ui_frame then asks the game to shut down
+    }
+    return true;
+  }
   bool close = false;
   if (trig & kUp) g_sel = (g_sel + R_COUNT - 1) % R_COUNT;
   if (trig & kDown) g_sel = (g_sel + 1) % R_COUNT;
   if (trig & (kLeft | kRight)) {
     const int dir = (trig & kRight) ? 1 : -1;
     if (kRows[g_sel].kind == BUTTON) {
-      g_sel = g_sel == R_DEFAULTS ? R_CLOSE : R_DEFAULTS;
+      g_sel = R_DEFAULTS + (g_sel - R_DEFAULTS + dir + 3) % 3;
     } else {
       change(g_sel, dir);
     }
@@ -591,6 +662,9 @@ bool run_open() {
   if (trig & kA) {
     if (g_sel == R_CLOSE) {
       close = true;
+    } else if (g_sel == R_EXIT) {
+      g_confirmExit = true;
+      g_confirmYes = false;
     } else if (g_sel == R_DEFAULTS) {
       defaults();
     } else if (kRows[g_sel].kind == CHOICE) {
@@ -623,6 +697,9 @@ bool run_open() {
     }
     if (i == R_CLOSE) {
       close = true;
+    } else if (i == R_EXIT) {
+      g_confirmExit = true;
+      g_confirmYes = false;
     } else if (i == R_DEFAULTS) {
       defaults();
     } else if (kRows[i].kind == CHOICE) {
@@ -649,6 +726,10 @@ bool run_open() {
   }
   g_justOpened = false;
   draw(L);
+  if (g_confirmExit) {
+    draw_confirm(L);
+    return true;
+  }
   return !close;
 }
 }  // namespace
@@ -671,6 +752,13 @@ void ui_set_enabled(bool on) { g_enabled = on; }
 void ui_set_running_version(const std::string& v) { g_runningVersion = v; }
 bool ui_is_open() { return g_open; }
 void ui_request_toggle() { g_reqToggle = true; }
+void ui_set_exit_callback(void (*fn)()) { g_exitCb = fn; }
+void ui_dev_request_exit() {  // DEV (--save-test exit): as "Exit game" answered with Yes
+  if (g_open) {
+    g_exitNow = true;
+    g_devClose = true;
+  }
+}
 void ui_request_close() { g_reqClose = true; }
 void request_fullscreen_toggle() { g_reqFullscreen = true; }
 
@@ -695,6 +783,14 @@ int ui_frame() {
   } else {
     chord = 0;
   }
+  // HOME (a gamepad's Guide button, Backspace): the game never acts on it on the PC (decomp GnkHbm_Calc), the port
+  // opens its settings with it, wherever the game reads the pad. (While the screen is open it closes it: run_open.)
+  static bool homeWas = false;
+  const bool homeNow = (swv_input_last_hold() & kHome) != 0;
+  if (!g_open && homeNow && !homeWas) {
+    g_reqToggle = true;
+  }
+  homeWas = homeNow;
   const bool toggle = g_reqToggle.exchange(false), esc = g_reqClose.exchange(false);
   if (!g_open) {
     track_window_size();
@@ -708,12 +804,35 @@ int ui_frame() {
     if (!g_open) {
       return 0;
     }
-  } else if (toggle || esc) {
+  } else if (g_confirmExit && (toggle || esc)) {
+    g_confirmExit = false;  // Esc / F1 on the exit question: No
+  } else if ((toggle || esc) && !g_devClose) {
     close_now();
+    return 0;
+  }
+  if (g_devClose) {
+    g_devClose = false;
+    close_now();
+    if (g_exitNow) {
+      g_exitNow = false;
+      save();
+      std::fprintf(stderr, "[settings] Exit game: asking the game to shut down\n");
+      if (g_exitCb) {
+        g_exitCb();
+      }
+    }
     return 0;
   }
   if (!run_open()) {
     close_now();
+    if (g_exitNow) {
+      g_exitNow = false;
+      save();
+      std::fprintf(stderr, "[settings] Exit game: asking the game to shut down\n");
+      if (g_exitCb) {
+        g_exitCb();  // the window-close path: the game's power callback, its own shutdown, then the port's
+      }
+    }
     return 0;
   }
   return 1;
@@ -744,12 +863,4 @@ extern "C" int swv_pc_options_screen(void) {
   const bool down = ImGui::GetCurrentContext() != nullptr &&
                     (ImGui::GetIO().MouseDown[0] || (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK));
   return down && pill_hovered() ? 1 : 0;
-}
-
-// Called by the game where the Wii opens the HOME Button Menu (decomp GnkHbm_Calc, TARGET_PC): HOME was pressed
-// and the game allows the menu at this moment. The PC has no HOME menu; the button opens the PC settings.
-extern "C" void swv_pc_home_button(void) {
-  if (swvpc::g_enabled) {
-    swvpc::ui_request_toggle();
-  }
 }

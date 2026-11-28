@@ -16,6 +16,11 @@ int ui_frame();
 bool ui_is_open();
 // From the key handler (any thread): F1 opens / closes, Esc closes, F11 / Alt+Enter switch the display mode.
 void ui_request_toggle();
+// What "Exit game" calls after the question was answered with Yes and the settings were written: the same thing
+// the window's close button does.
+void ui_set_exit_callback(void (*fn)());
+// DEV (--save-test exit): the open screen closes and exits as if "Exit game" had been confirmed.
+void ui_dev_request_exit();
 void ui_request_close();
 void request_fullscreen_toggle();
 

@@ -70,9 +70,9 @@ The port's own settings (display mode, internal resolution, volumes, game versio
 **PC Settings**: [options.md](options.md) describes it. Open it with **HOME** (a gamepad's Guide button,
 Backspace on the keyboard), with **F1**, by holding both stick buttons of a gamepad for half a second (for
 systems that keep the Guide button to themselves), or from the game's Options screen with Minus or a click on
-the "PC settings" label there. HOME works wherever the Wii would open its HOME menu; where the game forbids
-that (saving), it shows its "not available" icon instead, and F1 still works. The game is held while the
-screen is open. In it: Up / Down select, Left / Right change, A (Space) confirms, B (X), HOME, Esc, F1 close;
+the "PC settings" label there. HOME works everywhere, also in movies and while saving (the Wii's "HOME not
+available" icon is never shown). The game is held while the screen is open. Its "Exit game" button quits the
+game after a question. In it: Up / Down select, Left / Right change, A (Space) confirms, B (X), HOME, Esc, F1 close;
 the mouse works too. **F11** and **Alt+Enter** switch between window and fullscreen at any time. The screen
 also has the gamepad's stick dead zone ("Controller").
 
@@ -174,6 +174,7 @@ asked for. Sources: `src/main/main.cpp` (options, hotkeys), `src/main/dev_cheats
 | `--key F:NAME[:LEN]` | dev: press keyboard key NAME (SDL scancode name; `alt+NAME` holds Alt) from frame F for LEN frames (default 6); repeatable. Cannot drive X (= B), which is read from the keyboard state: use `--input F:b` |
 | `--mouse F:X,Y[:down\|up\|click]` | dev: mouse event at window position X,Y at frame F (without an action: move only); repeatable |
 | `--resize F:WxH` | dev: resize the window at frame F |
+| `--save-test pause\|exit[:N]` | dev: opens the PC settings while the game writes its N-th save of the run (default 1: the creation of the save file at the first boot), then closes them after 3 s (`pause`) or exits the game from there (`exit`) |
 | `--exec F:COMMAND` | dev: run a shell command at frame F and wait for it. Used to capture the window from outside (`import -window ...`): unlike `--screenshot`, such a capture shows the PC settings screen, which is drawn over the game's picture |
 | `--sequence N` | dev: New Game starts game sequence N (2001.. = battles) instead of 1010 |
 | `--autostart [HZ]` | dev: goes through the title without scheduled input (New Game; with a save present, Load Game slot 1), then runs at HZ frames per second if given |

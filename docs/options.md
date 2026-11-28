@@ -18,9 +18,8 @@ stored with its save, as on the Wii.
 The port's settings are a second screen, **PC Settings**. Open it
 
 - with **HOME**: the Guide button of a gamepad, Backspace on the keyboard. The Wii's HOME Button Menu does not
-  exist on the PC, so the button is free; it opens the screen wherever the Wii would open the HOME menu (not in
-  the few moments where the game forbids it, such as while saving: there the game shows its "HOME not
-  available" icon, as on the Wii);
+  exist on the PC, so the button is the port's: it opens the screen anywhere, also where the Wii would refuse
+  the HOME menu (movies, saving);
 - with **F1** at any time;
 - on a gamepad whose Guide button the system keeps for itself (Steam, the Xbox Game Bar): hold **both stick
   buttons** (L3 + R3) for half a second;
@@ -30,6 +29,7 @@ The port's settings are a second screen, **PC Settings**. Open it
 The game is held while the screen is open: nothing moves, timers do not run, movies stop with their sound;
 music and voices that are already playing go on, so a volume change is heard at once. Close it with B (X on the
 keyboard, right mouse button), HOME, Esc, F1, L3 + R3, the "Close" button or a click outside the panel.
+"Exit game" quits the game from here, after a question that has to be answered with Yes.
 
 | Input | Keyboard | Gamepad | Mouse |
 |---|---|---|---|
@@ -42,7 +42,7 @@ keyboard, right mouse button), HOME, Esc, F1, L3 + R3, the "Close" button or a c
 
 | Row | Values | Default | Notes |
 |---|---|---|---|
-| Display mode | Windowed / Fullscreen | Windowed | Fullscreen is a borderless window of the desktop's size; the desktop's resolution is not changed and the picture keeps its 4:3 shape (bars at the sides). **F11** and **Alt+Enter** switch at any time. The window's size is remembered |
+| Display mode | Windowed / Fullscreen | Windowed | Fullscreen is a borderless window of the desktop's size; the desktop's resolution is not changed and the picture keeps its 4:3 shape (bars at the sides). **F11** and **Alt+Enter** (either Alt key, either Enter key) switch at any time; that Enter does not reach the game. The window's size is remembered |
 | Internal resolution | Automatic, 1x … 6x | Automatic | the resolution the game is rendered at before it is scaled to the window, in multiples of 640x480. Automatic: the smallest multiple that covers the picture. 1x is the Wii's ([deviation 2](deviations/README.md)) |
 | Glow edges | Soft / As on the Wii | Soft | [deviation 1](deviations/README.md) |
 | VSync | Off / On | Off | off: the game paces itself at 59.94 frames per second, as before |
@@ -54,6 +54,8 @@ keyboard, right mouse button), HOME, Esc, F1, L3 + R3, the "Close" button or a c
 | Stick deadzone | Standard, 0–50 % | Standard | see "Controller" below. While the row is selected the panel shows the left stick live |
 | Game version | US Wii release / Undub | what was installed first | see below. Takes effect at the next start |
 | Defaults | | | display, volume and controller rows back to the defaults; the game version is left alone |
+| Close | | | back to the game |
+| Exit game | | | asks "Exit the game? Unsaved progress will be lost." (No is selected; Left / Right, A; B or Esc = No), then quits the way closing the window does. A save that is being written is finished first |
 
 100 % is exactly the game's own level: at the defaults the sound output is sample for sample what it was
 before these settings existed. The volumes only turn down.
@@ -167,15 +169,32 @@ game's frame buffer when the screen closes), so the picture behind the panel sta
 
 **HOME.** On the Wii, HOME opens the HOME Button Menu: `GnkHbm_Calc` (decomp `src/auto/homebutton.cpp`) sees the
 button on pad 0, and if the menu is allowed at that moment it pauses and mutes the sound, switches the pointer
-on and runs the menu; if it is forbidden (`GnkHbm_SetIconEnable`: saving and the like) it fades the "HOME not
-available" icon in and out. The port has no HOME menu; until now the stubbed menu "closed" in the same frame,
-so the button did nothing except, as the code reads, a pause and resume of every sound within one frame. Now the allowed case calls
-`swv_pc_home_button()` instead (`TARGET_PC`), which opens the PC settings, and none of the menu's preparation
-runs; the forbidden case and its icon are untouched. So the game itself decides when HOME is available, exactly
-as on the Wii, and nothing else in the game reads the button. Because many systems reserve a gamepad's Guide
-button, there is a second gamepad way: both stick buttons held for 30 frames. Those are bound to "shake" and
-"pointer to the centre", and no screen of this game reads a shake, so the chord has no side effect worth
-avoiding; Plus + Minus was not used because each of them opens a game menu on its own.
+on and runs the menu; if it is forbidden (`GnkHbmDisable` / `GnkHbmBlock`: the save screens set it, and the owner saw it in
+movies) it fades the "HOME not available" icon in and out. On the PC the game no longer acts on the button at
+all: `GnkHbm_Calc` treats it as not pressed (`TARGET_PC`), so neither the menu's preparation nor the icon ever
+starts, and the port reads the button itself (`pc_options.cpp`: the HOME bit of the pad the game reads) and
+opens its screen. The first version of this kept the game's "forbidden" moments and showed the icon there; the
+owner asked for that to go.
+
+Why the Wii forbids the menu there, and why the port does not need to: the HOME menu can leave the game (to
+the Wii Menu, or reset) and needs the disc and the sound system for itself, which must not happen in the
+middle of a save or under a streaming movie. The port's screen does neither. It only stops the game's main
+loop between two frames. A save is a sequence of file operations that each complete inside one call of the
+game (`platform/rvl/src/nand.cpp` is synchronous), so a held game is simply between two of them and carries on
+afterwards; a movie is held with its sound and resumes in step (measured). And leaving the game from the
+screen goes through the game's own shutdown, which waits for a save (below).
+
+Because many systems reserve a gamepad's Guide button, there is a second gamepad way: both stick buttons held
+for 30 frames. Those are bound to "shake" and "pointer to the centre", and no screen of this game reads a
+shake; Plus + Minus was not used because each of them opens a game menu on its own.
+
+**Exit game.** The button asks first ("Exit the game? Unsaved progress will be lost.", No selected), then
+writes the settings file, closes the screen and does what the window's close button does: the game's power
+callback is called, the game notices at its next frame (`GnkCheckShutdown`), prepares the reset and calls
+`OSShutdownSystem`, and the port's exit handler stops the CRI server and the audio device and ends the process
+with status 0. The game itself refuses to shut down while its "no reset now" flag is set, which is exactly
+while it writes a save (`lbl_8056FCE8`, set and cleared around the save in `text_800D1A60.cpp` /
+`text_800D4234.cpp`); so an exit asked for during a save happens when the save is complete.
 
 **Reaching it from the game's Options screen.** One hook in `SysOption_State3` (`TARGET_PC`): each frame the
 screen takes input it calls `swv_pc_options_screen()`. The port then draws its "PC settings" label in the

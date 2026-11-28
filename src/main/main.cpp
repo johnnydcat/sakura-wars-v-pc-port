@@ -54,6 +54,9 @@
 //   --window WxH          DEV: initial window size (default 640x480); the 4:3 picture is letterboxed/pillarboxed
 //   --mouse F:X,Y[:down|up|click]  DEV: mouse event at window position X,Y at frame F (default: move only)
 //   --resize F:WxH        DEV: resize the window at frame F
+//   --save-test pause|exit[:N]  DEV: open the PC settings while the game writes its N-th save of the run (default
+//                         1, which is the creation of the save file at the first boot); close them again after
+//                         3 s, or exit the game from there
 //   --exec F:COMMAND      DEV: run a shell command at frame F and wait for it (e.g. a capture of the window, which
 //                         unlike --screenshot shows the port's settings screen)
 //   --null                Dawn Null backend (no window output)
@@ -87,6 +90,7 @@
 #include <aurora/aurora.h>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_keyboard.h>
+#include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_video.h>
 
 #include "swv/cri.h"
@@ -192,6 +196,10 @@ struct ResizeAt {
   int w, h;
 };
 std::vector<ResizeAt> g_resizes;  // DEV --resize
+// DEV --save-test pause|exit: when the game starts writing a save (its "no reset now" flag goes up), open the PC
+// settings a few frames later; "pause" closes them again after 3 s, "exit" exits as the Exit game button does.
+int g_saveTest = 0;
+int g_saveTestNth = 1;  // which save of the run ("exit:2": the second; the first is the file's creation at boot)
 unsigned g_shotEvery = 0, g_shotFrom = 0;
 std::string g_shotDir;
 unsigned g_maxFrames = 0;
@@ -346,6 +354,7 @@ void dev_hotkeys() {
 }
 
 extern "C" int gGnkSequenceId;
+extern "C" int lbl_8056FCE8;  // decomp text_800117D0.c: reset / shutdown not allowed now (a save is being written)
 extern "C" void GnkSetNextSequence(int);
 extern "C" void GnkChangeSequence(void);
 unsigned g_fastFrom = 0;  // DEV --fast-from F[:HZ]
@@ -495,6 +504,34 @@ void on_present(unsigned frame) {
       SDL_PushEvent(&e);
     }
   }
+  if (g_saveTest) {  // DEV --save-test
+    static int state = 0, count = 0, seen = 0;
+    static bool was = false;
+    const bool rising = lbl_8056FCE8 != 0 && !was;
+    was = lbl_8056FCE8 != 0;
+    if (state == 0 && rising && ++seen == g_saveTestNth) {
+      state = 1;
+      count = 0;
+      std::fprintf(stderr, "[boot] --save-test: a save started at frame %u\n", frame);
+    } else if (state == 1 && ++count == 2) {
+      std::fprintf(stderr, "[boot] --save-test: opening the PC settings at frame %u (save flag %d)\n", frame, lbl_8056FCE8);
+      swvpc::ui_request_toggle();
+      state = 2;
+      count = 0;
+    } else if (state == 2 && ++count == 180) {
+      std::fprintf(stderr, "[boot] --save-test: %s at frame %u (save flag %d)\n", g_saveTest == 2 ? "exit" : "closing", frame,
+                   lbl_8056FCE8);
+      if (g_saveTest == 2) {
+        swvpc::ui_dev_request_exit();
+      } else {
+        swvpc::ui_request_toggle();
+      }
+      state = 3;
+    } else if (state == 3 && lbl_8056FCE8 == 0) {
+      std::fprintf(stderr, "[boot] --save-test: the save finished at frame %u\n", frame);
+      state = 4;
+    }
+  }
   for (const auto& r : g_resizes) {  // DEV --resize: what dragging the window's edge does
     if (frame == abs_frame(r.frame) && aurora_get_window()) {
       SDL_SetWindowSize(aurora_get_window(), r.w, r.h);
@@ -559,6 +596,19 @@ void on_present(unsigned frame) {
 // keyboard state does not): F1 opens / closes the PC settings, Esc closes them, F11 and Alt+Enter switch between
 // window and fullscreen. Called on whichever thread pumps or pushes events: only atomics are touched.
 bool SDLCALL on_sdl_event(void*, SDL_Event* e) {
+  // The Alt keys are followed by their position on the keyboard (scancode), not by the modifier bit of the key
+  // event alone: on many layouts the right Alt key is "AltGr" and sets another bit, and a key event made for a
+  // window that has just regained the focus can come without modifier bits.
+  static std::atomic<bool> altL{false}, altR{false};
+  if (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) {
+    if (e->key.scancode == SDL_SCANCODE_LALT) {
+      altL = e->type == SDL_EVENT_KEY_DOWN;
+    } else if (e->key.scancode == SDL_SCANCODE_RALT) {
+      altR = e->type == SDL_EVENT_KEY_DOWN;
+    }
+  } else if (e->type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+    altL = altR = false;
+  }
   if (e->type != SDL_EVENT_KEY_DOWN || e->key.repeat) {
     return true;
   }
@@ -573,12 +623,30 @@ bool SDLCALL on_sdl_event(void*, SDL_Event* e) {
     swvpc::request_fullscreen_toggle();
     break;
   case SDL_SCANCODE_RETURN:
-  case SDL_SCANCODE_KP_ENTER:
-    if (e->key.mod & SDL_KMOD_ALT) {
-      swvpc::request_fullscreen_toggle();
+  case SDL_SCANCODE_RETURN2:
+  case SDL_SCANCODE_KP_ENTER: {
+    bool alt = (e->key.mod & (SDL_KMOD_ALT | SDL_KMOD_MODE)) != 0 || altL.load() || altR.load();
+    if (!alt) {  // the keyboard as it is now (not for scripted events, which do not change it)
+      const bool* keys = SDL_GetKeyboardState(nullptr);
+      alt = keys != nullptr && (keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT]);
+    }
+    if (alt) {
+      // One switch per press. Changing the window's state can make the system take the keyboard focus away and
+      // give it back; the Enter key that is still held then arrives as a new press and would switch straight
+      // back. So a second Alt+Enter within 0.6 s of the last one is not taken.
+      static std::atomic<Uint64> lastMs{0};
+      const Uint64 now = SDL_GetTicks();
+      const Uint64 last = lastMs.exchange(now);
       swv_input_suppress_until_release();  // Enter is also the game's Plus button: not this press
+      if (last != 0 && now - last < 600) {
+        std::fprintf(stderr, "[boot] Alt+Enter: repeated within %u ms, ignored\n", static_cast<unsigned>(now - last));
+      } else {
+        std::fprintf(stderr, "[boot] Alt+Enter: window / fullscreen\n");
+        swvpc::request_fullscreen_toggle();
+      }
     }
     break;
+  }
   default:
     break;
   }
@@ -644,6 +712,11 @@ int main(int argc, char** argv) {
       g_mouse.push_back({static_cast<unsigned>(std::atoi(v.c_str())), static_cast<float>(std::atof(v.c_str() + c1 + 1)),
                          static_cast<float>(std::atof(v.c_str() + cm + 1)),
                          act == "down" ? 1 : act == "up" ? 2 : act == "click" ? 3 : 0});
+    } else if (a == "--save-test") {
+      const std::string v = next();  // pause|exit[:N]
+      g_saveTest = v.rfind("exit", 0) == 0 ? 2 : 1;
+      const auto c = v.find(':');
+      g_saveTestNth = c == std::string::npos ? 1 : std::atoi(v.c_str() + c + 1);
     } else if (a == "--resize") {
       const std::string v = next();  // F:WxH
       const auto c = v.find(':');
@@ -910,6 +983,7 @@ int main(int argc, char** argv) {
     SDL_AddEventWatch(on_sdl_event, nullptr);
   }
   swvpc::ui_set_enabled(!g_null && info.window != nullptr);
+  swvpc::ui_set_exit_callback(on_window_close);
   swv_gfx_set_ui_callback(swvpc::ui_frame);
 
   // 6. graphics bridge

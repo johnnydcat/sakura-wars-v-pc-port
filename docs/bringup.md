@@ -2222,3 +2222,50 @@ archive (median gain 0.704); back to US release in the screen, restart: movie 1.
 
 `dist/`: the Linux archive was rebuilt after these changes; the Windows archive is from before them (stale).
 
+### Addendum 2: HOME everywhere, Alt+Enter, Exit game
+
+After the owner's test on the real desktop (Guide button, F11, fine stick movement and the version switch
+work there). Decomp `main.dol` SHA-1 unchanged; build-g builds; `abi_check.py --platform`: 0.
+
+**HOME is never refused.** The owner saw the Wii's "HOME not available" icon when pressing HOME in the opening
+movie and wanted that logic gone. `GnkHbm_Calc` now treats HOME as not pressed on the PC (one line,
+`TARGET_PC`), so neither the menu path nor the icon path can start, and the earlier hook (`swv_pc_home_button`)
+is gone; the port reads the HOME bit of the pad the game reads and opens its screen (`pc_options.cpp`,
+`ui_frame`). The flags behind "allowed / forbidden" (`GnkHbmEnable` / `Disable` / `Block`, called from the save
+screens among others) are still set by the game and no longer read by anything that acts.
+Run `e_movie_hold`: Backspace (HOME) 23 s into the opening movie opens the screen; closed 180 frames later, the
+movie's sound resumes 3.008 s later with correlation 1.000 before and after, no icon in the frames
+(`e_movie_hold/m.png`).
+
+**Saving while the screen is open.** NAND operations are synchronous in the port, so the screen can only hold
+the game between two of them. New dev option `--save-test pause|exit[:N]` opens the screen two frames after the
+game raises its "no reset now" flag for the N-th save. `sv_pause` (the intermission save after sequence 1021,
+`SWV_AUTO_SAVE=1`): opened at frame 27797 with the flag up, closed 180 frames later, the save finished 9 frames
+after that, the autoplay went on (`back from Save`, `Resume`). The save file loads: `DataBrokenCheck > OK`, Load
+Game reaches the intermission menu (`sv_load.png`). The same with the very first save of a run (the file's
+creation at boot): `sv_pause_boot`.
+
+**Exit game** (owner request): a third button with a question (No selected). Yes writes the ini, closes the
+screen and calls what the window's close button calls. The game's own shutdown check (`GnkCheckShutdown`) does
+nothing while the "no reset now" flag is up, so an exit during a save waits for it. Runs, each ending with
+`OSShutdownSystem(0)` and exit status 0: title screen (`e1`, with the question answered No first; `e1/m.png`),
+opening movie (`e_movie`), ADV scene (`e_adv`), battle 2001 at the first player turn (`e_bat`), intermission
+save (`sv_exit`: exit asked for at frame 27990 with the flag up, the save finished at 27999, then the
+shutdown; the file loads, `sv_load.png`), and the boot-time save (`sv_exit_boot`, loads).
+
+**Alt+Enter.** Reported as not working on the real desktop (X11, IceWM, US layout) while F11 works. Not
+reproduced: on an Xvfb display with IceWM and real X key events (XTEST: `scripts/xkey.py`; a uinput keyboard
+would have typed into the desktop session, so it was not used), the previous code already switched on Left
+Alt+Enter. IceWM has no binding for it and no input method is running, so the cause on the owner's machine is
+not known. Hardened anyway (`on_sdl_event` in `main.cpp`): Alt is taken from the key event's modifier bits
+(Alt or AltGr), from the Alt keys' own press / release events by position, and from the keyboard state; Enter,
+the second Return code and keypad Enter count; a second Alt+Enter within 0.6 s is ignored (a focus change
+during the switch can deliver the held Enter again, which would switch straight back); a log line
+`[boot] Alt+Enter: window / fullscreen` says that the chord was seen. Run `ak4` (real X events): Left Alt+Enter,
+Right Alt+Enter, Left / Right Alt+keypad Enter and a 1.2 s hold each switch exactly once; with
+`SWV_TRACE=input` (new line `the game is given hold=…`) the game gets Plus only for the plain Enter pressed at
+the end, never for an Alt+Enter. If it still fails on the desktop, the log tells which part: no `Alt+Enter`
+line means the key never arrived.
+
+`dist/`: both archives are from before this addendum (stale).
+
