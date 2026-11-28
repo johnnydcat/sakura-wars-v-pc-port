@@ -166,24 +166,26 @@ The game sees a Wii Remote + Nunchuk. Keyboard, mouse and a gamepad all work at 
   E                                     LB                           C           yell
   Tab                                   Back / View                  Minus       battle turn menu (End Turn)
   Enter                                 Start / Menu                 Plus        system menu
-  Backspace                             Guide                        HOME
+  Backspace                             Guide                        HOME        PC settings (open / close)
   1 / 2                                 X / Y                        1 / 2
   mouse position                        right stick                  pointer
   Q, middle mouse button                left stick click             shake
 
   F7 fast-forward (4x) on/off, F8 screenshot. F5 / F6 / F9 are testing cheats (god mode, attack x10, win battle).
-  F1 PC settings, F11 or Alt+Enter fullscreen / window.
+  F1 PC settings (as HOME; on a gamepad also: hold both stick buttons), F11 or Alt+Enter fullscreen / window.
 
 6. PC settings
 --------------
 The game's own Options screen (main menu > Option, or Plus > Option while playing) has the Wii's options: text
 speed, sound, voice, rumble. The port's settings are a screen of their own, "PC Settings": open it from that
-Options screen with Minus (Tab on the keyboard, Back / View on a gamepad) or a click on the "PC settings"
-label there, or with F1 at any time. The game is held while it is open. It has:
+Options screen with Minus or a click on the "PC settings" label there, or at any time with HOME (the Guide
+button of a gamepad, Backspace on the keyboard), F1, or both stick buttons of a gamepad held for half a
+second. The game is held while it is open. It has:
 
   Display   Windowed / Fullscreen (borderless, the desktop's resolution; also F11 or Alt+Enter), internal
             resolution, glow edges (soft / as on the Wii), VSync
   Volume    Master, Voices, Music, Sound effects, Movies: 0 to 100 %; 100 % is the game's original level
+  Controller  Stick deadzone: Standard, or 0 to 50 % (for sticks that drift), with a live view of the stick
   Game      Game version: "US Wii release" or "Undub" (Japanese voices, the characters' original names and
             subtitled movies, as one package). Both can be chosen only when both were installed: run
             swv-install with the US disc image and with an undub image (in either order, also later). The

@@ -2174,3 +2174,51 @@ only: not run under Wine in this session.
 - A suspended scene ("Discontinue") made with one version and continued with the other.
 - The screen in a window lower than about 420 pixels.
 
+### Addendum: HOME opens the settings, stick dead zone, both versions in the developer build
+
+Three follow-ups from the owner. Decomp `main.dol` SHA-1 unchanged; build-g builds.
+
+**HOME.** What the game did with HOME on the PC, from the code (`GnkHbm_Calc`, decomp `src/auto/homebutton.cpp`):
+with the menu allowed it stops rumble, remembers and mutes the volumes, pauses BGM, voices and sounds, starts
+the menu, and because the stubbed menu reports "closed" at once, undoes all of it in the same call; with the
+menu forbidden (`GnkHbm_SetIconEnable`) it fades the "not available" icon in and out. Nothing else reads the
+button. The allowed case now calls `swv_pc_home_button()` and skips the rest; the forbidden case is untouched.
+Before the game has loaded its HOME menu data (strap screen, first logos) the button does nothing, as before.
+Second gamepad way for systems that keep the Guide button: both stick buttons held for 30 frames
+(`swv_input_stick_clicks_held`). Label on the game's Options screen and the panel footer name HOME / F1.
+Run `h1` (virtual pad, input trace): Guide at frames 700 and 800 (strap screen) reaches the game as HOME
+(`hold=8000`) and nothing opens; Guide at 1500 opens, at 1600 closes; Backspace opens and closes; both stick
+buttons held 0.9 s open, and again close. **Not tested:** a physical controller's Guide button (whether the
+desktop passes it on), and the forbidden case with its icon (not reached in a run).
+
+**Stick dead zone.** Before: aurora cuts each gamepad axis below 8000/32767 (24.4 %) and passes the rest
+unscaled; nothing else on the way to the game; the game's pad client then ignores each axis below 48/128 and
+takes 64/128 as a direction (`IzPadAxis_ToButtons`, set up in `text_800147A0.c`). New setting `stick_deadzone`:
+`standard` (default, nothing changed, aurora's profile not touched) or 0–50 % radial with rescaling on the
+Nunchuk stick, the same percentage per axis on the pointer stick (`platform/gfx/src/input.cpp`). The panel's
+"Controller" row shows the stick live. Run `z1` (virtual pad held at a drift of 0.15 / 0.10; `z1/m.png`):
+Standard → game 0.00 / 0.00; 0 % → the drift passes; 10 % → 0.06 (expected (0.155 - 0.1) / 0.9); 20 % → 0;
+full right at 20 % → 1.00; full diagonal → 0.71 / 0.71; half right → 0.37 (expected 0.375). In that run an axis
+that did not move after the setting changed kept its old result until it moved (aurora evaluates an axis on
+change): noted as a limitation. `SWV_SLIPS_SELFTEST=1` with 30 %: 0 of 96 combinations fail, as before (the
+self-test feeds the game's recognizer directly, so this only shows nothing else broke).
+Battle 2001 by the autoplay (its stick input goes through the dead zone), `--god --attack 10`, 45,000 frames,
+Standard against 30 % (`bzstd`, `bz30`): in both the player unit goes through MYTURN, MOVE, ATK_NORMAL and
+END_TURN and is logged at 5 different positions. That is a coarse check (the autoplay pushes the stick fully);
+fine movement with a dead zone needs a hand on a stick.
+
+**Both versions in the developer build.** The installer was run with `--data` on the extracted retail tree and
+a `--dest` outside the repositories (`<work folder>/undub-overlay`): it wrote the overlay there (326 files
+with the stray shortcut, `docs/installer.md`; 3.8 GB) and nothing into the retail tree. `build-g/sakurawars5.ini`
+(ignored by git) got the three lines `data=`, `data_version=us`, `overlay=`; the settings already in that file
+were kept. `detect_data` now uses `data_version=` / `overlay=` only while the data root in use is the one
+`data=` names, so `--data`, `SWV_DATA` and the copies the `tools/dev_runs` scripts start elsewhere behave as
+before. Checked with a private copy of the binary: started in `build-g` it finds the ini and reports the other
+version as installed; started from the port root (no ini next to the copy) it uses the build's default root
+with one version. With a copy of that ini: Game version → Undub in the screen, restart: `game version: Undub`,
+subtitles on, opening movie correlation 1.000 with the undub track (0.18 retail), voices match the undub
+archive (median gain 0.704); back to US release in the screen, restart: movie 1.000 with the retail track
+(`dev_switch.txt`).
+
+`dist/`: the Linux archive was rebuilt after these changes; the Windows archive is from before them (stale).
+

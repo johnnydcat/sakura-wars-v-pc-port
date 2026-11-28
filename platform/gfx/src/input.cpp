@@ -18,7 +18,11 @@
 //   SWV_WPAD_DEVICE=core|nunchuk|classic forces a device (classic: gamepad only).
 #include "bridge.hpp"
 
+#include <aurora/pad.hpp>
+
 #include <atomic>
+#include <cmath>
+#include <optional>
 
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_joystick.h>
@@ -118,6 +122,72 @@ void apply_device_policy(s32 chan) {
   }
 }
 
+// Stick dead zone of the port's settings (swv_input_set_stick_deadzone). Negative: "standard", nothing is changed
+// here and aurora's own handling stays as it always was (each axis of both sticks is cut below 8000/32767 = 24.4 %,
+// without rescaling). 0..0.5: aurora's cut is switched off for the left stick and the Nunchuk stick gets a radial
+// dead zone with rescaling instead (below the radius: centre; above: the rest of the travel stretched to 0..1, so
+// full deflection stays full and every direction is reachable); the right stick, which moves the pointer, gets
+// the same value as aurora's per-axis cut.
+std::atomic<float> s_deadzone{-1.f};
+float s_dzApplied = -2.f;                       // what aurora's profile was last set for
+aurora::input::SourceId s_dzSource{};
+bool s_dzSourceSet = false;
+std::optional<aurora::pad::ProfileSettings> s_dzOriginal;  // the controller profile's own values, to give back
+std::atomic<float> s_monRawX{0.f}, s_monRawY{0.f}, s_monOutX{0.f}, s_monOutY{0.f};
+
+void sync_aurora_deadzone() {
+  const float dz = s_deadzone.load(std::memory_order_relaxed);
+  const auto source = aurora::pad::port_controller(0);
+  if (dz == s_dzApplied && s_dzSourceSet && source == s_dzSource) {
+    return;
+  }
+  const bool sourceChanged = !s_dzSourceSet || !(source == s_dzSource);
+  if (sourceChanged) {
+    s_dzOriginal.reset();  // another controller: its profile has its own values
+  }
+  s_dzSource = source;
+  s_dzSourceSet = true;
+  s_dzApplied = dz;
+  const auto target = aurora::pad::ProfileTarget::controller(source);
+  const aurora::pad::Profile* prof = aurora::pad::profile(target);
+  if (prof == nullptr) {
+    s_dzSourceSet = false;  // no controller on the port yet: look again at the next read
+    return;
+  }
+  if (!s_dzOriginal) {
+    if (dz < 0.f) {
+      return;  // standard and never changed: leave the profile alone
+    }
+    s_dzOriginal = prof->settings;
+  }
+  aurora::pad::ProfileSettings st = *s_dzOriginal;
+  if (dz >= 0.f) {
+    st.useDeadzones = true;
+    st.leftStickDeadZone = 0.f;
+    st.rightStickDeadZone = dz;
+  }
+  const bool ok = aurora::pad::set_settings(target, st);  // in memory only: the port never saves aurora's profiles
+  std::fprintf(stderr, "[input] stick dead zone: %s (controller profile: left %.3f, right %.3f per axis%s)\n",
+               dz < 0.f ? "standard" : "radial, set in the PC settings", st.leftStickDeadZone, st.rightStickDeadZone,
+               ok ? "" : "; NOT applied");
+}
+
+// The radial dead zone on one stick sample (custom mode only).
+void apply_deadzone(float* x, float* y) {
+  const float dz = s_deadzone.load(std::memory_order_relaxed);
+  if (dz < 0.f) {
+    return;
+  }
+  const float m = std::sqrt(*x * *x + *y * *y);
+  if (m <= dz || m <= 0.f) {
+    *x = *y = 0.f;
+    return;
+  }
+  const float k = std::fmin((m - dz) / (1.f - dz), 1.f) / m;
+  *x *= k;
+  *y *= k;
+}
+
 std::atomic<bool> s_suppress{false};  // swv_input_suppress_until_release
 std::atomic<u32> s_lastHold{0};       // newest hold the game was given (swv_input_last_hold)
 std::atomic<u32> s_inject{0};  // swv_input_inject (boot --input): scripted buttons for automated runs
@@ -155,6 +225,20 @@ void convert(s32 chan, u8* gameBuf, const KPADStatus* src, s32 n) {
       if (k->dev_type == WPAD_DEV_FREESTYLE) {
         k->ex_status.fs.stick.x = s_stickX.load(std::memory_order_relaxed);
         k->ex_status.fs.stick.y = s_stickY.load(std::memory_order_relaxed);
+      }
+    }
+    if (chan == 0) {
+      auto* k = reinterpret_cast<KPADStatus*>(dst);
+      if (k->dev_type == WPAD_DEV_FREESTYLE) {
+        if (i == 0) {
+          s_monRawX.store(k->ex_status.fs.stick.x, std::memory_order_relaxed);
+          s_monRawY.store(k->ex_status.fs.stick.y, std::memory_order_relaxed);
+        }
+        apply_deadzone(&k->ex_status.fs.stick.x, &k->ex_status.fs.stick.y);
+        if (i == 0) {
+          s_monOutX.store(k->ex_status.fs.stick.x, std::memory_order_relaxed);
+          s_monOutY.store(k->ex_status.fs.stick.y, std::memory_order_relaxed);
+        }
       }
     }
     if (chan == 0 && s_ptrOn.load(std::memory_order_relaxed)) {
@@ -213,6 +297,9 @@ void convert(s32 chan, u8* gameBuf, const KPADStatus* src, s32 n) {
 
 s32 read_common(s32 chan, void* samples, u32 count, s32* err) {
   apply_device_policy(chan);
+  if (chan == 0) {
+    sync_aurora_deadzone();
+  }
   if (count == 0) {
     if (err) {
       *err = 0;
@@ -267,6 +354,7 @@ extern "C" unsigned swv_input_poll(float* sx, float* sy) {
   static u32 s_hold = 0;  // the last sample: a read between two samples returns none
   static float s_x = 0.f, s_y = 0.f;
   apply_device_policy(0);
+  sync_aurora_deadzone();
   KPADStatus st[4];
   const s32 n = KPADRead(0, st, 4);
   if (n > 0) {
@@ -274,6 +362,15 @@ extern "C" unsigned swv_input_poll(float* sx, float* sy) {
     const bool fs = st[0].dev_type == WPAD_DEV_FREESTYLE;
     s_x = fs ? st[0].ex_status.fs.stick.x : 0.f;
     s_y = fs ? st[0].ex_status.fs.stick.y : 0.f;
+    if (s_stickOn.load(std::memory_order_relaxed)) {  // the dev stick injection, as the game would get it
+      s_x = s_stickX.load(std::memory_order_relaxed);
+      s_y = s_stickY.load(std::memory_order_relaxed);
+    }
+    s_monRawX.store(s_x, std::memory_order_relaxed);
+    s_monRawY.store(s_y, std::memory_order_relaxed);
+    apply_deadzone(&s_x, &s_y);
+    s_monOutX.store(s_x, std::memory_order_relaxed);
+    s_monOutY.store(s_y, std::memory_order_relaxed);
   }
   if (sx) {
     *sx = s_x;
@@ -282,6 +379,49 @@ extern "C" unsigned swv_input_poll(float* sx, float* sy) {
     *sy = s_y;
   }
   return s_hold | keyboard_overlay();
+}
+// Host settings: stick dead zone as a fraction 0..0.5, or negative for "standard" (see s_deadzone above).
+extern "C" void swv_input_set_stick_deadzone(float dz) {
+  s_deadzone.store(dz < 0.f ? -1.f : (dz > 0.5f ? 0.5f : dz), std::memory_order_relaxed);
+}
+// Host UI: the Nunchuk stick of the newest sample as the bridge got it from aurora (raw[2]) and as the game is
+// given it (out[2]). In standard mode aurora has already applied its own cut to "raw"; for the stick as the
+// controller reports it, see swv_input_stick_hw.
+extern "C" void swv_input_stick_monitor(float* raw, float* out) {
+  raw[0] = s_monRawX.load(std::memory_order_relaxed);
+  raw[1] = s_monRawY.load(std::memory_order_relaxed);
+  out[0] = s_monOutX.load(std::memory_order_relaxed);
+  out[1] = s_monOutY.load(std::memory_order_relaxed);
+}
+// Host UI: the left stick of the first gamepad SDL has open, untouched (-1..1, up positive). 0 if none.
+extern "C" int swv_input_stick_hw(float* xy) {
+  int n = 0;
+  int ok = 0;
+  xy[0] = xy[1] = 0.f;
+  SDL_JoystickID* pads = SDL_GetGamepads(&n);
+  for (int i = 0; pads && i < n && !ok; ++i) {
+    if (SDL_Gamepad* g = SDL_GetGamepadFromID(pads[i])) {
+      xy[0] = static_cast<float>(SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX)) / 32767.f;
+      xy[1] = -static_cast<float>(SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY)) / 32767.f;
+      ok = 1;
+    }
+  }
+  SDL_free(pads);
+  return ok;
+}
+// Host UI: 1 while both stick buttons of any open gamepad are held (the second way to open the settings: the
+// Guide button is often taken by the system).
+extern "C" int swv_input_stick_clicks_held(void) {
+  int n = 0;
+  int held = 0;
+  SDL_JoystickID* pads = SDL_GetGamepads(&n);
+  for (int i = 0; pads && i < n && !held; ++i) {
+    if (SDL_Gamepad* g = SDL_GetGamepadFromID(pads[i])) {
+      held = SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_LEFT_STICK) && SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+    }
+  }
+  SDL_free(pads);
+  return held;
 }
 extern "C" unsigned swv_input_last_hold(void) { return s_lastHold.load(std::memory_order_relaxed); }
 extern "C" void swv_input_suppress_until_release(void) { s_suppress.store(true, std::memory_order_relaxed); }

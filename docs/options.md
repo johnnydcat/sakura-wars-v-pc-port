@@ -17,20 +17,26 @@ stored with its save, as on the Wii.
 
 The port's settings are a second screen, **PC Settings**. Open it
 
-- from the game's Options screen with **Minus** (Tab on the keyboard, Back / View on a gamepad), or by clicking
-  the "PC settings" label in the lower left corner of that screen;
-- with **F1** at any time.
+- with **HOME**: the Guide button of a gamepad, Backspace on the keyboard. The Wii's HOME Button Menu does not
+  exist on the PC, so the button is free; it opens the screen wherever the Wii would open the HOME menu (not in
+  the few moments where the game forbids it, such as while saving: there the game shows its "HOME not
+  available" icon, as on the Wii);
+- with **F1** at any time;
+- on a gamepad whose Guide button the system keeps for itself (Steam, the Xbox Game Bar): hold **both stick
+  buttons** (L3 + R3) for half a second;
+- from the game's Options screen with Minus (Tab; Back / View on a gamepad), or by clicking the "PC settings"
+  label in the lower left corner of that screen.
 
 The game is held while the screen is open: nothing moves, timers do not run, movies stop with their sound;
 music and voices that are already playing go on, so a volume change is heard at once. Close it with B (X on the
-keyboard, right mouse button), Esc, F1, Minus, the "Close" button or a click outside the panel.
+keyboard, right mouse button), HOME, Esc, F1, L3 + R3, the "Close" button or a click outside the panel.
 
 | Input | Keyboard | Gamepad | Mouse |
 |---|---|---|---|
 | select a row | Up / Down (arrows or W / S) | D-pad or left stick | move over it |
 | change it | Left / Right | D-pad or left stick | click the value (left quarter: back), drag a volume bar |
 | confirm (buttons; next value) | Space | A | click |
-| close | X, Esc, F1, Tab, Enter | B, Back, Start | right button, click outside |
+| close | X, Backspace, Esc, F1, Tab, Enter | B, Guide, L3 + R3, Back, Start | right button, click outside |
 
 ### The settings
 
@@ -45,11 +51,35 @@ keyboard, right mouse button), Esc, F1, Minus, the "Close" button or a click out
 | Music | 0–100 % | 100 % | what the game plays on its music player |
 | Sound effects | 0–100 % | 100 % | everything from the game's sound archive: menu and battle sounds, jingles |
 | Movies | 0–100 % | 100 % | the sound track of the animated movies (voices, music and effects in one track) |
+| Stick deadzone | Standard, 0–50 % | Standard | see "Controller" below. While the row is selected the panel shows the left stick live |
 | Game version | US Wii release / Undub | what was installed first | see below. Takes effect at the next start |
-| Defaults | | | display and volume rows back to the defaults; the game version is left alone |
+| Defaults | | | display, volume and controller rows back to the defaults; the game version is left alone |
 
 100 % is exactly the game's own level: at the defaults the sound output is sample for sample what it was
 before these settings existed. The volumes only turn down.
+
+### Controller: stick deadzone
+
+For a gamepad whose sticks do not rest exactly in the centre ("drift").
+
+- **Standard** (default): what the port has always done. Each axis of both sticks ignores its first 24 % and
+  then jumps to the real value.
+- **0–50 %**: a round dead zone for the left stick (the Nunchuk stick: movement, menus, the left dial). Inside
+  the radius the stick counts as centred; outside it the rest of the travel is stretched to the full range, so
+  a full push is still a full push in every direction and small movements start from zero instead of
+  jumping. The right stick (the pointer) ignores the same percentage per axis.
+
+While the row is selected, the panel shows a small stick display: the ring is the dead zone, the dot is the
+stick as the controller reports it, the cross is what the game is given, with both as numbers. Let go of the
+stick and raise the value until the cross stays in the centre. On this row the stick itself does not move the
+selection (use the D-pad or the keys). A change shows as soon as the stick moves at all.
+
+The game has a dead zone of its own on top, as on the Wii, and it is not changed: where it turns the stick
+into directions (menus, choices) it ignores each axis below 37.5 % of the value it is given (48 of 128) and
+takes 50 % as "pressed". Because the port rescales, the two do not simply add: with a port dead zone of d, a
+direction registers at d + 0.5 x (1 - d) of the stick's travel, which is 50 % at d = 0, 55 % at 10 %, 60 % at
+20 %; full deflection always arrives as full. Where the game uses the analog value itself, the port's dead
+zone is the one that shapes it; which screens read which value was not traced.
 
 ### Game version: US Wii release or Undub
 
@@ -85,8 +115,9 @@ written the settings last for the run, and the log says so.
 | `soft_glow` | `0`, `1` | glow edges |
 | `vsync` | `0`, `1` | |
 | `volume_master`, `volume_voice`, `volume_music`, `volume_sfx`, `volume_movie` | `0`…`100` | per cent |
+| `stick_deadzone` | `standard`, `0`…`50` | stick dead zone, per cent |
 | `game_version` | `us`, `undub` | the version to use; ignored (with a log line) when that version is not installed |
-| `data`, `data_version`, `overlay` | | written by the installer: the data folder, which version it holds (`us`, `undub`), and the folder with the other version's files. Not settings; do not edit by hand |
+| `data`, `data_version`, `overlay` | | written by the installer: the data folder, which version it holds (`us`, `undub`), and the folder with the other version's files. Not settings. `data_version` and `overlay` are used only while the data folder in use is the one `data=` names: with another folder (`--data`, `SWV_DATA`) that folder is read as it is |
 
 A key that is absent has its default. For one run, a value can be overridden without changing the file:
 `--fullscreen`, `--windowed`, `--window WxH`, `--game-version us|undub`, or `--set KEY=VALUE` for any key above;
@@ -134,6 +165,18 @@ released once, so the press that closed it does not act in the game. The frame b
 the game is held (a change of the internal resolution, or of the window by going fullscreen, is applied to the
 game's frame buffer when the screen closes), so the picture behind the panel stays.
 
+**HOME.** On the Wii, HOME opens the HOME Button Menu: `GnkHbm_Calc` (decomp `src/auto/homebutton.cpp`) sees the
+button on pad 0, and if the menu is allowed at that moment it pauses and mutes the sound, switches the pointer
+on and runs the menu; if it is forbidden (`GnkHbm_SetIconEnable`: saving and the like) it fades the "HOME not
+available" icon in and out. The port has no HOME menu; until now the stubbed menu "closed" in the same frame,
+so the button did nothing except, as the code reads, a pause and resume of every sound within one frame. Now the allowed case calls
+`swv_pc_home_button()` instead (`TARGET_PC`), which opens the PC settings, and none of the menu's preparation
+runs; the forbidden case and its icon are untouched. So the game itself decides when HOME is available, exactly
+as on the Wii, and nothing else in the game reads the button. Because many systems reserve a gamepad's Guide
+button, there is a second gamepad way: both stick buttons held for 30 frames. Those are bound to "shake" and
+"pointer to the centre", and no screen of this game reads a shake, so the chord has no side effect worth
+avoiding; Plus + Minus was not used because each of them opens a game menu on its own.
+
 **Reaching it from the game's Options screen.** One hook in `SysOption_State3` (`TARGET_PC`): each frame the
 screen takes input it calls `swv_pc_options_screen()`. The port then draws its "PC settings" label in the
 empty lower left corner of that screen, and opens the PC settings on Minus or on a click on the label; the
@@ -150,6 +193,25 @@ window of the desktop's size). The 4:3 letterboxing is aurora's viewport policy,
 and glow edges were environment variables only (`SWV_RENDER_SCALE`, `SWV_SOFT_ADDITIVE`); they are settings now
 and can be changed while the game runs (`swv_gfx_set_render_scale`, `swv_gfx_set_soft_additive`); the variables
 still work and win over the file. VSync is aurora's `aurora_enable_vsync`.
+
+### B.1b Controller
+
+What happens to a stick today (found before changing anything): aurora cuts every gamepad axis below
+8000/32767 = 24.4 % to zero and passes larger values through unscaled (`ProfileSettings`, applied per binding);
+the Nunchuk stick is then quantised to 1/71; the game's `KPADSetFSStickClamp` call is ignored by aurora (its
+arguments do not form a range), and the bridge adds nothing. The right stick moves the pointer with the same
+24.4 % cut. Triggers become buttons at 95 %.
+
+The setting keeps exactly that as "Standard": nothing is touched, not even aurora's controller profile, so the
+default input is bit for bit what it was. With a value, the bridge (`platform/gfx/src/input.cpp`) sets the
+profile's left dead zone to 0 and the right one to the value (in memory only; the port never writes aurora's
+profile file, and the original values are put back when the setting returns to Standard), and applies the
+radial dead zone with rescaling to the Nunchuk stick of every sample the game or the settings screen reads.
+One row for both sticks: the pointer stick only needs "do not creep", for which a per-axis cut is enough.
+Triggers get no row: they are buttons with a fixed threshold and nobody has reported a problem.
+
+One limitation: aurora re-evaluates an axis when its value changes, so after the setting is changed a stick
+that sits perfectly still keeps its old result until it moves at all.
 
 ### B.2 Game version
 
@@ -246,6 +308,15 @@ that differ in the overlay folder, with the list. No list of names is built in. 
 keeps its base: giving it the other image later adds the overlay (and an overlay that no longer matches, for
 example from an older undub image, is replaced: files that are not part of the new one are removed). Details:
 [installer.md](installer.md).
+
+### Developer builds
+
+A build directory can have both versions without an installation of its own: run the installer once with
+`--data` pointing at the extracted retail tree and a `--dest` outside the repositories; it writes only the
+overlay there (the retail tree is read, never written). Then put the three lines `data=`, `data_version=us`,
+`overlay=DEST/data/undub-files` into `sakurawars5.ini` in the build directory (build directories are ignored
+by git). Started with another data root (`--data`, `SWV_DATA`, or a copy of the binary elsewhere, as the
+`tools/dev_runs` scripts do) the game ignores those lines and reads that root as it is.
 
 ### What is not done
 

@@ -33,7 +33,7 @@ namespace swvpc {
 namespace {
 // Wii Remote button bits (KPAD hold)
 constexpr unsigned kLeft = 0x0001, kRight = 0x0002, kDown = 0x0004, kUp = 0x0008, kPlus = 0x0010, kB = 0x0400,
-                   kA = 0x0800, kMinus = 0x1000;
+                   kA = 0x0800, kMinus = 0x1000, kHome = 0x8000;
 
 ImFont* g_fonts[4] = {};
 bool g_enabled = true;
@@ -62,7 +62,8 @@ struct Row {
   const char* help;
 };
 enum {
-  R_MODE, R_SCALE, R_GLOW, R_VSYNC, R_MASTER, R_VOICE, R_MUSIC, R_SFX, R_MOVIE, R_VERSION, R_DEFAULTS, R_CLOSE, R_COUNT
+  R_MODE, R_SCALE, R_GLOW, R_VSYNC, R_MASTER, R_VOICE, R_MUSIC, R_SFX, R_MOVIE, R_DEADZONE, R_VERSION, R_DEFAULTS,
+  R_CLOSE, R_COUNT
 };
 const Row kRows[R_COUNT] = {
     {"Display", "Display mode", CHOICE, R_MODE,
@@ -82,9 +83,13 @@ const Row kRows[R_COUNT] = {
     {nullptr, "Sound effects", SLIDER, R_SFX, "Menu and battle sounds, jingles (everything from the game's sound archive)."},
     {nullptr, "Movies", SLIDER, R_MOVIE,
      "Sound of the animated movies. A movie carries voices, music and effects in one track, so it has its own setting."},
+    {"Controller", "Stick deadzone", SLIDER, R_DEADZONE,
+     "How far a gamepad stick must move before it counts. Standard: as before (each axis ignores its first 24 %). "
+     "0-50 %: a round dead zone, the rest of the travel rescaled. Raise it until the cross stays in the centre."},
     {"Game", "Game version", CHOICE, R_VERSION, ""},
     {nullptr, "Defaults", BUTTON, R_DEFAULTS,
-     "Windowed, automatic resolution, soft glow edges, VSync off, every volume at 100 %. The game version is not changed."},
+     "Windowed, automatic resolution, soft glow edges, VSync off, every volume at 100 %, standard stick deadzone. "
+     "The game version is not changed."},
     {nullptr, "Close", BUTTON, R_CLOSE, "Back to the game. Settings are saved in sakurawars5.ini."},
 };
 
@@ -115,6 +120,7 @@ Field field_of(int id) {
   case R_MUSIC: return F_VOL_MUSIC;
   case R_SFX: return F_VOL_SFX;
   case R_MOVIE: return F_VOL_MOVIE;
+  case R_DEADZONE: return F_STICK_DEADZONE;
   default: return F_GAME_VERSION;
   }
 }
@@ -226,6 +232,16 @@ void change(int id, int dir) {
   case R_GLOW: s.softGlow = !s.softGlow; break;
   case R_VSYNC: s.vsync = !s.vsync; break;
   case R_VERSION: s.gameVersion = pending_version() == "undub" ? "us" : "undub"; break;
+  case R_DEADZONE:
+    // Standard, then 0 % to 50 % in steps of 5
+    if (s.stickDeadzone < 0) {
+      s.stickDeadzone = dir > 0 ? 0 : -1;
+    } else if (s.stickDeadzone == 0 && dir < 0) {
+      s.stickDeadzone = -1;
+    } else {
+      s.stickDeadzone = std::clamp((s.stickDeadzone / 5) * 5 + dir * 5, 0, 50);
+    }
+    break;
   default:
     if (int* v = volume_of(id)) {
       *v = std::clamp((*v / 5) * 5 + dir * 5, 0, 100);
@@ -247,8 +263,9 @@ void defaults() {
   s.softGlow = d.softGlow;
   s.vsync = d.vsync;
   s.volMaster = s.volVoice = s.volMusic = s.volSfx = s.volMovie = 100;
+  s.stickDeadzone = d.stickDeadzone;
   for (int f : {F_FULLSCREEN, F_RENDER_SCALE, F_SOFT_GLOW, F_VSYNC, F_VOL_MASTER, F_VOL_VOICE, F_VOL_MUSIC, F_VOL_SFX,
-                F_VOL_MOVIE}) {
+                F_VOL_MOVIE, F_STICK_DEADZONE}) {
     touch(static_cast<Field>(f));
   }
   g_dirty = true;
@@ -391,23 +408,67 @@ void draw(const Layout& L) {
     } else {
       float x0, x1;
       slider_bar(L, &x0, &x1);
-      const int v = *volume_of(i);
+      const bool dzRow = i == R_DEADZONE;
+      const int v = dzRow ? get().stickDeadzone : *volume_of(i);
+      const float full = dzRow ? 50.0f : 100.0f;
       const float cy = L.rowY[i] + L.lh * 0.5f, hh = std::max(2.0f, L.fs * 0.22f);
       dl->AddRectFilled(ImVec2(x0, cy - hh), ImVec2(x1, cy + hh), kBarBg, hh);
-      const float xv = x0 + (x1 - x0) * static_cast<float>(v) / 100.0f;
-      if (v > 0) {
-        dl->AddRectFilled(ImVec2(x0, cy - hh), ImVec2(xv, cy + hh), sel ? kAccent : kBarFill, hh);
-      }
-      dl->AddCircleFilled(ImVec2(xv, cy), hh * 2.2f, sel ? kAccent : kText);
       char pct[16];
-      std::snprintf(pct, sizeof pct, "%d %%", v);
+      if (v < 0) {  // the dead zone's "standard": no position on the bar
+        std::snprintf(pct, sizeof pct, "Std");
+      } else {
+        const float xv = x0 + (x1 - x0) * static_cast<float>(v) / full;
+        if (v > 0) {
+          dl->AddRectFilled(ImVec2(x0, cy - hh), ImVec2(xv, cy + hh), sel ? kAccent : kBarFill, hh);
+        }
+        dl->AddCircleFilled(ImVec2(xv, cy), hh * 2.2f, sel ? kAccent : kText);
+        std::snprintf(pct, sizeof pct, "%d %%", v);
+      }
       text(L.valX1 - text_w(L, pct), L.rowY[i], col, pct);
     }
   }
   const std::string help = g_sel == R_VERSION ? version_help() : kRows[g_sel].help;
-  dl->AddText(L.font, L.fs, ImVec2(std::floor(L.p0.x + L.pad), std::floor(L.helpY)), kText, help.c_str(), nullptr,
-              L.p1.x - L.p0.x - 2.0f * L.pad);
-  const char* hint = "Up/Down: select    Left/Right: change    A: confirm    B / Esc / F1: close";
+  float helpW = L.p1.x - L.p0.x - 2.0f * L.pad;
+  if (g_sel == R_DEADZONE) {
+    // Live view of the left stick: the ring is the dead zone, the dot is the stick as the controller reports it,
+    // the cross is what the game is given.
+    const float size = 3.0f * L.lh, rad = size * 0.5f - 1.0f;
+    const ImVec2 c(L.p1.x - L.pad - size * 0.5f, L.helpY + size * 0.5f);
+    helpW -= size + 12.0f * L.fs * 0.55f + L.pad;
+    float hw[2] = {0, 0}, raw[2] = {0, 0}, out[2] = {0, 0};
+    swv_input_stick_monitor(raw, out);
+    if (!swv_input_stick_hw(hw)) {
+      hw[0] = raw[0];
+      hw[1] = raw[1];
+    }
+    const float m = std::sqrt(hw[0] * hw[0] + hw[1] * hw[1]);
+    if (m > 1.0f) {
+      hw[0] /= m;
+      hw[1] /= m;
+    }
+    dl->AddCircleFilled(c, rad, kBarBg, 48);
+    dl->AddCircle(c, rad, kDim, 48);
+    const int dz = get().stickDeadzone;
+    if (dz > 0) {
+      dl->AddCircle(c, rad * static_cast<float>(dz) / 100.0f, kPanelEdge, 32);
+    } else if (dz < 0) {  // standard: a cross-shaped zone, each axis on its own
+      const float h = rad * 8000.0f / 32767.0f;
+      dl->AddRect(ImVec2(c.x - h, c.y - h), ImVec2(c.x + h, c.y + h), kPanelEdge);
+    }
+    dl->AddCircleFilled(ImVec2(c.x + hw[0] * rad, c.y - hw[1] * rad), std::max(2.0f, L.fs * 0.2f), kText);
+    const ImVec2 o(c.x + out[0] * rad, c.y - out[1] * rad);
+    const float a = std::max(3.0f, L.fs * 0.35f);
+    dl->AddLine(ImVec2(o.x - a, o.y), ImVec2(o.x + a + 1, o.y), kAccent, std::max(1.0f, L.fs / 13.0f));
+    dl->AddLine(ImVec2(o.x, o.y - a), ImVec2(o.x, o.y + a + 1), kAccent, std::max(1.0f, L.fs / 13.0f));
+    char num[96];
+    const float nx = c.x - size * 0.5f - 12.0f * L.fs * 0.55f;
+    std::snprintf(num, sizeof num, "stick\n%+.2f\n%+.2f", hw[0], hw[1]);
+    dl->AddText(L.font, L.fs, ImVec2(std::floor(nx), std::floor(L.helpY)), kText, num);
+    std::snprintf(num, sizeof num, "game\n%+.2f\n%+.2f", out[0], out[1]);
+    dl->AddText(L.font, L.fs, ImVec2(std::floor(nx + 6.5f * L.fs * 0.55f), std::floor(L.helpY)), kAccent, num);
+  }
+  dl->AddText(L.font, L.fs, ImVec2(std::floor(L.p0.x + L.pad), std::floor(L.helpY)), kText, help.c_str(), nullptr, helpW);
+  const char* hint = "Up/Down: select   Left/Right: change   A: confirm   B / HOME / F1: close";
   text((L.p0.x + L.p1.x - text_w(L, hint)) * 0.5f, L.hintY, kDim, hint);
 }
 
@@ -419,7 +480,7 @@ void pill_rect(const Layout& L, const char* t, ImVec2* a, ImVec2* b) {
   *b = ImVec2(a->x + w, a->y + h);
 }
 
-const char* const kPillText = "PC settings:   - button  /  Tab  /  F1";
+const char* const kPillText = "PC settings:   HOME  /  F1";
 
 bool pill_hovered() {
   ImGuiContext* ctx = ImGui::GetCurrentContext();
@@ -482,7 +543,11 @@ bool run_open() {
   if (sy < -0.6f) hold |= kDown;
   if (sx > 0.6f) hold |= kRight;
   if (sx < -0.6f) hold |= kLeft;
-  hold &= kUp | kDown | kLeft | kRight | kA | kB | kPlus | kMinus;
+  if (g_sel == R_DEADZONE && kRows[g_sel].kind == SLIDER) {
+    // On this row the stick is being tuned: it does not move the selection (the D-pad and the keys still do).
+    hold = swv_input_poll(nullptr, nullptr);
+  }
+  hold &= kUp | kDown | kLeft | kRight | kA | kB | kPlus | kMinus | kHome;
   // The mouse buttons are A and B of the emulated remote as well. Here the left button acts through the
   // pointer only (a click on what it points at), not as "confirm the selected row".
   if (io.MouseDown[0] || (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK)) {
@@ -532,7 +597,7 @@ bool run_open() {
       change(g_sel, 1);
     }
   }
-  if (trig & (kB | kMinus | kPlus)) {
+  if (trig & (kB | kMinus | kPlus | kHome)) {
     close = true;
   }
 
@@ -569,8 +634,9 @@ bool run_open() {
   if (g_dragRow >= 0 && io.MouseDown[0]) {
     float x0, x1;
     slider_bar(L, &x0, &x1);
-    const int v = std::clamp(static_cast<int>(std::lround((m.x - x0) / (x1 - x0) * 100.0f)), 0, 100);
-    int* cur = volume_of(g_dragRow);
+    const float full = g_dragRow == R_DEADZONE ? 50.0f : 100.0f;
+    const int v = std::clamp(static_cast<int>(std::lround((m.x - x0) / (x1 - x0) * full)), 0, static_cast<int>(full));
+    int* cur = g_dragRow == R_DEADZONE ? &get().stickDeadzone : volume_of(g_dragRow);
     if (cur && *cur != v) {
       *cur = v;
       touch(field_of(g_dragRow));
@@ -618,6 +684,16 @@ int ui_frame() {
     g_reqToggle = false;
     g_reqClose = false;
     return g_open ? 1 : 0;
+  }
+  // Second gamepad way in and out, for systems that keep the Guide button to themselves: both stick buttons held
+  // for half a second.
+  static int chord = 0;
+  if (swv_input_stick_clicks_held()) {
+    if (++chord == 30) {
+      g_reqToggle = true;
+    }
+  } else {
+    chord = 0;
   }
   const bool toggle = g_reqToggle.exchange(false), esc = g_reqClose.exchange(false);
   if (!g_open) {
@@ -668,4 +744,12 @@ extern "C" int swv_pc_options_screen(void) {
   const bool down = ImGui::GetCurrentContext() != nullptr &&
                     (ImGui::GetIO().MouseDown[0] || (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK));
   return down && pill_hovered() ? 1 : 0;
+}
+
+// Called by the game where the Wii opens the HOME Button Menu (decomp GnkHbm_Calc, TARGET_PC): HOME was pressed
+// and the game allows the menu at this moment. The PC has no HOME menu; the button opens the PC settings.
+extern "C" void swv_pc_home_button(void) {
+  if (swvpc::g_enabled) {
+    swvpc::ui_request_toggle();
+  }
 }

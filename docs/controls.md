@@ -32,7 +32,9 @@ aurora's default bindings are in `extern/aurora/lib/revolution/wpad/provider.cpp
 | E | C | yell | |
 | Tab | **−** (Minus) | **ARMS turn menu: Return / End Turn / Information / Situation** | |
 | Enter | + (Plus) | system menu: Option / Discontinue / Help / Resume | |
-| Backspace | HOME | | |
+| Backspace | HOME | **PC settings** (open / close) | **PC settings** |
+| F1 | (none) | PC settings | PC settings |
+| F11, Alt+Enter | (none) | window / fullscreen | window / fullscreen |
 | 1 / 2 | 1 / 2 | | |
 | Q, middle mouse button | shake | | |
 | mouse position | pointer (IR) | | |
@@ -54,7 +56,8 @@ Turn.
 | Left shoulder (LB) | C | yell | |
 | Back / View | − (Minus) | ARMS turn menu (End Turn) | |
 | Start / Menu | + (Plus) | system menu | system menu |
-| Guide | HOME | | |
+| Guide | HOME | **PC settings** (open / close) | **PC settings** |
+| both stick clicks held 0.5 s | (shake + pointer centre) | PC settings, for when the system keeps the Guide button | PC settings |
 | X (West) / Y (North) | 1 / 2 | | |
 | Right stick | moves the pointer (IR) | | |
 | Right stick click | pointer back to the centre | | |
@@ -64,10 +67,14 @@ Turn.
 ## PC settings, fullscreen
 
 The port's own settings (display mode, internal resolution, volumes, game version) are on a screen called
-**PC Settings**: [options.md](options.md) describes it. Open it with **F1** at any time, or from the game's
-Options screen with **Minus** (Tab; Back / View on a gamepad) or a click on the "PC settings" label there. The
-game is held while it is open. In it: Up / Down select, Left / Right change, A (Space) confirms, B (X), Esc, F1
-close; the mouse works too. **F11** and **Alt+Enter** switch between window and fullscreen at any time.
+**PC Settings**: [options.md](options.md) describes it. Open it with **HOME** (a gamepad's Guide button,
+Backspace on the keyboard), with **F1**, by holding both stick buttons of a gamepad for half a second (for
+systems that keep the Guide button to themselves), or from the game's Options screen with Minus or a click on
+the "PC settings" label there. HOME works wherever the Wii would open its HOME menu; where the game forbids
+that (saving), it shows its "not available" icon instead, and F1 still works. The game is held while the
+screen is open. In it: Up / Down select, Left / Right change, A (Space) confirms, B (X), HOME, Esc, F1 close;
+the mouse works too. **F11** and **Alt+Enter** switch between window and fullscreen at any time. The screen
+also has the gamepad's stick dead zone ("Controller").
 
 ## Story (ADV) input screens
 
@@ -181,14 +188,14 @@ asked for. Sources: `src/main/main.cpp` (options, hotkeys), `src/main/dev_cheats
 `sakurawars5.ini` (working directory, then next to the executable; `--config FILE` names another): `data=DIR`,
 `backend=d3d11|d3d12|vulkan`, the lines the installer writes about the installed data (`data_version=`,
 `overlay=`), and the PC settings (`fullscreen`, `window`, `render_scale`, `soft_glow`, `vsync`, `volume_master`,
-`volume_voice`, `volume_music`, `volume_sfx`, `volume_movie`, `game_version`), which the game writes itself when
+`volume_voice`, `volume_music`, `volume_sfx`, `volume_movie`, `stick_deadzone`, `game_version`), which the game writes itself when
 they are changed in the PC settings screen. Keys, values and precedence: [options.md](options.md).
 
 ### Hotkeys
 
 | Key | Effect |
 |---|---|
-| F1 | PC settings open / close (Esc also closes) |
+| F1, Backspace (HOME) | PC settings open / close (Esc also closes) |
 | F11, Alt+Enter | window / fullscreen |
 | F5 | dev cheat: god mode on/off |
 | F6 | dev cheat: attack x10 on/off |

@@ -60,6 +60,15 @@ void swv_gfx_set_soft_additive(int on);
  * swv_input_suppress_until_release: the game sees no buttons until every button has been released once, so
  * that the press that closed the UI does not also act in the game. */
 unsigned swv_input_poll(float *sx, float *sy);
+/* Stick dead zone setting (docs/options.md, "Controller"): a fraction 0..0.5 = radial dead zone with rescaling on
+ * the Nunchuk stick (and the same value as aurora's per-axis cut on the pointer stick); negative = standard,
+ * aurora's own handling unchanged. swv_input_stick_monitor: the newest Nunchuk stick sample before (raw[2]) and
+ * after (out[2]) the dead zone. swv_input_stick_hw: the first gamepad's left stick as SDL reports it (returns 0
+ * without a gamepad). swv_input_stick_clicks_held: both stick buttons of a gamepad are down. */
+void swv_input_set_stick_deadzone(float dz);
+void swv_input_stick_monitor(float *raw, float *out);
+int swv_input_stick_hw(float *xy);
+int swv_input_stick_clicks_held(void);
 unsigned swv_input_last_hold(void);
 void swv_input_suppress_until_release(void);
 

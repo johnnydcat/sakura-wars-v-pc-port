@@ -11,8 +11,9 @@ Development aids that are off unless asked for (cheats, autoplay, tracing) are i
 | 3 | Event-CG tile sampling inset above native resolution | on | automatic at 640x480 |
 | 4 | Keyboard, mouse and gamepad as one Wii Remote + Nunchuk | on | n/a |
 | 5 | Mod data only: movie subtitles and chunk-alignment repair for the fan undub | automatic, never with retail data | subtitles: none without the undub's program patch; repair: the Wii crashes on that data |
-| 6 | No HOME Button Menu | always | n/a |
-| 7 | "PC Settings" screen (F1; Minus on the Options screen) and its label on the game's Options screen | available; changes nothing until used | do not open it; the label cannot be turned off |
+| 6 | No HOME Button Menu; HOME opens the PC settings | always | n/a |
+| 7 | "PC Settings" screen (HOME, F1) and its label on the game's Options screen | available; changes nothing until used | do not open it; the label cannot be turned off |
+| 10 | Stick dead zone setting | "Standard" = the input handling as before | leave it at Standard |
 | 8 | Volume settings: master, voices, music, sound effects, movies | 100 % each = the original mix | leave them at 100 % |
 | 9 | Two installed game versions (US Wii release / undub) chosen by a setting | the version installed first; a one-image installation has no choice | install one image |
 
@@ -107,9 +108,12 @@ triggers, and the repair stays for images made with the first kit.
 **Original:** HOME opens the Wii's HOME Button Menu (return to the Wii Menu, reset, remote settings) and pauses
 the game.
 
-**Port:** there is no such menu. The library behind it is replaced by stubs that report a menu closed at once
-(`platform/rvl/src/hbm_stub.c`), so after HOME (Backspace, Guide) the game goes straight back to play (as read from the code; not looked at in a run). To pause, use the game's own
-system menu (Plus); to leave, close the window, which takes the game's own power-off path.
+**Port:** there is no such menu. Where the Wii would open it, HOME (a gamepad's Guide button, Backspace) opens
+the port's PC settings screen instead (deviation 7), which also holds the game; the game's preparation for the
+menu (pausing and muting all sound, pointer on) is skipped (`GnkHbm_Calc`, `TARGET_PC`). Where the Wii forbids
+the menu (saving and similar moments) the game shows its "HOME not available" icon, as on the Wii, and the
+screen does not open. The library behind the menu is replaced by stubs (`platform/rvl/src/hbm_stub.c`), which
+are no longer reached. To leave the game, close the window, which takes the game's own power-off path.
 
 ## 7. PC Settings screen
 
@@ -119,14 +123,15 @@ save.
 **Port:** that screen is unchanged and still stores its values with the save. The port adds a second screen for
 what belongs to the PC installation: display mode (window / borderless fullscreen; also F11 and Alt+Enter),
 internal resolution (deviation 2), glow edges (deviation 1), VSync, the volumes (deviation 8) and the game
-version (deviation 9). It is drawn by the port with Dear ImGui, not with game art, opened with F1 or from the
-game's Options screen (Minus, or a click on the "PC settings" label the port draws in that screen's empty lower
-left corner), and holds the game while it is open: the game's main loop does not run, movies stop, streamed
+version (deviation 9), and the stick dead zone (deviation 10). It is drawn by the port with Dear ImGui, not
+with game art, opened with HOME (deviation 6), F1, both stick buttons of a gamepad held, or from the game's
+Options screen (Minus, or a click on the "PC settings" label the port draws in that screen's empty lower left
+corner), and holds the game while it is open: the game's main loop does not run, movies stop, streamed
 music and voices go on. Its values are kept in `sakurawars5.ini`. Everything else about it: `docs/options.md`.
 
 Two things are visible without opening it: the label on the game's Options screen, and that the game does not
 advance while the screen is open (there is no such pause on the Wii outside the HOME menu). The game's code has
-one hook for it (`SysOption_State3`, `TARGET_PC`).
+two hooks for it (`SysOption_State3` and `GnkHbm_Calc`, `TARGET_PC`).
 
 ## 8. Volume settings
 
@@ -149,6 +154,16 @@ the undub (Japanese voices, Japanese movie sound, original names in text and art
 choice is fixed when the program starts; nothing is mixed, and an incomplete folder is not used at all. With
 one image installed the game reads exactly that image's data, as before. What the undub data itself changes on
 screen is deviation 5. Design and file layout: `docs/options.md`, "B.2 Game version".
+
+## 10. Stick dead zone
+
+**Original:** the Nunchuk's stick as the Wii reports it; the game ignores each axis below 37.5 % where it
+reads directions.
+
+**Port:** a gamepad's stick is not a Nunchuk's, and worn sticks drift. "Standard" keeps what the port did
+before (each axis cut below 24.4 %). A value of 0–50 % replaces that, for the left stick, by a round dead zone
+with the remaining travel rescaled to the full range, and uses the same percentage per axis for the pointer
+stick. The game's own handling is untouched. `docs/options.md`, "Controller".
 
 ## Not listed: what a PC needs instead of a Wii
 

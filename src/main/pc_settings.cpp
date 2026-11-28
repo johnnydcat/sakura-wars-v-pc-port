@@ -26,7 +26,8 @@ std::vector<std::string> g_lines;  // the file as read, line by line (unknown ke
 bool g_saveFailed = false;
 
 const char* const kKeys[] = {"fullscreen", "window",       "render_scale", "soft_glow",   "vsync",        "volume_master",
-                             "volume_voice", "volume_music", "volume_sfx",  "volume_movie", "game_version"};
+                             "volume_voice", "volume_music", "volume_sfx",  "volume_movie", "game_version",
+                             "stick_deadzone"};
 
 int clamp_pct(int v) { return v < 0 ? 0 : (v > 100 ? 100 : v); }
 
@@ -98,6 +99,13 @@ int set_field(Settings& s, const std::string& key, const std::string& v) {
       return parse_int(v, &n) ? (s.*e.m = clamp_pct(n), e.f) : -1;
     }
   }
+  if (key == "stick_deadzone") {
+    if (v == "standard") {
+      s.stickDeadzone = -1;
+      return F_STICK_DEADZONE;
+    }
+    return parse_int(v, &n) && n >= 0 && n <= 50 ? (s.stickDeadzone = n, F_STICK_DEADZONE) : -1;
+  }
   if (key == "game_version") {
     if (v == "us" || v == "undub") {
       s.gameVersion = v;
@@ -129,6 +137,7 @@ std::string field_text(const Settings& s, Field f) {
   case F_VOL_SFX: return std::to_string(s.volSfx);
   case F_VOL_MOVIE: return std::to_string(s.volMovie);
   case F_GAME_VERSION: return s.gameVersion;
+  case F_STICK_DEADZONE: return s.stickDeadzone < 0 ? "standard" : std::to_string(s.stickDeadzone);
   default: return "";
   }
 }
@@ -366,8 +375,22 @@ bool save() {
 }
 
 void detect_data(const std::string& dataRoot) {
-  (void)dataRoot;
   DataInfo d;
+  // data_version= and overlay= describe the tree that data= names. When another data root is in use (--data,
+  // SWV_DATA, the build's default), they say nothing about it: that tree is used as it is, with no overlay.
+  const std::string iniData = ini_value("data");
+  auto trimmed = [](std::string p) {
+    while (p.size() > 1 && (p.back() == '/' || p.back() == '\\')) {
+      p.pop_back();
+    }
+    return p;
+  };
+  if (iniData.empty() || trimmed(iniData) != trimmed(dataRoot)) {
+    d.overlayWhy = iniData.empty() ? "only one game version is installed"
+                                   : "the data folder in use is not the one sakurawars5.ini describes";
+    g_data = d;
+    return;
+  }
   const std::string base = ini_value("data_version");
   d.base = base == "undub" ? "undub" : "us";
   d.overlayDir = ini_value("overlay");
@@ -410,6 +433,9 @@ void apply_runtime() {
   }
   if (first || s.softGlow != applied.softGlow) {
     swv_gfx_set_soft_additive(s.softGlow ? 1 : 0);
+  }
+  if (first || s.stickDeadzone != applied.stickDeadzone) {
+    swv_input_set_stick_deadzone(s.stickDeadzone < 0 ? -1.0f : static_cast<float>(s.stickDeadzone) / 100.0f);
   }
   if (!first && s.vsync != applied.vsync) {  // the start-up value went into aurora's configuration
     aurora_enable_vsync(s.vsync);

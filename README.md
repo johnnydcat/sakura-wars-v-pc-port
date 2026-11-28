@@ -21,10 +21,10 @@ the log.
 - Windows (32-bit x86): builds, and runs under Wine. **It has never been run on real Windows**
   ([docs/windows_build.md](docs/windows_build.md) lists what that leaves open).
 - The fan undub image (Japanese voices) is supported, movie subtitles included.
-- PC settings screen (F1, or from the game's Options screen): window / fullscreen, internal resolution,
-  separate volumes for voices, music, sound effects and movies, and the choice between the US Wii release and
-  the undub when both images were installed ([docs/options.md](docs/options.md)).
-- Not done: widescreen, input remapping, a HOME menu.
+- PC settings screen (HOME / a gamepad's Guide button, or F1): window / fullscreen, internal resolution,
+  separate volumes for voices, music, sound effects and movies, a stick dead zone, and the choice between the
+  US Wii release and the undub when both images were installed ([docs/options.md](docs/options.md)).
+- Not done: widescreen, input remapping, the Wii's HOME menu.
 
 ## Installing (users)
 
@@ -112,7 +112,8 @@ need no game data. It has not run yet ([docs/windows_build.md](docs/windows_buil
 
 Keyboard, mouse and a gamepad all act as one Wii Remote + Nunchuk. Bindings, the story input screens, the
 testing hotkeys (F5 to F9) and a reference of every option and environment variable:
-[docs/controls.md](docs/controls.md). F1 opens the PC settings, F11 or Alt+Enter switch to fullscreen:
+[docs/controls.md](docs/controls.md). HOME (Guide, Backspace) or F1 opens the PC settings, F11 or Alt+Enter
+switch to fullscreen:
 [docs/options.md](docs/options.md).
 
 Where the port deliberately differs from the Wii release (internal resolution, soft glow edges, input devices,

@@ -15,6 +15,7 @@ struct Settings {
   bool vsync = false;
   int volMaster = 100, volVoice = 100, volMusic = 100, volSfx = 100, volMovie = 100;  // per cent
   std::string gameVersion;        // "us" | "undub"; empty = the version of the base data tree
+  int stickDeadzone = -1;         // per cent 0..50 (radial, rescaled); -1 = standard (aurora's own handling)
 };
 
 // What is installed (written by swv-install into the ini and the overlay's manifest).
@@ -30,7 +31,7 @@ struct DataInfo {
 // Field ids for the override / touched bookkeeping.
 enum Field {
   F_FULLSCREEN, F_WINDOW, F_RENDER_SCALE, F_SOFT_GLOW, F_VSYNC, F_VOL_MASTER, F_VOL_VOICE, F_VOL_MUSIC, F_VOL_SFX,
-  F_VOL_MOVIE, F_GAME_VERSION, F_COUNT
+  F_VOL_MOVIE, F_GAME_VERSION, F_STICK_DEADZONE, F_COUNT
 };
 
 // Reads the ini (path "" = sakurawars5.ini in the working directory, then next to the executable). Unknown
