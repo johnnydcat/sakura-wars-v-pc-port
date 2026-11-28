@@ -28,11 +28,23 @@ the log.
 
 ## Installing (users)
 
-A release is one archive per platform with everything the installer needs, its own Python included; nothing is
-downloaded while installing.
+A release is one download per platform with everything the installer needs, its own Python included; nothing is
+downloaded while installing:
 
-**With the window (recommended).** Unpack the archive and start `install-gui` (Linux) or
-`SakuraWarsV-setup.exe` (Windows). A wizard leads through the steps: what the computer needs (Linux: clang and
+- **Linux:** `SakuraWarsV-installer-x86_64.AppImage`, one file (a 64-bit program that builds the 32-bit game).
+  Make it executable (`chmod +x`) and start it. Without FUSE, start it with `--appimage-extract-and-run` (the
+  unpacked copy, about 130 MB, stays in `$TMPDIR/appimage_extracted_*` and can be deleted afterwards). The
+  installed game does not need the AppImage afterwards.
+- **Windows:** `SakuraWarsV-installer-windows-x86.zip`; unpack it and start `SakuraWarsV-setup.exe`. It is not
+  code-signed (signing needs a paid certificate tied to a verified identity), so SmartScreen may show "Windows
+  protected your PC" the first time: choose "More info", then "Run anyway" (the same for `swv-install.exe`, the
+  command-line installer in the same folder). Unblocking the zip in its Properties before unpacking avoids the
+  question.
+- **Is it the real download?** Compare its SHA-256 with the `SHA256SUMS` published with the release
+  (`sha256sum -c SHA256SUMS`; on Windows, PowerShell: `Get-FileHash SakuraWarsV-installer-windows-x86.zip`).
+
+**With the window (recommended).** Start the AppImage without arguments (Linux) or `SakuraWarsV-setup.exe`
+(Windows). A wizard leads through the steps: what the computer needs (Linux: clang and
 the 32-bit libraries, with the package names when something is missing; Windows: nothing, a compiler is
 bundled), new installation or a change to an existing one, the disc image (your own dump of the US disc as
 `.iso`, `.wbfs` or `.ciso`; RVZ/WIA/GCZ: convert to ISO with Dolphin first), the undub, the Wii common key, the
@@ -50,7 +62,8 @@ repair an installation or rebuild it after a new release, and explain uninstalli
 **The Wii common key** is needed to read the image. It is not included; the window asks for it (hidden input,
 or a key file), checks it at once and never stores or logs it.
 
-**Without the window**, the same program does the work:
+**Without the window**, the same program does the work: on Linux the AppImage with arguments
+(`./SakuraWarsV-installer-x86_64.AppImage --help`; written `swv-install` below), on Windows `swv-install.exe`:
 
 ```sh
 swv-install --disc PATH/TO/IMAGE --dest FOLDER [--undub-disc UNDUB-IMAGE | --ps2-disc PS2-DISC2.iso [--jpn-disc JAPAN.iso]]
@@ -59,7 +72,8 @@ swv-install --dest FOLDER --status | --remove-version | --start-version us|undub
 ```
 
 or start it without arguments and it asks. The key comes from `--common-key HEX32`, `--common-key-file PATH`,
-the environment variable `WII_COMMON_KEY`, a `common-key.bin` / `common-key.txt` file next to the program, or a
+the environment variable `WII_COMMON_KEY`, a `common-key.bin` / `common-key.txt` file next to the program (or the
+AppImage), or a
 prompt. `swv-install --help` lists the options; the window's Summary page shows the command line for what was
 chosen.
 

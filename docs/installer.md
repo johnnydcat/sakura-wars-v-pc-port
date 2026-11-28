@@ -389,7 +389,7 @@ linking stay in `swv-install` (plain C), which keeps working on its own. The GUI
 | Undub source (b), "from my discs" | run the patcher's `apply_undub.py` (needs `wit`, packs a 6.8 GB ISO, then the engine reads it again); **port its recipe to write the overlay directly** | **directly**: `payload/undub/swv_undub.py` uses the patcher's own modules and `recipe.json` (vendored, below) and writes the undub's files into `data/undub-files` with `swv-overlay.txt`, the same format the engine writes. No `wit`, no ISO, no second 6 GB of space |
 | Getting the patcher into the installer | a copy committed in the port; a git submodule; **a pinned snapshot copied at packaging time** | **snapshot at packaging time**: `package.py --undub-repo DIR --undub-commit REV` takes `patcher/lib/*.py`, `patcher/recipe.json`, `patcher/patches/` and `LICENSE` from that commit (`git archive`, so the working tree's state does not matter) and records the commit in `payload/undub/VERSION.txt` |
 | Where (b) runs | in the GUI's process; **as a child of the engine** | **child of the engine**: `swv-install --ps2-disc ISO [--jpn-disc ISO]` runs the bundled Python on `swv_undub.py`, which speaks the same protocol on the same stdout. So the command line can do it too, and a GUI-less install with the undub from discs is one command |
-| Linux package | AppImage with Python inside (SW1's way: FUSE, read-only mount; a key file "next to the program" is impossible); **a `.tar.xz` folder with the same Python** | **`.tar.xz`**, as the engine-only artifact was: unpack, double-click `install-gui` (or run `./swv-install`). The Python is python-build-standalone's relocatable CPython with Tcl/Tk linked in (SW1 uses the same project), so nothing of the system's Python is needed; the game's build still needs the system's clang and 32-bit libraries (Checks page) |
+| Linux package | AppImage with Python inside (SW1's way: FUSE, read-only mount; a key file "next to the program" is impossible); **a `.tar.xz` folder with the same Python** | first **`.tar.xz`**; then, owner decision after session 18, an **AppImage** (`SakuraWarsV-installer-x86_64.AppImage`, below "The AppImage"); the `.tar.xz` only with `package.py --tarball`. The Python is python-build-standalone's relocatable CPython with Tcl/Tk linked in (SW1 uses the same project), so nothing of the system's Python is needed; the game's build still needs the system's clang and 32-bit libraries (Checks page) |
 | Windows package | PyInstaller one-file exe (SW1; needs Windows to build); python.org's embeddable zip (has no tkinter); **python-build-standalone's Windows build (has tkinter) in the folder** | **python-build-standalone**, packaged on Linux like everything else; `SakuraWarsV-setup.exe` (a 20-line C launcher, built with the same cross toolchain as `swv-install.exe`) starts `python\pythonw.exe` on the wizard |
 
 ### The protocol (`swv-install --porcelain`)
@@ -484,8 +484,9 @@ so that a test can click through every page and take screenshots without touchin
 
 ### User guide (the window)
 
-Unpack the archive. Linux: start `install-gui` (double-click, or `./install-gui`); Windows: double-click
-`SakuraWarsV-setup.exe`. Then:
+Linux: make `SakuraWarsV-installer-x86_64.AppImage` executable and start it without arguments (or with
+`--gui`). Windows: unpack the zip and double-click `SakuraWarsV-setup.exe` (SmartScreen: see "Windows:
+SmartScreen" below). Then:
 
 - **New installation**: Next on Checks; Task "New installation"; choose the `.wbfs` / `.iso` / `.ciso` of the US
   disc; on the Undub page "No undub", "I have an undub image" (choose it) or "Make it from my discs" (PS2 disc 2
@@ -502,10 +503,54 @@ Unpack the archive. Linux: start `install-gui` (double-click, or `./install-gui`
 - **Stopping**: Cancel during the installation asks, then stops at the next safe point; Back and Install again
   continue from there. A failure shows the engine's message and what to do; "Copy the log" copies the whole log
   (it is also `install.log` in the folder).
-- **Linux, which Python**: `install-gui` uses this computer's Python 3.8+ with tkinter when it has one (its Tk
+- **Linux, which Python**: the window (`install-gui` inside the AppImage) uses this computer's Python 3.8+ with tkinter when it has one (its Tk
   draws with the desktop's fonts) and the bundled one otherwise (`SWV_GUI_PYTHON=bundled` forces it: its Tk
   has only the X server's core fonts, so the window is drawn in a plain fixed font). The undub builder always
   runs with the bundled Python.
+
+### The AppImage (Linux)
+
+Owner decision after the first version of this section: the Linux download is an AppImage, as the Sakura
+Wars 1 port's (`packaging/build_appimage.py` there). `package.py linux` makes
+`dist/SakuraWarsV-installer-x86_64.AppImage`: the name says the architecture of the file itself, a 64-bit
+x86 program (the engine, the bundled Python, the runtime); the game it builds is 32-bit (i686).
+
+- **Tools**, as SW1 pins them, given to `package.py` (it downloads nothing) and checked by SHA-256:
+  appimagetool 1.9.1 (`--appimagetool`), the type2 runtime 20251108 (`--appimage-runtime`) and its licence
+  (`--appimage-runtime-licence`, shipped as `licences/LICENSE-AppImage-runtime.txt`). appimagetool runs with
+  `--appimage-extract-and-run` and its temporary copy in the work folder; zstd level 19.
+- **AppDir**: `AppRun`, `sakura-wars-v-installer.desktop`, the icon `sakura-wars-v-installer.png` (drawn by
+  `package.py`: a white V and five pink petals on blue; nothing of the game's) and `.DirIcon`, and the staged
+  tree under `opt/swv-installer` (`swv-install`, `install-gui`, `gui/`, `python/`, `payload/`, `licences/`,
+  `README.txt`).
+- **AppRun**: no arguments and a display: the window (`install-gui`: the system's Python with tkinter, else the
+  bundled one); `--gui [ARGS]`: the window with arguments (`--selftest`); anything else: `swv-install ARGS`,
+  the command line (`--help`, `--disc ... --dest ...`, `--status DIR`, ...); no arguments and no display:
+  `swv-install`'s own questions. It sets `SWV_KEY_DIR` to the AppImage's folder, so that a `common-key.txt` /
+  `common-key.bin` next to the AppImage file is found (nothing can be put next to the program in the
+  read-only mount). Relative paths are taken from where the AppImage was started.
+- **Without FUSE** the runtime says so and names `--appimage-extract-and-run`; with it (or
+  `APPIMAGE_EXTRACT_AND_RUN=1`) the contents are unpacked to `$TMPDIR/appimage_extracted_<hash>` (130 MB) and
+  run from there. This runtime leaves that folder in place (it is reused by the next start); it can be deleted.
+- **Nothing installed refers to the AppImage**: the game is linked into DEST from the payload's objects, the
+  runtime files and documents are copied, `sakurawars5.ini` names DEST's own folders, the `.desktop` entry
+  names DEST's program. (Checked: no `.mount_` path in the installation; the game started after the AppImage
+  had exited.)
+- **Checks**: content, key and path checks run on the staged tree, on the AppDir (the icon is the one allowed
+  `.png`), and on the result unpacked with `--appimage-extract`; the key scan also on the file itself; then the
+  file's `--help` must start the installer.
+- `dist/SHA256SUMS` lists the SHA-256 of every artifact in `dist/` (written by each `package.py` run).
+
+### Windows: SmartScreen
+
+`SakuraWarsV-setup.exe` and `swv-install.exe` are not code-signed (signing needs a paid certificate tied to a
+verified identity). Windows SmartScreen may therefore show "Windows protected your PC" when one of them is
+started from a downloaded zip for the first time: "More info", then "Run anyway". Unblocking the zip in its
+Properties before unpacking avoids it (the files then carry no download mark). The command-line installer
+`swv-install.exe` in the same folder is the alternative to the window; there is no `install.ps1` (it could not
+be tested here: Wine has no PowerShell). Whether a download is the real one: its SHA-256 against the
+`SHA256SUMS` published with the release (`Get-FileHash` in PowerShell). Not seen on real Windows: SmartScreen's
+behaviour was not observed (Wine has none).
 
 ### Results (session 18, 2026-11-28)
 

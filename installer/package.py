@@ -704,18 +704,28 @@ def readme_parts(windows):
         needs = ("  * clang, the 32-bit C/C++ link environment, and the 32-bit libraries the game uses (SDL 3, zlib, zstd,\n"
                  "    libpng, FreeType, a 32-bit Vulkan driver). The installer checks this first and prints the package\n"
                  "    names for Arch, Debian/Ubuntu and Fedora if something is missing.")
-        how = ("Unpack this archive and start install-gui in it (double-click it, or ./install-gui in a terminal):\n"
-               "a window leads through the steps (checks, disc image, undub, key, folder) and runs the installer.\n\n"
-               "Or, without the window, in a terminal:")
-        inside = ("  install-gui        the installer's window (a Python program, run with the Python in python/)\n"
-                  "  gui/               its source\n"
+        how = ("The installer is one file, SakuraWarsV-installer-x86_64.AppImage: a 64-bit Linux program that builds\n"
+               "the 32-bit game. Make it executable (chmod +x, or the file manager's properties) and start it: without\n"
+               "arguments a window leads through the steps (checks, disc image, undub, key, folder) and runs the\n"
+               "installer. Without FUSE (some containers, very old systems) start it with --appimage-extract-and-run.\n"
+               "The installed game does not need the AppImage afterwards. Check that the download is the real one: its\n"
+               "SHA-256 must be the one published with the release (SHA256SUMS; sha256sum -c SHA256SUMS).\n\n"
+               "With arguments it is the command line (\"./SakuraWarsV-installer-x86_64.AppImage --help\"), for example:")
+        inside = ("  install-gui        the installer's window (gui/; run with this computer's Python 3.8+ with tkinter\n"
+                  "                     when it has one, else with the Python in python/)\n"
                   "  python/            Python 3.12 with Tcl/Tk (python-build-standalone), used only by the installer\n"
-                  "  payload/undub      makes the undub from your PS2 discs (with the undub patcher's code and recipe)\n")
+                  "  payload/undub      makes the undub from your PS2 discs (with the undub patcher's code and recipe)\n"
+                  "  (in the AppImage these are under opt/swv-installer; --appimage-extract unpacks it)\n")
     else:
         needs = ("  * 64-bit Windows 10 or 11 (the bundled compiler is a 64-bit program; the game itself is 32-bit)\n"
                  "  * a GPU with Direct3D 12, Direct3D 11 or Vulkan drivers")
         how = ("Unpack this archive and double-click SakuraWarsV-setup.exe: a window leads through the steps (checks,\n"
                "disc image, undub, key, folder) and runs the installer.\n\n"
+               "SakuraWarsV-setup.exe and swv-install.exe are not code-signed (that needs a paid certificate tied to a\n"
+               "verified identity), so Windows SmartScreen may say \"Windows protected your PC\" the first time: choose\n"
+               "\"More info\", then \"Run anyway\". (Unblocking the downloaded zip before unpacking it, in its Properties,\n"
+               "avoids the question.) Check that the download is the real one: its SHA-256 must be the one published\n"
+               "with the release (SHA256SUMS); in PowerShell: Get-FileHash SakuraWarsV-installer-windows-x86.zip\n\n"
                "Or double-click swv-install.exe (it asks for the image, the key and the folder in a console window),\n"
                "or run in a command prompt:")
         inside = ("  payload/runtime    sakurawars5.exe (the platform part; it loads swvgame.dll, the game's program, which is\n"
@@ -892,8 +902,9 @@ GAME_DATA_PATTERNS = (".iso", ".wbfs", ".rvz", ".ciso", ".wia", ".gcz", ".dol", 
                       ".afs", ".bin", ".dat", ".thp", ".brstm", ".arc", ".szs", ".inc", ".elf", ".rel", ".htx", ".tga")
 
 
-def check_no_game_content(stage, game_defined, windows):
-    """Refuses to finish when game data / art, dol-derived includes or compiled game code are in the artifact."""
+def check_no_game_content(stage, game_defined, windows, allowed=()):
+    """Refuses to finish when game data / art, dol-derived includes or compiled game code are in the artifact.
+    allowed: relative paths of files of ours that have such a type (the AppImage's icon, drawn by this script)."""
     bad = []
     binaries = []
     for root, _d, files in os.walk(stage):
@@ -901,7 +912,7 @@ def check_no_game_content(stage, game_defined, windows):
             p = Path(root) / f
             rel = p.relative_to(stage)
             ext = p.suffix.lower()
-            if ext in GAME_DATA_PATTERNS and not (ext == ".inc" and "payload/src/compat" in str(rel)):
+            if ext in GAME_DATA_PATTERNS and not (ext == ".inc" and "payload/src/compat" in str(rel)) and str(rel) not in allowed:
                 bad.append(f"{rel} (game data / image / dol-derived file type)")
             if ext in (".o", ".obj", ".a", ".lib", ".so", ".dll", ".exe") or (os.access(p, os.X_OK) and ext == ""):
                 binaries.append(p)
@@ -1097,6 +1108,10 @@ def main():
     ap.add_argument("--python-licences", help="folder with python-build-standalone's LICENSE.*.txt and tk-9.0.4-license.terms (SHA-256 pinned here)")
     ap.add_argument("--undub-repo", default=str(PORT.parent / "sakura-wars-v-wii-undub"), help="the undub repository (its patcher is vendored)")
     ap.add_argument("--undub-commit", default="HEAD", help="the commit of the undub repository to take the patcher from")
+    ap.add_argument("--appimagetool", help="linux: appimagetool 1.9.1 (appimagetool-x86_64.AppImage; SHA-256 pinned here)")
+    ap.add_argument("--appimage-runtime", help="linux: the AppImage type2 runtime 20251108 (runtime-x86_64; SHA-256 pinned here)")
+    ap.add_argument("--appimage-runtime-licence", help="linux: that runtime's LICENSE (SHA-256 pinned here)")
+    ap.add_argument("--tarball", action="store_true", help="linux: also the folder as a .tar.xz (the AppImage's contents)")
     ap.add_argument("--reuse-payload", help="developer: take payload/ and licences/ from this staged tree of an earlier run (the platform "
                     "part, sources, lists) instead of building them; the installer programs, the GUI and the Python are made new")
     a = ap.parse_args()
@@ -1464,10 +1479,176 @@ def main_reuse(a):
     finish_artifact(a, windows, work, stage, stage / "payload", name, manifest, game_def)
 
 
+# ---------------------------------------------------------------------------------------------------------
+# The Linux installer as an AppImage (docs/installer.md, section 7): as the Sakura Wars 1 port's
+# packaging/build_appimage.py, with its pinned appimagetool and runtime. package.py downloads nothing: the three
+# files are given with --appimagetool, --appimage-runtime, --appimage-runtime-licence and checked here.
+APPIMAGE_NAME = "SakuraWarsV-installer-x86_64.AppImage"
+APPIMAGETOOL = ("appimagetool-1.9.1-x86_64.AppImage", "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
+                "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0")
+APPIMAGE_RUNTIME = ("appimage-runtime-20251108-x86_64", "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64",
+                    "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d")
+APPIMAGE_RUNTIME_LICENCE = ("appimage-runtime-20251108-LICENSE", "https://raw.githubusercontent.com/AppImage/type2-runtime/20251108/LICENSE",
+                            "aa154fc9070614bbe7921f89db11efd1dba7a1f3a41685958110e2230f9c0ca1")
+APPIMAGE_ID = "sakura-wars-v-installer"
+APPRUN = """#!/bin/sh
+# The Sakura Wars V PC port installer, packed as an AppImage (made by installer/package.py).
+#   no arguments:      the installer's window (or, without a display, the command line's questions)
+#   --gui [ARGS]:      the window, with ARGS for it (--selftest SCRIPT)
+#   any other ARGS:    swv-install ARGS, the command line (--help lists them)
+if [ -z "$APPDIR" ]; then
+    APPDIR="$(dirname "$(readlink -f "$0")")"
+    export APPDIR
+fi
+HERE="$APPDIR/opt/swv-installer"
+# a common-key.txt / common-key.bin next to the AppImage file is taken like one next to swv-install
+if [ -n "$APPIMAGE" ]; then
+    SWV_KEY_DIR="$(dirname "$APPIMAGE")"
+    export SWV_KEY_DIR
+fi
+if [ "$1" = "--gui" ]; then
+    shift
+    exec "$HERE/install-gui" "$@"
+fi
+if [ $# -eq 0 ] && { [ -n "$DISPLAY" ] || [ -n "$WAYLAND_DISPLAY" ]; }; then
+    exec "$HERE/install-gui"
+fi
+exec "$HERE/swv-install" "$@"
+"""
+APPIMAGE_DESKTOP = f"""[Desktop Entry]
+Type=Application
+Name=Sakura Wars V (PC port): install
+Comment=Builds the PC port of Sakura Wars: So Long, My Love from your own Wii disc image
+Exec=AppRun
+Icon={APPIMAGE_ID}
+Categories=Game;
+Terminal=false
+"""
+
+
+def draw_icon(path, size=256):
+    """The installer's icon, drawn here (nothing of the game's): a white "V" on a deep blue rounded square with a
+    ring of five pink petals."""
+    import math
+    import struct
+    import zlib
+    rows = []
+    for y in range(size):
+        row = bytearray([0])
+        for x in range(size):
+            u, v = (x + 0.5) / size, (y + 0.5) / size
+            dx, dy = abs(u - 0.5) - 0.36, abs(v - 0.5) - 0.36
+            corner = math.hypot(max(dx, 0), max(dy, 0)) - 0.10
+            if corner > 0:
+                row += b"\0\0\0\0"
+                continue
+            c = (int(0x1d + 0x20 * v), int(0x2b + 0x30 * v), int(0x5a + 0x40 * v))
+            # the petals: five small discs on a ring
+            px, py = u - 0.5, v - 0.5
+            for k in range(5):
+                a = -math.pi / 2 + k * 2 * math.pi / 5
+                if math.hypot(px - 0.30 * math.cos(a), py - 0.30 * math.sin(a)) < 0.075:
+                    c = (0xf4, 0xa6, 0xc4)
+            # the "V": two strokes from the top corners to the bottom middle
+            for sx in (0.30, 0.70):
+                ax, ay, bx, by = sx, 0.26, 0.5, 0.76
+                t = max(0.0, min(1.0, ((u - ax) * (bx - ax) + (v - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2)))
+                if math.hypot(u - (ax + t * (bx - ax)), v - (ay + t * (by - ay))) < 0.055:
+                    c = (0xff, 0xff, 0xff)
+            row += bytes((*c, 255))
+        rows.append(bytes(row))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b""))
+
+
+def pinned(path, entry, option):
+    name, url, want = entry
+    if not path:
+        die(f"{option} FILE is needed for the AppImage ({name}, from {url}; or --no-archive)")
+    path = Path(path)
+    got = sha256_file(path)
+    if got != want:
+        die(f"{path}: SHA-256 {got}, expected {want} ({url})")
+    return path
+
+
+def build_appimage(a, work, stage, name, game_def):
+    """dist/SakuraWarsV-installer-x86_64.AppImage: the staged tree under opt/swv-installer of an AppDir, packed
+    with appimagetool and the pinned runtime; every check runs again on the AppDir and on the unpacked result."""
+    tool = pinned(a.appimagetool, APPIMAGETOOL, "--appimagetool")
+    runtime = pinned(a.appimage_runtime, APPIMAGE_RUNTIME, "--appimage-runtime")
+    pinned(a.appimage_runtime_licence, APPIMAGE_RUNTIME_LICENCE, "--appimage-runtime-licence")
+    appdir = work / "AppDir"
+    if appdir.exists():
+        shutil.rmtree(appdir)
+    (appdir / "opt").mkdir(parents=True)
+    shutil.copytree(stage, appdir / "opt" / "swv-installer", symlinks=True)
+    (appdir / "AppRun").write_text(APPRUN)
+    (appdir / f"{APPIMAGE_ID}.desktop").write_text(APPIMAGE_DESKTOP)
+    draw_icon(appdir / f"{APPIMAGE_ID}.png")
+    (appdir / ".DirIcon").symlink_to(f"{APPIMAGE_ID}.png")
+    for p in appdir.rglob("*"):   # open to every user, whatever the archives and the umask say
+        if not p.is_symlink():
+            p.chmod(0o755 if p.is_dir() or os.access(p, os.X_OK) or p.name == "AppRun" else 0o644)
+    icon = {f"{APPIMAGE_ID}.png"}
+    check_no_game_content(appdir, game_def, False, allowed=icon)
+    check_no_common_key([appdir], work)
+    check_no_build_paths(appdir)
+    out = Path(a.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    img = out / APPIMAGE_NAME
+    img.unlink(missing_ok=True)
+    tool.chmod(0o755)
+    # appimagetool runs extracted (no FUSE needed here); its copy goes into the work folder, not /tmp
+    tmp = work / "appimage-tmp"
+    tmp.mkdir(exist_ok=True)
+    run([tool, "--appimage-extract-and-run", "--no-appstream", "--runtime-file", runtime, "--comp", "zstd",
+         "--mksquashfs-opt", "-Xcompression-level", "--mksquashfs-opt", "19", appdir, img],
+        env={**os.environ, "ARCH": "x86_64", "APPIMAGE_EXTRACT_AND_RUN": "1", "TMPDIR": str(tmp)})
+    img.chmod(0o755)
+    # what the file holds, unpacked by itself, checked again
+    check = work / "appimage-check"
+    if check.exists():
+        shutil.rmtree(check)
+    check.mkdir()
+    run([img, "--appimage-extract"], cwd=check, capture=True)
+    root = check / "squashfs-root"
+    if not (root / "opt/swv-installer/payload/manifest.txt").is_file():
+        die(f"{img.name} does not unpack to the expected tree")
+    check_no_game_content(root, game_def, False, allowed=icon)
+    check_no_common_key([root, img], work)
+    check_no_build_paths(root)
+    r = subprocess.run([str(img), "--help"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                       env={**os.environ, "APPIMAGE_EXTRACT_AND_RUN": "1", "TMPDIR": str(tmp)})
+    if r.returncode != 0 or "swv-install" not in r.stdout:
+        die(f"{img.name} --help does not run the installer:\n{r.stdout[-2000:]}")
+    shutil.rmtree(check)
+    shutil.rmtree(tmp)
+    log(f"artifact: {img} ({img.stat().st_size / 1e6:.1f} MB; its unpacked contents passed the same checks; --help runs)")
+
+
+def write_sha256sums(out):
+    """dist/SHA256SUMS: the SHA-256 of every installer artifact in the folder (sha256sum format), published with a
+    release so that a download can be checked"""
+    out = Path(out)
+    files = sorted(p for p in out.glob("SakuraWarsV-installer-*") if p.is_file())
+    (out / "SHA256SUMS").write_text("".join(f"{sha256_file(p)}  {p.name}\n" for p in files))
+    log(f"{out / 'SHA256SUMS'}: {', '.join(p.name for p in files)}")
+
+
 def finish_artifact(a, windows, work, stage, payload, name, manifest, game_def):
     """the GUI, the lists, the README, the checks, the archive"""
     if not a.no_gui:
         manifest.update(stage_gui(stage, payload, a.target, a, work))
+    if not windows and not a.no_archive:
+        lic = pinned(a.appimage_runtime_licence, APPIMAGE_RUNTIME_LICENCE, "--appimage-runtime-licence")
+        (stage / "licences" / "LICENSE-AppImage-runtime.txt").write_text(
+            "The AppImage runtime (https://github.com/AppImage/type2-runtime, release 20251108) is the start of the file\n"
+            f"{APPIMAGE_NAME}: it mounts (or unpacks) the rest and starts AppRun. Its licence, which also names what is\n"
+            "linked into it:\n\n" + lic.read_text(errors="replace"))
     with open(payload / "manifest.txt", "w", newline="\n") as f:
         for k, v in manifest.items():
             f.write(f"{k}={v}\n")
@@ -1487,7 +1668,9 @@ def finish_artifact(a, windows, work, stage, payload, name, manifest, game_def):
     check_no_build_paths(stage)
     tree_listing(stage)
 
-    if not a.no_archive:
+    if not a.no_archive and not windows:
+        build_appimage(a, work, stage, name, game_def)
+    if not a.no_archive and (windows or a.tarball):
         out = Path(a.out)
         out.mkdir(parents=True, exist_ok=True)
         if windows:
@@ -1500,6 +1683,8 @@ def finish_artifact(a, windows, work, stage, payload, name, manifest, game_def):
             run(["tar", "-C", work, "--owner=0", "--group=0", "--numeric-owner", "-cJf", arc, name], env={**os.environ, "XZ_OPT": "-9 -T0"})
         check_no_common_key([arc], work)  # the packed file as well (the scan above is what sees inside it)
         log(f"artifact: {arc} ({arc.stat().st_size / 1e6:.1f} MB)")
+    if not a.no_archive:
+        write_sha256sums(a.out)
     log(f"staged tree: {stage}")
 
 

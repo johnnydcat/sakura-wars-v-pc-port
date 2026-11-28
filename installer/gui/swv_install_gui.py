@@ -774,10 +774,13 @@ class App(tk.Tk):
         return out if m not in ("remove", "uninstall") else []
 
     def beside_key(self):
-        for name in ("common-key.bin", "common-key.txt"):
-            p = eng.ROOT / name
-            if p.is_file():
-                return p
+        """a key file next to the installer (the folder of the AppImage, when it is one: SWV_KEY_DIR)"""
+        dirs = [eng.ROOT] + ([Path(os.environ["SWV_KEY_DIR"])] if os.environ.get("SWV_KEY_DIR") else [])
+        for d in dirs:
+            for name in ("common-key.bin", "common-key.txt"):
+                p = d / name
+                if p.is_file():
+                    return p
         return None
 
     def page_key(self):
@@ -789,7 +792,7 @@ class App(tk.Tk):
                   "asks again.", "Grey.TLabel")
         beside = self.beside_key()
         if beside:
-            ttk.Radiobutton(self.body, text=f"Use {beside.name} next to the installer", variable=self.key_mode,
+            ttk.Radiobutton(self.body, text=f"Use {beside} (next to the installer)", variable=self.key_mode,
                             value="beside").pack(anchor="w")
         ttk.Radiobutton(self.body, text="Paste or type the key (32 hex digits; what you type is hidden):",
                         variable=self.key_mode, value="paste").pack(anchor="w", pady=(4, 0))
@@ -988,7 +991,9 @@ class App(tk.Tk):
 
         def q(a):
             return f'"{a}"' if (" " in a or not a) else a
-        line = ("swv-install.exe " if eng.WINDOWS else "./swv-install ") + " ".join(q(a) for a in args)
+        prog = ("swv-install.exe" if eng.WINDOWS else
+                "./" + Path(os.environ["APPIMAGE"]).name if os.environ.get("APPIMAGE") else "./swv-install")
+        line = q(prog) + " " + " ".join(q(a) for a in args)
         return line.replace("--common-key-stdin", "--common-key-file KEYFILE")
 
     def page_summary(self):

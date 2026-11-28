@@ -3082,3 +3082,22 @@ the undub from the discs added); `--game-version undub` on the installation made
 subtitles. Not run: real Windows, other distributions. Run dir: `<scratchpad>/runs_gui` (own weston displays
 `:1` (pixman, GUI) and `:2` (GL, game), private Wine prefix, `t_scenario.py`, `run_gui.sh`, `run_wine.sh`,
 `ovl_compare.py`); downloads in `../inst-work/gui-dl`.
+
+### The Linux installer as an AppImage; SmartScreen note (owner decisions)
+
+- `package.py linux` now makes `dist/SakuraWarsV-installer-x86_64.AppImage` (30.0 MB) the SW1 way: pinned
+  appimagetool 1.9.1 and type2 runtime 20251108 (given to `package.py`, SHA-256 checked), AppDir with `AppRun`,
+  a `.desktop` file and an icon drawn by `package.py`, the staged tree under `opt/swv-installer`. No arguments:
+  the window (system Python with tkinter, else the bundled one, as decided); arguments: `swv-install`. A key
+  file next to the AppImage is found (`SWV_KEY_DIR`); `--status DIR` is accepted. The `.tar.xz` is made only
+  with `--tarball`. All checks run on the AppDir and on the unpacked file. `dist/SHA256SUMS` is written.
+- Tested from the AppImage alone in an empty folder (own weston `:3`/`:4`): GUI new US install with a
+  `.desktop` entry (with FUSE); the undub from the discs added through the GUI with FUSE taken away (`PATH`
+  without `fusermount`: the runtime refuses and names `--appimage-extract-and-run`, which then works;
+  it leaves its unpacked copy in `/tmp`, deleted by hand); remove and add again (both variants) and a new US
+  install on the command line, relative paths, a wrong `common-key.txt` next to the AppImage found and refused;
+  GUI uninstall (folder and entry removed); the game started after the AppImage had exited, no `.mount_` path
+  in the installation. Payload still the session-12 one (`--reuse-payload`).
+- README, the Windows installer's README and installer.md: SmartScreen ("More info" > "Run anyway"; unblocking
+  the zip avoids it; `swv-install.exe` as the command-line alternative; no `install.ps1`, Wine has no
+  PowerShell to test it with) and how to check the download against `SHA256SUMS`.

@@ -275,7 +275,7 @@ static void usage(void) {
     "                   image and no key are needed, the installed files are the Wii-side inputs\n"
     "  --jpn-disc ISO   optional: the Japanese PS2 release (SLPM-67009), for the Japanese sound of movie mv3320\n\n"
     "An existing installation (--dest DIR):\n"
-    "  --status         say what it has (versions, whether the second version is complete, who built it)\n"
+    "  --status [DIR]   say what it has (versions, whether the second version is complete, who built it)\n"
     "  --remove-version remove the second version (the undub, or the US release of an undub installation)\n"
     "  --start-version us|undub   which version the game starts with (the Game version setting)\n"
     "  Adding the other version later (--undub-disc IMAGE, or --ps2-disc) does not rebuild the game; giving the\n"
@@ -293,7 +293,7 @@ static void usage(void) {
     "The Wii common key: a disc image is encrypted, and reading it needs the 16-byte key that every Wii console\n"
     "and every Wii disc tool has. It is NOT included in this installer and the installer cannot supply it; you\n"
     "provide it. In this order: --common-key, --common-key-file, the environment variable " KEY_ENV " (32 hex\n"
-    "digits), a file " KEY_FILE_BIN " (16 bytes) or " KEY_FILE_TXT " (32 hex digits) next to this program;\n"
+    "digits), a file " KEY_FILE_BIN " (16 bytes) or " KEY_FILE_TXT " (32 hex digits) next to this program (or next to the AppImage);\n"
     "otherwise the installer asks for it. The key is checked against a fingerprint before anything is done, is\n"
     "used to read the image, and is never stored, printed or logged.\n");
 }
@@ -324,7 +324,10 @@ static void parse_args(int argc, char** argv) {
     else if (!strcmp(a, "--header-only")) opt.header_only = 1;
     else if (!strcmp(a, "--check-key")) opt.check_key = 1;
     else if (!strcmp(a, "--check-tools")) opt.check_tools = 1;
-    else if (!strcmp(a, "--status")) opt.status = 1;
+    else if (!strcmp(a, "--status")) { // also --status DIR
+      opt.status = 1;
+      if (i + 1 < argc && argv[i + 1][0] != '-' && !opt.dest) opt.dest = argv[++i];
+    }
     else if (!strcmp(a, "--remove-version")) opt.remove_version = 1;
     else if (!strcmp(a, "--start-version")) {
       opt.start_version = VAL();
@@ -477,8 +480,12 @@ static const char* get_common_key_once(uint8_t key[16]) {
   }
   plat_exe_dir(dir, sizeof dir);
   static const char* const names[] = {KEY_FILE_BIN, KEY_FILE_TXT};
-  for (int i = 0; i < 2; i++) {
-    join(p, sizeof p, dir, names[i]);
+  // also the folder of the AppImage the installer is packed in (its AppRun sets SWV_KEY_DIR: the program itself
+  // lives in a read-only mount, where no file can be put next to it)
+  const char* kd = getenv("SWV_KEY_DIR");
+  for (int i = 0; i < 4; i++) {
+    if (i >= 2 && (!kd || !*kd)) break;
+    join(p, sizeof p, i < 2 ? dir : kd, names[i % 2]);
     if (plat_file_size(p) < 0) continue;
     int r = read_key_file(p, key);
     if (r < 0) DIE("bad-key", "cannot read the key file %s", p);
