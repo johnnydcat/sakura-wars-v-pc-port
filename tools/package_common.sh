@@ -112,20 +112,22 @@ TXT
   if [ "$platform" = windows ]; then
     cat <<'TXT'
 Double-click sakurawars5.exe (a console window with the log opens next to the game window), or start it from
-a command prompt to pass options. Needs 32-bit capable Windows 10 or 11 and a GPU with Direct3D 12,
-Direct3D 11 or Vulkan drivers. Keep webgpu_dawn.dll (and any other .dll in this folder) next to the exe.
+a command prompt to pass options. Needs 32-bit capable Windows 10 or 11 and a GPU with Vulkan, Direct3D 12
+or Direct3D 11 drivers. Keep webgpu_dawn.dll (and any other .dll in this folder) next to the exe.
 No Visual C++ redistributable is needed.
 
 Everything the program prints is also written to sakurawars5.log in this folder (the previous run's is kept as
 sakurawars5.1.log). If something goes wrong, please report it with that file: it names the graphics backend and
 adapter, the window and display sizes, and the result of the start-up check of the text edges.
 
-If the picture is wrong or the program stops at start-up with a graphics error, try another graphics backend:
-add a line to sakurawars5.ini
+Graphics: the game draws with Vulkan if the GPU driver provides it, else with Direct3D 12, else Direct3D 11; it
+chooses by itself and the log says which one it uses and why ("[display] backend: ..."). If the picture is wrong
+or the game stops with a graphics error, choose another one in PC Settings (F1) -> Display -> Graphics backend
+(takes effect at the next start), or add a line to sakurawars5.ini
 
-    backend=vulkan          (or d3d11, d3d12)
+    backend=d3d12          (or vulkan, d3d11; auto = the default)
 
-or set the environment variable SWV_BACKEND to the same value.
+A chosen backend is tried first; if it cannot start, the others are tried.
 TXT
   else
     cat <<'TXT'
@@ -186,7 +188,8 @@ button of a gamepad, Backspace on the keyboard), F1, or both stick buttons of a 
 second. The game is held while it is open. It has:
 
   Display   Windowed / Fullscreen (borderless, the desktop's resolution; also F11 or Alt+Enter), internal
-            resolution, glow edges (soft / as on the Wii), VSync
+            resolution, glow edges (soft / as on the Wii), text edges, VSync, graphics backend (Windows:
+            Automatic, Vulkan, Direct3D 12 or Direct3D 11; at the next start)
   Volume    Master, Voices, Music, Sound effects, Movies: 0 to 100 %; 100 % is the game's original level
   Controller  Stick deadzone: Standard, or 0 to 50 % (for sticks that drift), with a live view of the stick
   Exit game   quits the game after a question (a save that is being written is finished first)
@@ -206,7 +209,7 @@ Everything is kept in sakurawars5.ini; OPTIONS.md describes the keys and what ea
                     a setting of sakurawars5.ini for this run only
   --lang N          system language reported to the game
   --help            prints the names of all options; the development ones are explained in CONTROLS.md
-Environment variables: SWV_DATA, SWV_SAVE_DIR, SWV_BACKEND (d3d11|d3d12|vulkan), SWV_RENDER_SCALE=N (internal
+Environment variables: SWV_DATA, SWV_SAVE_DIR, SWV_BACKEND (auto|vulkan|d3d12|d3d11), SWV_RENDER_SCALE=N (internal
 resolution N x 640x480; default: fitted to the window), SWV_SOFT_ADDITIVE=0, SWV_WPAD_DEVICE=core|nunchuk|classic.
 
 8. Differences from the Wii version

@@ -714,7 +714,8 @@ def readme_parts(windows):
                   "  (in the AppImage these are under opt/swv-installer; --appimage-extract unpacks it)\n")
     else:
         needs = ("  * 64-bit Windows 10 or 11 (the bundled compiler is a 64-bit program; the game itself is 32-bit)\n"
-                 "  * a GPU with Direct3D 12, Direct3D 11 or Vulkan drivers")
+                 "  * a GPU with Vulkan, Direct3D 12 or Direct3D 11 drivers (the game uses Vulkan if it can, else Direct3D;\n"
+                 "    PC Settings -> Display -> Graphics backend chooses one)")
         how = ("The installer is one program, {windows_name}: a 64-bit Windows program (its\n"
                "Python and compiler are 64-bit) that builds the 32-bit game. Double-click it: a window leads through the\n"
                "steps (checks, disc image, undub, key, folder) and runs the installer. The first start unpacks it once\n"

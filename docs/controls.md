@@ -189,7 +189,8 @@ asked for. Sources: `src/main/main.cpp` (options, hotkeys), `src/main/dev_cheats
 | `--win-battle [TURN]` | dev cheat: destroys the enemy units of the current area one by one, with TURN only from that turn of the stage on (F9; see above) |
 
 `sakurawars5.ini` (working directory, then next to the executable; `--config FILE` names another): `data=DIR`,
-`backend=d3d11|d3d12|vulkan`, the lines the installer writes about the installed data (`data_version=`,
+`backend=auto|vulkan|d3d12|d3d11` (the graphics backend; also a row of the PC settings; `backend_auto_avoid=` is
+written by the game), the lines the installer writes about the installed data (`data_version=`,
 `overlay=`), and the PC settings (`fullscreen`, `window`, `render_scale`, `soft_glow`, `text_edges`, `vsync`,
 `volume_master`, `volume_voice`, `volume_music`, `volume_sfx`, `volume_movie`, `stick_deadzone`, `map_walk`, `game_version`,
 `window_pos`), which the
@@ -216,7 +217,9 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 |---|---|
 | `SWV_DATA=DIR` | data root (see `--data`) |
 | `SWV_SAVE_DIR=DIR` | save folder (see `--save`) |
-| `SWV_BACKEND=d3d11\|d3d12\|vulkan\|null` | graphics backend (default: aurora's choice; on Windows D3D12 first). Also `backend=` in `sakurawars5.ini` |
+| `SWV_BACKEND=auto\|vulkan\|d3d12\|d3d11\|null` | graphics backend for this run (as `--set backend=`; the setting is `backend=` in `sakurawars5.ini` and the PC settings row "Graphics backend"). Default: Windows Vulkan, else Direct3D 12, else Direct3D 11; Linux Vulkan. A named backend is tried first, the others follow. [options.md](options.md), "Graphics backend" |
+| `SWV_BACKEND_TEST_FAIL=vulkan,d3d12` | test: those backends are refused as if they had no usable adapter (the next one of the order is tried) |
+| `SWV_BACKEND_TEST_LOST=F` | test: Dawn loses the device at frame F (the path of a driver reset: `backend_auto_avoid=`, message, exit status 4) |
 | `SWV_RENDER_SCALE=N` | internal resolution N x 640x480 (1 = native; 0 = the window's own size). Default: the smallest multiple that covers the picture in the window, at most 6. Overrides `render_scale=` of the ini for the run. `docs/deviations/README.md` entry 2 |
 | `SWV_SOFT_ADDITIVE=0` | glow edges as on the Wii (default: soft). Overrides `soft_glow=`. `docs/deviations/README.md` entry 1 |
 | `SWV_TEXT_EDGES=0` | the game's text drawn with the soft edges of the magnified font, as on the Wii (default: above 640x480 sharp edges, `1`). Overrides `text_edges=`. `docs/deviations/README.md` entry 11. Dev: `SWV_TEXT_EDGES=point` draws the font with point sampling instead of sharp edges (a comparison) |
@@ -233,7 +236,7 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 | `SWV_PSO_WAIT=MS` | how long per frame draws may wait for render pipelines that are still compiling (default 1000; `0` = do not wait: such draws are skipped, as before session 22). `docs/gfx_bridge.md`, "Pipelines and caches" |
 | `SWV_PSO_THREADS=N` | pipeline compile threads (default half the processors, 1 to 4) |
 | `AURORA_DUMP_WGSL=DIR` | dev: every shader aurora generates is written to `DIR/gx_HASH.wgsl` (`gx_HASH_edgesN.wgsl` for text-edge shaders), for offline translation with Tint (`docs/gfx_bridge.md`) |
-| `SWV_NO_DIALOG=1` | Windows: no message box when the game data is not found (scripted runs) |
+| `SWV_NO_DIALOG=1` | Windows: no message box when the game data is not found or no graphics backend works (scripted runs) |
 | `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` | SDL's own: gamepad input also while the window has no focus |
 | `SWV_TRACE=gx,input,audio,pso` | dev: trace channels on the terminal (`all` = every channel): `gx` a draw summary every 120 frames, every build / refresh of stitched picture tiles, every piece of a picture drawn without a stitched copy (`stitch fallback`) and the sprite-edge counts (with the check that no stitched copy is drawn in 3D), `input` every change of the emulated remote, `audio` the output peak level per second, `pso` one line per frame in which render pipelines were compiled, missed, waited for or skipped |
 | `SWV_OSREPORT=0` | dev: drop the game's own log output (`OSReport`) |

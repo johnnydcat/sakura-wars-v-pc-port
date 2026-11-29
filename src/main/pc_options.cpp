@@ -10,6 +10,7 @@
 // the game works here with the same buttons: D-pad / stick = move and change, A = confirm, B = close; plus the
 // mouse, and Esc / F1 on the keyboard.
 #include "pc_options.h"
+#include "pc_backend.h"
 #include "pc_settings.h"
 
 #include <aurora/aurora.h>
@@ -68,7 +69,7 @@ struct Row {
   const char* help;
 };
 enum {
-  R_MODE, R_SCALE, R_GLOW, R_TEXT, R_VSYNC, R_MASTER, R_VOICE, R_MUSIC, R_SFX, R_MOVIE, R_DEADZONE, R_MAPWALK, R_VERSION, R_DEFAULTS,
+  R_MODE, R_SCALE, R_GLOW, R_TEXT, R_VSYNC, R_BACKEND, R_MASTER, R_VOICE, R_MUSIC, R_SFX, R_MOVIE, R_DEADZONE, R_MAPWALK, R_VERSION, R_DEFAULTS,
   R_CLOSE, R_EXIT, R_COUNT
 };
 const Row kRows[R_COUNT] = {
@@ -87,6 +88,7 @@ const Row kRows[R_COUNT] = {
      "the text is drawn as Original (see sakurawars5.log)."},
     {nullptr, "VSync", CHOICE, R_VSYNC,
      "Off: the game paces itself at 59.94 frames per second. On: frames are also synchronised with the display."},
+    {nullptr, "Graphics backend", CHOICE, R_BACKEND, ""},  // help: backend_help()
     {"Volume", "Master", SLIDER, R_MASTER, "Everything. 100 % is the game's original level."},
     {nullptr, "Voices", SLIDER, R_VOICE, "Spoken lines in story scenes and battles (the game's voice players)."},
     {nullptr, "Music", SLIDER, R_MUSIC, "Background music (the game's music player)."},
@@ -102,7 +104,7 @@ const Row kRows[R_COUNT] = {
     {"Game", "Game version", CHOICE, R_VERSION, ""},
     {nullptr, "Defaults", BUTTON, R_DEFAULTS,
      "Windowed, automatic resolution, soft glow edges, sharp text edges, VSync off, every volume at 100 %, standard stick deadzone, free map walking. "
-     "The game version is not changed."},
+     "The graphics backend and the game version are not changed."},
     {nullptr, "Close", BUTTON, R_CLOSE, "Back to the game. Settings are saved in sakurawars5.ini."},
     {nullptr, "Exit game", BUTTON, R_EXIT,
      "Quits the game, after asking. Progress since the last save is lost; a save that is being written is finished "
@@ -139,6 +141,7 @@ Field field_of(int id) {
   case R_MOVIE: return F_VOL_MOVIE;
   case R_DEADZONE: return F_STICK_DEADZONE;
   case R_MAPWALK: return F_MAP_WALK;
+  case R_BACKEND: return F_BACKEND;
   default: return F_GAME_VERSION;
   }
 }
@@ -231,6 +234,7 @@ std::string choice_text(int id) {
   case R_MAPWALK: return s.mapWalkFree ? "Free (360\xc2\xb0)" : "Original (Wii)";
   case R_VERSION:
     return pending_version() == "undub" ? "Undub (Japanese voices)" : "US Wii release (English voices)";
+  case R_BACKEND: return backend_row_text();
   default: return "";
   }
 }
@@ -249,7 +253,9 @@ std::string version_help() {
   return h;
 }
 
-bool row_enabled(int id) { return id != R_VERSION || version_available(); }
+bool row_enabled(int id) {
+  return (id != R_VERSION || version_available()) && (id != R_BACKEND || backend_choosable());
+}
 
 void change(int id, int dir) {
   Settings& s = get();
@@ -270,6 +276,7 @@ void change(int id, int dir) {
   case R_VSYNC: s.vsync = !s.vsync; break;
   case R_MAPWALK: s.mapWalkFree = !s.mapWalkFree; break;
   case R_VERSION: s.gameVersion = pending_version() == "undub" ? "us" : "undub"; break;
+  case R_BACKEND: backend_change(dir); break;
   case R_DEADZONE:
     // Standard, then 0 % to 50 % in steps of 5
     if (s.stickDeadzone < 0) {
@@ -352,6 +359,9 @@ Layout make_layout() {
   L.font = g_fonts[k - 1] ? g_fonts[k - 1] : ImGui::GetFont();
   L.fs = 13.0f * k;
   L.lh = std::round(L.fs * 1.42f);
+  if (k == 1 && units * L.lh + 2.0f * L.fs > ph) {  // a 640x480 window: closer lines rather than a cut-off panel
+    L.lh = std::max(L.fs + 2.0f, std::floor((ph - 2.0f * L.fs) / units));
+  }
   L.pad = L.fs;
   const float w = std::min(46.0f * L.fs, pw * 0.97f), h = units * L.lh + 2.0f * L.pad;
   L.p0 = ImVec2(std::floor(L.pic0.x + (pw - w) * 0.5f), std::floor(L.pic0.y + std::max(0.0f, (ph - h) * 0.5f)));
@@ -503,7 +513,7 @@ void draw(const Layout& L) {
       text(L.valX1 - text_w(L, pct), L.rowY[i], col, pct);
     }
   }
-  const std::string help = g_sel == R_VERSION ? version_help() : kRows[g_sel].help;
+  const std::string help = g_sel == R_VERSION ? version_help() : g_sel == R_BACKEND ? backend_help() : kRows[g_sel].help;
   float helpW = L.p1.x - L.p0.x - 2.0f * L.pad;
   if (g_sel == R_DEADZONE) {
     // Live view of the left stick: the ring is the dead zone, the dot is the stick as the controller reports it,

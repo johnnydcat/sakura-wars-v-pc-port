@@ -43,7 +43,7 @@ add_subdirectory(platform)                  # B/C/E platform layers
 # linked only through swv_gfx's renamed swv_aurora::* archives (never aurora::* directly).
 if (SWV_WITH_AURORA AND TARGET swv_game AND TARGET swv_gfx)
   add_executable(sakurawars5 src/main/main.cpp src/main/dev_autobattle.cpp src/main/dev_cheats.cpp
-                 src/main/pc_settings.cpp src/main/pc_options.cpp src/main/pc_log.cpp)
+                 src/main/pc_settings.cpp src/main/pc_options.cpp src/main/pc_log.cpp src/main/pc_backend.cpp)
   target_compile_definitions(sakurawars5 PRIVATE SWV_DEFAULT_DATA_ROOT="${SWV_DEFAULT_DATA_ROOT}")
   # aurora's headers (aurora.h, SDL3) without linking the original archives
   target_link_libraries(sakurawars5 PRIVATE $<COMPILE_ONLY:aurora::core>)

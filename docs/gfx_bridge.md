@@ -657,7 +657,7 @@ pipelines that are neither in the list nor in the per-user cache.
 | File | Where | What | Clear it by |
 |---|---|---|---|
 | `pipeline_cache.db` | Windows `%APPDATA%\Sakura Wars V`, Linux `$XDG_DATA_HOME/Sakura Wars V` (default `~/.local/share/Sakura Wars V`) | the pipeline configurations this computer has used (aurora); compiled in the background at every start | deleting the file (with `-wal` / `-shm`) |
-| `dawn_cache.db` | same folder | Dawn's compiled shaders (Direct3D: the compiled HLSL; Vulkan: the driver's pipeline cache data), keyed by the shader text and compiler options | deleting the file |
+| `dawn_cache.db` (Vulkan), `dawn_cache_d3d12.db`, `dawn_cache_d3d11.db` | same folder | Dawn's compiled shaders (Direct3D: the compiled HLSL; Vulkan: the driver's pipeline cache data), keyed by the shader text and compiler options, the backend, the adapter and its driver. One file per backend since session 23 (aurora-0007): aurora deletes every row a run did not use once its warm-up is done, so with one shared file each switch of the graphics backend threw away the other backend's compiled shaders | deleting the file |
 | `initial_pipeline_cache.db` | next to the program (read only) | the shipped pre-warm list | not needed: rebuilt / reinstalled with the game |
 | the driver's cache | Mesa: `~/.cache/mesa_shader_cache*`; NVIDIA / AMD on Windows: their own | compiled GPU code | the driver's documentation |
 
@@ -666,6 +666,17 @@ the warm-up is fast and nothing waits. The per-user cache is tied to the build's
 (`gx13-<hash>`, below): when a new build has another stamp, aurora empties `pipeline_cache.db` once (log line
 `Pipeline cache was written by a build with other pipeline configurations ... emptied`); a cache from before
 stamps existed is kept.
+
+**Per backend** (session 23, "Graphics backend" in [options.md](options.md)): `pipeline_cache.db` and the shipped
+list hold GX configurations, which do not depend on the backend (the same rows under Linux / Vulkan and Windows;
+what differs per device, such as dual-source blending, is decided when a configuration is compiled), so the
+pre-warm works the same after a switch of backend. Dawn's keys contain the backend, the adapter, the driver
+version and the device toggles, so a blob of one backend or driver is never used for another (a driver update
+simply misses and recompiles); each backend has its own `dawn_cache*.db` so that a switch does not prune the
+other's. A start that tries a backend and falls back (`Vulkan unavailable ..., using Direct3D 12`) opens the file
+of the backend that is used. Before session 23 the Windows build used `dawn_cache.db` for Direct3D 12: on the
+first start with Vulkan those rows are pruned once from that file, and Direct3D 12 starts a new
+`dawn_cache_d3d12.db`.
 
 ### The pipeline stamp and the list's validity
 

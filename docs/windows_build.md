@@ -14,9 +14,9 @@ static screens are pixel-identical to the Linux build's (ImageMagick `compare -m
 and fixed in session 21 (`docs/bringup.md`, "Session 21 — win2"): the window opened at the top left corner with its
 title bar above the screen (aurora was given the position 0,0) and could not be moved; and the game's text was
 broken with "Text edges: Sharp" and faint with "Original" (a float -> `s8` conversion in the decomp that the
-Windows compiler vectorised with saturation; `docs/gfx_bridge.md`, "Textures: text edges"). Which backend Windows
-picked there is not known yet: the log file (below) now says it. See "Not verified without a real Windows machine"
-at the end.
+Windows compiler vectorised with saturation; `docs/gfx_bridge.md`, "Textures: text edges"). Dawn picked Direct3D
+12 there (Quadro T2000), and the game works on it. Since session 23 the default is **Vulkan, else Direct3D 12, else
+Direct3D 11** (section "Graphics backend" below). See "Not verified without a real Windows machine" at the end.
 
 ## Cross build from Linux (the working steps)
 
@@ -290,6 +290,48 @@ The existing build directory was reused by removing its `CMakeCache.txt` and con
 the main tree: the FetchContent sources and Dawn's objects stay valid (same absolute paths), so only aurora, the
 platform layers and the game were recompiled.
 
+## Graphics backend (session 23)
+
+Owner's decision: "Make Vulkan the Windows default with the fallback and settings row." Vulkan is the backend all
+testing used (Linux natively, the Windows build under Wine); on Direct3D 12 every new pipeline is two FXC compiles
+(below), which made the first scenes slow on the owner's PC.
+
+- **Default (Automatic):** Vulkan, else Direct3D 12, else Direct3D 11. aurora tries exactly this order (patch
+  `aurora-0007-backend-order.patch`; before it, aurora tried D3D12, Vulkan, D3D11 and then its Null backend, a
+  black window). The log line `[display] backend: ...` names the backend, the adapter, and every backend that was
+  passed over with its reason, e.g. `Vulkan unavailable (no Vulkan driver installed: vulkan-1.dll not found),
+  using Direct3D 12`.
+- **Forcing one:** PC Settings → Display → Graphics backend (Automatic / Vulkan / Direct3D 12 / Direct3D 11,
+  next start), `backend=vulkan|d3d12|d3d11` in `sakurawars5.ini`, `--set backend=...` or `SWV_BACKEND=...` for one
+  run. A forced backend is tried first; if it cannot start, the others follow and the row and the log say so.
+- **Why a missing Vulkan cannot hurt:** the exe does not import `vulkan-1.dll` (import table: KERNEL32, USER32, ...,
+  dxgi, webgpu_dawn.dll; `webgpu_dawn.dll` imports only KERNEL32 / USER32 / `api-ms-win-core-*`). Dawn opens the
+  loader with `LoadLibraryExA("vulkan-1.dll", LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)` at run time (`DynamicLib.cpp`); a
+  missing one is `Windows Error: 126` in the log and the next backend is tried. The port also sets
+  `SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX)` at start.
+- **Adapters:** every backend asks for the high-performance adapter (Dawn sorts Vulkan adapters discrete >
+  integrated > CPU; on D3D it uses `EnumAdapterByGpuPreference(HIGH_PERFORMANCE)`), so a laptop with integrated +
+  discrete GPU gets the discrete one on Vulkan as on D3D12. A CPU adapter (WARP / "Microsoft Basic Render Driver",
+  llvmpipe, SwiftShader) is refused (aurora's `allowCpuAdapter` is off), so it never wins over a hardware Direct3D
+  12 adapter. Automatic also refuses Microsoft's Vulkan-on-D3D12 layer (Mesa "Dozen", vendor 0x1414): Direct3D
+  12 is then used directly.
+- **After start-up:** device lost or a WebGPU error in the first 600 frames on an automatically chosen backend, a
+  crash inside a backend's start, or a start that never reaches frame 600 (marker file `sakurawars5.starting`):
+  that backend is written to `backend_auto_avoid=` and tried last from the next start on. Nothing works at all:
+  a dialog and exit status 4. Details: `docs/options.md`, "Graphics backend".
+- **Caches:** one Dawn cache file per backend (`dawn_cache.db` for Vulkan, `dawn_cache_d3d12.db`,
+  `dawn_cache_d3d11.db`), the pipeline list is shared (`docs/gfx_bridge.md`, "The caches").
+
+Under Wine (11.22, private prefix, RX 7900 GRE through winevulkan): Automatic runs on Vulkan; `vulkan-1.dll`
+disabled (`WINEDLLOVERRIDES=vulkan-1=d`): Vulkan `no Vulkan driver installed`, Direct3D 12 `D3D12CreateDevice
+failed with E_FAIL` (vkd3d needs Vulkan), Direct3D 11 then either crashes inside wined3d's device creation or
+starts and fails at the first FXC compile (Wine's `d3dcompiler_47`); both end with a message and exit status 4.
+`backend=d3d12` with Vulkan present: `D3D12 create fence handle failed with E_NOTIMPL`, then Vulkan.
+
+**Real Windows status:** Direct3D 12 confirmed working on one NVIDIA machine by the owner (Quadro T2000, session
+21 / 22). **Vulkan on real Windows hardware has not been run by anyone yet**; nor has the fallback been seen on a
+machine without a Vulkan driver. What to look at: the `[display] backend` lines of `sakurawars5.log`.
+
 ## Direct3D 12 shader compiles (session 22)
 
 On the owner's first run (Quadro T2000, Direct3D 12, 6x) the first battle stayed black for a few seconds: aurora
@@ -310,12 +352,13 @@ Everything above ran under wine on Linux. Only real Windows can confirm:
    driver user-mode parts) can land there before the constructor in `mem_map.cpp` runs. On 32-bit Windows the
    addresses are kernel space unless booted with 3 GB user space, and even then 0x90000000 is tight: treat 32-bit
    Windows as unsupported until tried.
-2. **Direct3D 12 and Direct3D 11**, the backends aurora picks first on Windows: device creation, FXC
-   (`d3dcompiler_47.dll`) compiling every shader Tint generates for the game's TEV configurations (compile time,
-   stutter, FXC limits), presentation, the EFB-copy and screenshot readback paths. Under wine neither backend
-   gets as far as drawing. `backend=vulkan` in `sakurawars5.ini` is the fallback that was tested.
-3. **Vulkan with Windows drivers** (NVIDIA / AMD / Intel 32-bit ICDs through `vulkan-1.dll`); wine used the Linux
-   RADV driver.
+2. **Direct3D 12 and Direct3D 11** (the fallbacks since session 23): device creation, FXC (`d3dcompiler_47.dll`)
+   compiling every shader Tint generates for the game's TEV configurations (compile time, stutter, FXC limits),
+   presentation, the EFB-copy and screenshot readback paths. Under wine neither backend gets as far as drawing.
+   Direct3D 12 was seen working by the owner on real Windows (NVIDIA).
+3. **Vulkan with Windows drivers** (NVIDIA / AMD / Intel 32-bit ICDs through `vulkan-1.dll`), the default since
+   session 23: not run on real Windows by anyone yet; wine used the Linux RADV driver. Also the automatic
+   fallback on a machine without a Vulkan driver (tested under wine only, by disabling `vulkan-1.dll`).
 4. **Audio through real WASAPI**: device open works under wine; latency, sample-rate conversion, device changes
    and the sound of a whole session were not listened to on Windows (nor under wine: the long run was silent).
 5. **Input**: gamepads through XInput / DirectInput / GameInput / HIDAPI (hot-plug, the B-on-East mapping), the

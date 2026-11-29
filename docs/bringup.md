@@ -58,6 +58,7 @@ something, the later section is right. The current state of the whole game is th
 - [Session 20 — release](#session-20--release): the Windows installer as one program (own self-extracting launcher), the release pipeline (`.gitlab-ci.yml`, `tools/ci_build.sh`), packaging from a clean clone without any game file (placeholder asset includes), static SDL 3 on Linux, version stamps
 - [Session 21 — win2](#session-21--win2): the first run on real Windows: text broken with Sharp (a float -> `s8` conversion in the decomp's palette code, vectorised with saturation by the Windows compiler; not Direct3D), the window at the top left with its title bar off-screen (position 0,0 given to aurora); window placement and restore, log file `sakurawars5.log`, start-up check of the text edges, `[display]` summary lines
 - [Session 22 — pso](#session-22--pso): "black for a few seconds" on the first 3D scene on Direct3D 12: aurora skipped draws whose render pipeline was still compiling; draws now wait (per render pass, budget per frame), four compile threads, a shipped pre-warm list (`platform/gfx/pso_list.txt`, 688 configurations) compiled in the background from start-up, the pipeline-cache stamp
+- [Session 23 — vk](#session-23--vk): Vulkan the Windows default (owner's decision), then Direct3D 12, then Direct3D 11, chosen by the port (aurora-0007: the port's order, no Null fallback, adapter filter, set-up errors fail the attempt, one Dawn cache per backend); "Graphics backend" row; reasons in the log; `backend_auto_avoid=` after a device loss / crash / unfinished start; clean message and exit status 4 when nothing works
 
 ## Build and run
 
@@ -3485,3 +3486,77 @@ configurations ...`, `[gfx] pipeline warm-up done at frame F (X s) ... slowest Z
 machine), any `[gfx] frame F: waited X ms for N pipelines` lines around the first battle and the
 `[gfx] pipelines at frame ...` summaries. To repeat a first run, delete `pipeline_cache.db` and `dawn_cache.db`
 (and their `-wal` / `-shm`) in `%APPDATA%\Sakura Wars V`.
+
+## Session 23 — vk
+
+Owner's decision, verbatim: "Make Vulkan the Windows default with the fallback and settings row." Context: on the
+owner's PC (Quadro T2000) Dawn picked Direct3D 12, which works but compiles each pipeline with FXC twice; Vulkan is
+what every test used. Run dir `<scratchpad>/runs_vk` (own headless weston with `--debug` for captures, private
+HOME / XDG folders, `--config` / `--save` / `--log` per run, a private Wine prefix). No decomp change.
+
+### How aurora chose before
+
+`aurora_initialize` tried `desiredBackend`, then its built-in list: on Windows D3D12, Vulkan, D3D11, **Null**. Null
+always succeeds, so a machine where nothing worked got a black window. `webgpu::initialize` asks Dawn for the
+high-performance adapter of one backend type and refuses a CPU adapter (WARP, llvmpipe); errors reported while
+it sets up the device were only logged, so a half-working backend could pass. Dawn loads `vulkan-1.dll` with
+`LoadLibraryExA` at run time (`src/dawn/common/DynamicLib.cpp`): a missing one is `Windows Error: 126`, never a
+system dialog; neither the exe nor `webgpu_dawn.dll` imports it. Dawn's cache keys contain the adapter info
+(backend, vendor, device, driver), the features and the toggles; aurora prunes every row of `dawn_cache.db` that a
+run did not use once its warm-up is done.
+
+### What was done
+
+1. `cmake/patches/aurora-0007-backend-order.patch`: `AuroraConfig::backendOrder` / `backendOrderCount` (exactly
+   these, in this order; none works: `aurora_initialize` returns backend `BACKEND_AUTO` and no window instead of
+   aborting), `adapterFilter` (the port refuses an adapter with a reason), a WebGPU error while an attempt sets
+   up fails that attempt, one Dawn cache file per backend (`dawn_cache.db` Vulkan, `dawn_cache_d3d12.db`,
+   `dawn_cache_d3d11.db`; reopened when a failed attempt had opened another), `aurora_test_force_device_loss()`.
+2. `src/main/pc_backend.cpp` (new): the order (Windows: Vulkan, D3D12, D3D11; a chosen backend first, then the
+   rest; Linux: Vulkan), the reason of each failed attempt from aurora's / Dawn's log lines, the line
+   `[display] backend: Vulkan unavailable (...), using Direct3D 12; setting automatic; adapter ...`, the adapter
+   filter (Automatic refuses Microsoft's Vulkan-on-D3D12 layer "Dozen"), `backend_auto_avoid=` (device lost or
+   WebGPU error before frame 600 on an automatic backend, a crash inside a backend's start (Windows unhandled
+   exception filter during `aurora_initialize`), or the start marker `sakurawars5.starting` left by a run that never
+   reached frame 600), fatal aurora messages turned into a log line + dialog + exit status 4 instead of an abort
+   (a second thread reporting a fatal error at the same time is parked so its abort cannot cut the first short),
+   "nothing works" as a dialog + exit status 4. `SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX)` at
+   start. Test switches `SWV_BACKEND_TEST_FAIL`, `SWV_BACKEND_TEST_LOST`.
+3. Setting `backend=` is now a field of `pc_settings` (`auto|vulkan|d3d12|d3d11|null`, old spellings accepted,
+   `--set`, `SWV_BACKEND` as overrides that are not written back). Row "Graphics backend" in Display: Windows
+   Automatic / Vulkan / Direct3D 12 / Direct3D 11, the value followed by what this run uses ("Automatic  (using
+   Vulkan)", "Direct3D 12  (failed; using Vulkan)", "Vulkan  (next start)"), help with the adapter and the reason
+   of a fallback; Linux: "Vulkan", greyed. A change forgets `backend_auto_avoid=`. In a 640x480 window the panel's
+   line height shrinks so the added row fits.
+4. Decision on a forced backend: tried first, then the others, with a visible note (row, help, log); a black or
+   failed start is worse, and the user might not reach the screen to undo the setting.
+5. README texts (`tools/package_common.sh`, `tools/package_windows.sh`, `installer/package.py`): no more
+   `backend=vulkan` as a work-around; the installer writes no `backend=` line (it never did; it keeps a user's line).
+
+### Verification
+
+| What | Result |
+|---|---|
+| Linux, defaults | `order: Vulkan`, `[display] backend: Vulkan; setting automatic; adapter AMD Radeon RX 7900 GRE (RADV NAVI31)` |
+| Linux 640x480, `render_scale=1`, against the release build of the commit before (`build-release-linux`) | title frames 3000 / 5650 and `--autostart 600` frames 1850 / 1890: AE 0 |
+| Linux row | greyed "Vulkan", help names the adapter; the panel fits a 640x480 window (capture `l2_panel.png`) |
+| Linux `--set backend=d3d12`, `SWV_BACKEND=bogus`, `--set backend=xx`, `backend=VK` in the file, `--null` | "not part of this build: using the automatic order"; warning and ignored; exit 2 as for any invalid `--set`; read as vulkan, rewritten canonically, overrides not written; Null as before |
+| Linux `SWV_BACKEND_TEST_FAIL=vulkan` | `none could be started: Vulkan unavailable (disabled for a test ...)`, exit 4 |
+| Wine, Automatic | Vulkan, `--autostart 600 --sequence 2001 --frames 3000`: battle 2001 drawn (`w1_2400.png`, `w1_2990.png`), exit 0 |
+| Wine, `vulkan-1.dll` disabled (`WINEDLLOVERRIDES=vulkan-1=d`) | `Vulkan unavailable (no Vulkan driver installed: vulkan-1.dll not found), Direct3D 12 unavailable (D3D12CreateDevice failed with E_FAIL ...)`, then Direct3D 11: either a crash inside Wine's device creation (`Direct3D 11 crashed while starting (exception 0xc0000005)`, recorded, exit 4; before the filter: winedbg hung) or a start and `WebGPU error 2: FXC compile failed` at the first pipeline (`the game stops`, exit 4) |
+| Wine, + `SWV_BACKEND_TEST_FAIL=d3d11` | `none could be started: ...` and the dialog listing the three reasons (`w6_dialog.png`), exit 4 |
+| Wine, `backend=d3d12` | `Direct3D 12 unavailable (D3D12 create fence handle failed with E_NOTIMPL ...), using Vulkan`; row "Direct3D 12  (failed; using Vulkan)" with the reason in the help (`w7_panel.png`); with `vulkan-1.dll` disabled the same clean end as Automatic |
+| Wine, row | `backend_auto_avoid=d3d11` + Right on the row: `backend=vulkan` saved, the avoid line removed (`w8_panel_*.png`) |
+| Wine, `SWV_BACKEND_TEST_LOST=300` | `Vulkan failed at frame 300 (Device lost: ...)`, `backend_auto_avoid=vulkan`, exit 4; next start: order D3D12, D3D11, Vulkan (D3D11 crashed, recorded); the next: D3D12 fails, Vulkan used "although it failed at an earlier start", at frame 600 `Vulkan works again: no longer tried last` |
+| Wine, killed at frame ~150 | next start: `the last start on Vulkan ended before its first 600 frames ...: Vulkan is tried last` |
+| caches | the Wine prefix has `dawn_cache.db` and `dawn_cache_d3d11.db`; the Vulkan warm-up after the Direct3D 11 runs and after the failed D3D12 attempts took 1.2 s of compile time (cached) against 5.7 s for the first run |
+
+### Not verified / for the owner
+
+- Vulkan on real Windows hardware has not been run by anyone; Direct3D 12 is confirmed by the owner on one NVIDIA
+  machine. The fallback on a real machine without a Vulkan driver, Dozen, and two-GPU laptops were reasoned from
+  Dawn's code (adapter sorting, `EnumAdapterByGpuPreference`), not run.
+- What to send: the `[display] backend setting: ...` and `[display] backend: ...` lines of `sakurawars5.log`, the
+  `[display] start:` line, `[gfx] pipeline warm-up done ...` (Vulkan compile time against the D3D12 numbers of
+  session 22), any `[display] the game stops` line, and `backend_auto_avoid=` if it appears in `sakurawars5.ini`.
+- Direct3D 12 / 11 now only run when Vulkan cannot; to compare, `backend=d3d12` (row or ini).

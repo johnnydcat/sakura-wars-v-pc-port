@@ -3,7 +3,8 @@
 // Boot order (swv/platform.h):
 //   swv_mem_init (constructor(101) in platform/rvl; called again here, idempotent)
 //   swv_os_init                      adopt this thread as the Wii main thread
-//   data root                        --data DIR, $SWV_DATA, sakurawars5.ini (data=...; also backend=...), build default
+//   data root                        --data DIR, $SWV_DATA, sakurawars5.ini (data=...), build default
+//   graphics backend                 pc_backend.cpp: backend= (auto: Vulkan, D3D12, D3D11 on Windows; Vulkan on Linux)
 //   aurora_initialize                emulateXfb = true, vsync = false, GX worker thread, no aurora MEM1/MEM2
 //   swv_gfx_init                     first frame, GX thread, VI clock
 //   swv_set_dcflush_hook(swv_gfx_invalidate_range)
@@ -79,8 +80,9 @@
 //                         SWV_AUTO_SAVE=1 (with --autobattle) saves to the slot under the cursor at every
 //                         intermission menu before Resume
 // Environment: SWV_DATA (data root), SWV_TRACE (comma list of trace channels: gx, input, audio, pso, or all; read in
-// platform/gfx and platform/snd), SWV_BACKEND (d3d11|d3d12|vulkan|null), SWV_SAVE_DIR (save folder, as --save),
-// SWV_NO_DIALOG (Windows: no error dialog). The platform layers read more (SWV_RENDER_SCALE, SWV_SOFT_ADDITIVE,
+// platform/gfx and platform/snd), SWV_BACKEND (auto|vulkan|d3d12|d3d11|null, as --set backend=; tests:
+// SWV_BACKEND_TEST_FAIL=vulkan,d3d12 refuses those, SWV_BACKEND_TEST_LOST=F loses the device at frame F),
+// SWV_SAVE_DIR (save folder, as --save), SWV_NO_DIALOG (Windows: no error dialog). The platform layers read more (SWV_RENDER_SCALE, SWV_SOFT_ADDITIVE,
 // SWV_TEXT_EDGES, SWV_WPAD_DEVICE, SWV_LANGUAGE, logging and dump switches): the full table is in docs/controls.md.
 // DEV: SWV_SCRIPT_LOG=1 prints the game's own script log (ADV / SLG event script instructions with arguments and
 // result; seen to print the call text only for the outermost script level, nested calls show the result only).
@@ -107,6 +109,7 @@
 #include "swv/snd.h"
 
 #include "pc_log.h"
+#include "pc_backend.h"
 #include "pc_options.h"
 #include "pc_settings.h"
 
@@ -244,7 +247,7 @@ std::string exe_dir() {
 }
 
 // sakurawars5.ini (working directory, then next to the executable; --config FILE names another file), lines
-// `key=value`: data=DIR, backend=..., and the settings of pc_settings.h. Read by swvpc::load.
+// `key=value`: data=DIR, backend_auto_avoid=..., and the settings of pc_settings.h. Read by swvpc::load.
 std::string config_value(const char* key) { return swvpc::ini_value(key); }
 
 unsigned parse_buttons(const std::string& s) {
@@ -281,6 +284,7 @@ void shutdown_platform() {
     return;
   }
   std::fflush(stdout);
+  swvpc::backend_clean_exit();
   swvpc::save();  // the window size, and anything changed with a hotkey
   swv_cri_server_stop();
   swv_audio_shutdown();
@@ -421,6 +425,7 @@ namespace {
 void log_display_summary(const char* when);
 void on_present(unsigned frame) {
   dev_script_log();
+  swvpc::backend_frame(frame);
   if (frame == 120) {
     log_display_summary("frame 120");
   }
@@ -830,6 +835,7 @@ void on_aurora_log(AuroraLogLevel level, const char* module, const char* message
       g_adapterName = m.substr(d + 8, m.find('\n', d) == std::string::npos ? std::string::npos : m.find('\n', d) - d - 8);
     }
   }
+  swvpc::backend_on_log(level, module, m);  // backend attempts; a fatal message ends the program there
 }
 
 const char* backend_name(AuroraBackend b) {
@@ -890,6 +896,11 @@ void usage() {
 } // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+  // No system dialog for a missing DLL or drive (Dawn loads vulkan-1.dll, d3d12.dll, ... at run time and reports a
+  // missing one as an error; the port then tries the next backend: docs/options.md, "Graphics backend").
+  SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+#endif
   // 1. memory map (normally already done by the constructor in platform/rvl/src/mem_map.cpp)
   if (swv_mem_init() != 0) {
     std::fprintf(stderr, "[boot] cannot map MEM1/MEM2 at 0x80000000/0x90000000\n");
@@ -1120,6 +1131,11 @@ int main(int argc, char** argv) {
   if (const char* e = std::getenv("SWV_GAME_VERSION")) {
     overrides.insert(overrides.begin(), {"game_version", e});
   }
+  if (const char* e = std::getenv("SWV_BACKEND")) {  // auto|vulkan|d3d12|d3d11|null, for this run
+    if (*e && !swvpc::override_value("backend", e)) {
+      std::fprintf(stderr, "[boot] SWV_BACKEND=%s is not a backend (auto, vulkan, d3d12, d3d11, null): ignored\n", e);
+    }
+  }
   for (const auto& o : overrides) {
     if (!swvpc::override_value(o.first, o.second)) {
       std::fprintf(stderr, "[boot] '%s=%s' is not a setting with a valid value (keys and values: docs/options.md)\n",
@@ -1190,21 +1206,9 @@ int main(int argc, char** argv) {
   // 5. aurora
   AuroraConfig cfg{};
   cfg.appName = "Sakura Wars V";
-  cfg.desiredBackend = g_null ? BACKEND_NULL : BACKEND_AUTO;
-  // SWV_BACKEND=d3d11|d3d12|vulkan|null forces one Dawn backend (auto: D3D12, then Vulkan, ... on Windows)
-  // (the same from sakurawars5.ini: backend=...)
-  std::string backend = config_value("backend");
-  if (const char* b = std::getenv("SWV_BACKEND")) {
-    backend = b;
-  }
-  if (!backend.empty() && !g_null) {
-    const std::string& s = backend;
-    cfg.desiredBackend = s == "d3d11"    ? BACKEND_D3D11
-                         : s == "d3d12"  ? BACKEND_D3D12
-                         : s == "vulkan" ? BACKEND_VULKAN
-                         : s == "null"   ? BACKEND_NULL
-                                         : BACKEND_AUTO;
-  }
+  // The graphics backend (docs/options.md, "Graphics backend"): backend= / --set backend= / SWV_BACKEND; Windows:
+  // Vulkan, else Direct3D 12, else Direct3D 11; Linux: Vulkan. --null: Dawn's Null backend.
+  swvpc::backend_prepare(cfg, g_null, iniPath);
   cfg.vsync = swvpc::get().vsync;  // default off: VIWaitForRetrace paces at 59.94 Hz
   cfg.startFullscreen = swvpc::get().fullscreen;
   cfg.imGuiInitCallback = [](const AuroraWindowSize*) { swvpc::ui_init_fonts(); };
@@ -1231,6 +1235,7 @@ int main(int argc, char** argv) {
       SDL_SetWindowPosition(info.window, wplan.x, wplan.y);
     }
   }
+  swvpc::backend_started(info, g_adapterName);  // no backend at all: says so and exits (status 4)
   g_backend = info.backend;
   log_display_summary("start");
 

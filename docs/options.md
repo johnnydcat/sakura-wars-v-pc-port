@@ -47,6 +47,7 @@ keyboard, right mouse button), HOME, Esc, F1, L3 + R3, the "Close" button or a c
 | Glow edges | Soft / As on the Wii | Soft | [deviation 1](deviations/README.md) |
 | Text edges | Sharp / Original | Sharp | above 1x only: Sharp draws the game's text with crisp edges and a joined outline, Original magnifies the font with the Wii's soft filtering. 1x is the same either way ([deviation 11](deviations/README.md)). Sharp is checked at every start (below, "Start-up check of the text edges"); if the check fails the text is drawn as Original for that run |
 | VSync | Off / On | Off | off: the game paces itself at 59.94 frames per second, as before |
+| Graphics backend | Windows: Automatic / Vulkan / Direct3D 12 / Direct3D 11; Linux: Vulkan (greyed: the only one) | Automatic | how the game draws: see "Graphics backend" below. The row shows the setting and what this run uses ("Automatic  (using Vulkan)"). Takes effect at the next start |
 | Master | 0–100 % | 100 % | everything |
 | Voices | 0–100 % | 100 % | what the game plays on its two voice players: the spoken lines of story scenes and battles |
 | Music | 0–100 % | 100 % | what the game plays on its music player |
@@ -55,7 +56,7 @@ keyboard, right mouse button), HOME, Esc, F1, L3 + R3, the "Close" button or a c
 | Stick deadzone | Standard, 0–50 % | Standard | see "Controller" below. While the row is selected the panel shows the left stick live |
 | Map walking | Free (360°) / Original (Wii) | Free | walking around on the free-movement maps: see "Controller: map walking" below ([deviation 12](deviations/README.md)). Takes effect at once |
 | Game version | US Wii release / Undub | what was installed first | see below. Takes effect at the next start |
-| Defaults | | | display (text edges included), volume and controller rows back to the defaults; the game version is left alone |
+| Defaults | | | display (text edges included), volume and controller rows back to the defaults; the graphics backend and the game version are left alone |
 | Close | | | back to the game |
 | Exit game | | | asks "Exit the game? Unsaved progress will be lost." (No is selected; Left / Right, A; B or Esc = No), then quits the way closing the window does. A save that is being written is finished first |
 
@@ -93,7 +94,9 @@ with `sakurawars5.exe` / `sakurawars5`). If that folder cannot be written, the f
 writes it elsewhere, `--log off` writes none.
 
 When reporting a problem, send `sakurawars5.log` (and `sakurawars5.1.log` if the problem was in the run before).
-Its `[display]` lines (at start and at frame 120) say which graphics backend and adapter were used, the window's
+Its `[display] backend` lines say which graphics backend was chosen, which were tried before it and why they could
+not be used (see "Graphics backend"). Its other `[display]` lines (at start and at frame 120) say which graphics
+backend and adapter were used, the window's
 size in window units and in pixels, the display scale, the window's position, fullscreen or not, the internal
 render size, the text-edge setting and the result of the start-up check; the `[boot] window:` line says how the
 window was sized and placed and what the display's usable area was. The `[gfx] pipeline...` lines say how
@@ -109,12 +112,57 @@ everything compiled is also kept, so later runs start with it ready:
 
 | File | Where |
 |---|---|
-| `pipeline_cache.db` (which pipelines this computer has used) and `dawn_cache.db` (the compiled shaders) | Windows: `%APPDATA%\Sakura Wars V`; Linux: `~/.local/share/Sakura Wars V` (`$XDG_DATA_HOME/Sakura Wars V`) |
+| `pipeline_cache.db` (which pipelines this computer has used) and `dawn_cache.db` (the compiled shaders; Direct3D: `dawn_cache_d3d12.db`, `dawn_cache_d3d11.db`, one per backend) | Windows: `%APPDATA%\Sakura Wars V`; Linux: `~/.local/share/Sakura Wars V` (`$XDG_DATA_HOME/Sakura Wars V`) |
 | `initial_pipeline_cache.db` (the list that comes with the game) | the installation folder, next to the program |
 
-Deleting the two files in the first row is safe (with their `-wal` / `-shm` companions, while the game is not
+Deleting the files in the first row is safe (with their `-wal` / `-shm` companions, while the game is not
 running): the next start compiles everything again, which on Direct3D 12 can make the first scenes wait for a
-moment. If a new scene ever hesitates, the log tells why (`waited ... ms`).
+moment. If a new scene ever hesitates, the log tells why (`waited ... ms`). The list of pipelines does not depend on
+the graphics backend, so after a switch of backend the warm-up works as before; only the compiled shaders of the
+new backend are made once (each backend keeps its own file, so switching back finds its shaders still there).
+
+### Graphics backend
+
+The game draws through Dawn (WebGPU), which can use several of the system's graphics interfaces ("backends").
+
+- **Windows, Automatic** (the default): **Vulkan**, else **Direct3D 12**, else **Direct3D 11**. Vulkan first since
+  session 23 (owner's decision): it is the backend all testing used (Linux, and the Windows build under Wine), and
+  on Direct3D 12 every new shader is two FXC compiles, which made the first scenes slow on the owner's PC. A
+  backend is passed over when it cannot be started: no Vulkan driver (`vulkan-1.dll` missing; it is loaded at run
+  time, so a missing one is an error message in the log, never a system dialog), no adapter, only a software
+  renderer (Microsoft Basic Render Driver, WARP, llvmpipe), Microsoft's Vulkan-on-Direct3D-12 layer "Dozen" (Direct3D
+  12 is then used directly), a device or swap chain that cannot be created, or any WebGPU error while it is set
+  up. With two GPUs (integrated + discrete) the high-performance one is asked for on every backend, as before.
+  The log says what happened, for example
+  `[display] backend: Vulkan unavailable (...reason...), using Direct3D 12; setting automatic; adapter ...`.
+- **Windows, Vulkan / Direct3D 12 / Direct3D 11**: that backend is tried first; if it cannot be started the
+  others follow in the automatic order and the row shows it (`Direct3D 12  (failed; using Vulkan)`), the help
+  line says why. A start on another backend was judged better than a black or failed start (and the user may not
+  be able to reach the screen to change the setting back). `backend_auto_avoid=` does not apply to the chosen
+  backend itself.
+- **Linux**: Vulkan, the only backend of the Linux build (the row is greyed).
+- **After start-up:** if the graphics device is lost or a WebGPU error is reported in the first 600 frames (10
+  seconds) on an automatically chosen backend, that backend is written to `backend_auto_avoid=` in the settings
+  file and tried last from the next start on; the game ends with a message (`The next start will use Direct3D 12`).
+  The same happens when a start on a backend never reaches frame 600 because the program crashed, hung or was
+  killed (a marker file `sakurawars5.starting` next to the settings file, removed at frame 600 and at every normal
+  exit), and when the driver crashes inside a backend's start (Windows: the program then ends with a message,
+  `[display] backend: Direct3D 11 crashed while starting (exception 0x...)`, instead of the system's crash
+  report; a crash cannot be survived in the same process, so the next start goes on with the next backend). A backend that is tried last and then works again for 600 frames (nothing before it in the order did) is
+  taken off the list. Choosing a backend in the row forgets the list. With a chosen backend nothing is
+  recorded.
+- **Nothing works:** a message names every backend and its reason ("No graphics backend could be started ...";
+  a dialog on Windows) and the program ends with exit status 4 (not 3: that is what an abort gives on Windows).
+  A fatal graphics error later in the game also ends it with a message and status 4 instead of an abort. Until session 23 aurora fell back to its Null backend
+  in that case, a window that stays black.
+
+The setting is `backend=auto|vulkan|d3d12|d3d11` (older spellings such as `dx12`, `direct3d11`, `vk` and any
+case are read too; `null` is the development backend that draws nothing, as `--null`). For one run:
+`--set backend=d3d12` or `SWV_BACKEND=d3d12`. An existing `backend=vulkan` line (an earlier README suggested it as
+a work-around) keeps working; it now means "Vulkan first". The installer writes no `backend=` line.
+
+For tests: `SWV_BACKEND_TEST_FAIL=vulkan,d3d12` refuses those backends as if they had no usable adapter;
+`SWV_BACKEND_TEST_LOST=F` makes Dawn lose the device at frame F.
 
 ### Start-up check of the text edges
 
@@ -208,13 +256,15 @@ written the settings last for the run, and the log says so.
 | `stick_deadzone` | `standard`, `0`…`50` | stick dead zone, per cent |
 | `map_walk` | `free`, `original` (also `1`, `0`) | map walking |
 | `game_version` | `us`, `undub` | the version to use; ignored (with a log line) when that version is not installed |
+| `backend` | `auto`, `vulkan`, `d3d12`, `d3d11` (`null`: development) | graphics backend; see "Graphics backend" |
+| `backend_auto_avoid` | `vulkan`, `d3d12`, `d3d11`, comma-separated | written by the game: backends that failed after start-up and are tried last by Automatic. Deleting the line (or choosing a backend in the screen) tries them again |
 | `data`, `data_version`, `overlay`, `installed_with` | | written by the installer: the data folder, which version it holds (`us`, `undub`), the folder with the other version's files, and the installer release that wrote them. Not settings. `data_version` and `overlay` are used only while the data folder in use is the one `data=` names: with another folder (`--data`, `SWV_DATA`) that folder is read as it is |
 
 A key that is absent has its default. For one run, a value can be overridden without changing the file:
 `--fullscreen`, `--windowed`, `--window WxH`, `--game-version us|undub`, or `--set KEY=VALUE` for any key above
 (`--set window_pos=X,Y` too);
-the environment variables `SWV_RENDER_SCALE`, `SWV_SOFT_ADDITIVE`, `SWV_TEXT_EDGES`, `SWV_MAP_WALK` and
-`SWV_GAME_VERSION` do the same. An
+the environment variables `SWV_RENDER_SCALE`, `SWV_SOFT_ADDITIVE`, `SWV_TEXT_EDGES`, `SWV_MAP_WALK`,
+`SWV_GAME_VERSION` and `SWV_BACKEND` do the same. An
 overridden value is shown in the screen and is written to the file only if it is then changed there.
 
 ## Design
@@ -305,6 +355,13 @@ and can be changed while the game runs (`swv_gfx_set_render_scale`, `swv_gfx_set
 still work and win over the file. VSync is aurora's `aurora_enable_vsync`. Text edges (added in session 18,
 `swv_gfx_set_text_edges`, `SWV_TEXT_EDGES`) work the same way and take effect at the next text drawn; the
 default is Sharp because the owner asked for it ("sharpen the font texture's edges above 1x").
+
+The graphics backend (session 23) cannot change while the game runs: aurora creates the device once. The row
+therefore works like Game version (next start). The order and the fallback live in `src/main/pc_backend.cpp`;
+aurora tries exactly the port's order and returns instead of aborting when none works
+(`cmake/patches/aurora-0007-backend-order.patch`, which also adds the adapter filter used against Dozen, fails an
+attempt on any WebGPU error during set-up, and gives each backend its own Dawn cache file). In a 640x480 window
+the panel's lines are drawn a little closer so that the added row fits.
 
 ### B.1b Controller
 
@@ -438,13 +495,13 @@ by git). Started with another data root (`--data`, `SWV_DATA`, or a copy of the 
 - Rebinding keys, widescreen, a HOME menu: not part of this request.
 - "Window size" as an internal resolution (`render_scale=0`) is not in the screen: it brings back the seams
   deviation 2 describes. The ini key and `SWV_RENDER_SCALE=0` still select it.
-- The screen has one layout; in a window lower than about 420 pixels the panel is taller than the picture.
+- The screen has one layout; in a window lower than about 440 pixels the panel is taller than the picture.
 - Switching to fullscreen while the game runs was tested on a headless display only, whose window manager does
   not resize the window (the picture is then stretched by that compositor). Starting in fullscreen and resizing
   the window at run time both keep the 4:3 picture there; a real desktop has not been looked at.
 - The Windows build has the same code. It was first run on real Windows by the owner in session 21 (window at
   the top left, text broken with Sharp: both fixed there); Direct3D has still not been seen to draw by anyone but
-  the owner.
+  the owner. Vulkan on real Windows hardware (the default since session 23) has not been run by anyone yet.
 - Real Japanese-language text (from the Japanese PlayStation 2 release) is not wanted (owner) and not
   supported.
 

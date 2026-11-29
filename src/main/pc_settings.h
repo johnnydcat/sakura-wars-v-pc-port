@@ -20,7 +20,11 @@ struct Settings {
   std::string gameVersion;        // "us" | "undub"; empty = the version of the base data tree
   int stickDeadzone = -1;         // per cent 0..50 (radial, rescaled); -1 = standard (aurora's own handling)
   bool mapWalkFree = true;        // free-movement maps: 360-degree walking (deviation 12); false = as on the Wii
+  int backend = 0;                // graphics backend (pc_backend.h): 0 automatic, then BK_VULKAN, BK_D3D12, ...
 };
+
+// Values of Settings::backend (key backend=: auto, vulkan, d3d12, d3d11, null)
+enum BackendSetting { BK_AUTO, BK_VULKAN, BK_D3D12, BK_D3D11, BK_NULL };
 
 // What is installed (written by swv-install into the ini and the overlay's manifest).
 struct DataInfo {
@@ -35,18 +39,23 @@ struct DataInfo {
 // Field ids for the override / touched bookkeeping.
 enum Field {
   F_FULLSCREEN, F_WINDOW, F_RENDER_SCALE, F_SOFT_GLOW, F_VSYNC, F_VOL_MASTER, F_VOL_VOICE, F_VOL_MUSIC, F_VOL_SFX,
-  F_VOL_MOVIE, F_GAME_VERSION, F_STICK_DEADZONE, F_TEXT_EDGES, F_MAP_WALK, F_WINDOW_POS, F_COUNT
+  F_VOL_MOVIE, F_GAME_VERSION, F_STICK_DEADZONE, F_TEXT_EDGES, F_MAP_WALK, F_WINDOW_POS, F_BACKEND, F_COUNT
 };
 
 // Reads the ini (path "" = sakurawars5.ini in the working directory, then next to the executable). Unknown
 // lines are kept and written back unchanged. Returns the path that was read, or the path a save will create.
 std::string load(const std::string& path, const std::string& exeDir);
-// Any value of the file by key ("" if absent): data=, backend=, ...
+// Any value of the file by key ("" if absent): data=, backend_auto_avoid=, ...
 std::string ini_value(const char* key);
+// Sets a key that is not a setting of the screen (value "" removes the line) and writes the file at once.
+// Returns false if the file cannot be written.
+bool set_ini_value(const char* key, const std::string& value);
 // `key=value` from the command line (--set) or a derived override: changes the running value only.
 // Returns false for an unknown key or a value that does not parse.
 bool override_value(const std::string& key, const std::string& value);
 bool overridden(Field f);
+// Parses one key into `s` without touching the running values. False for an unknown key or an invalid value.
+bool parse_setting(const std::string& key, const std::string& value, Settings* s);
 // The user changed this field in the settings screen: from now on it is written to the file.
 void touch(Field f);
 // Writes the file if something a save would write differs from what is on disk. Returns false if the file

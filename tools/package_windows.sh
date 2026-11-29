@@ -60,7 +60,7 @@ done
 "$OBJDUMP" -f "$OUT/sakurawars5.exe" | grep -qi "i386" || die "sakurawars5.exe is not a 32-bit x86 image"
 
 pkg_readme windows | sed 's/$/\r/' > "$OUT/README.txt"
-printf '; Copy to sakurawars5.ini and set the path of the "files" folder extracted from your own disc\r\n; (the folder that contains DISK1).\r\ndata=D:\\Games\\SakuraWarsV\\DATA\\files\r\n; Graphics backend, if the default gives trouble: d3d12, d3d11 or vulkan\r\n;backend=vulkan\r\n' > "$OUT/sakurawars5.ini.example"
+printf '; Copy to sakurawars5.ini and set the path of the "files" folder extracted from your own disc\r\n; (the folder that contains DISK1).\r\ndata=D:\\Games\\SakuraWarsV\\DATA\\files\r\n; Graphics backend, if the default (auto: Vulkan, else Direct3D 12, else Direct3D 11) gives trouble\r\n;backend=d3d12\r\n' > "$OUT/sakurawars5.ini.example"
 pkg_docs "$OUT"
 pkg_check_no_game_data "$OUT"
 pkg_check_paths "$OUT"/*.exe "$OUT"/*.dll

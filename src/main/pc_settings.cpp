@@ -27,7 +27,7 @@ bool g_saveFailed = false;
 
 const char* const kKeys[] = {"fullscreen", "window",       "render_scale", "soft_glow",   "vsync",        "volume_master",
                              "volume_voice", "volume_music", "volume_sfx",  "volume_movie", "game_version",
-                             "stick_deadzone", "text_edges",  "map_walk",    "window_pos"};
+                             "stick_deadzone", "text_edges",  "map_walk",    "window_pos", "backend"};
 
 int clamp_pct(int v) { return v < 0 ? 0 : (v > 100 ? 100 : v); }
 
@@ -130,6 +130,27 @@ int set_field(Settings& s, const std::string& key, const std::string& v) {
     }
     return parse_int(v, &n) && n >= 0 && n <= 50 ? (s.stickDeadzone = n, F_STICK_DEADZONE) : -1;
   }
+  if (key == "backend") {
+    // auto | vulkan | d3d12 | d3d11 | null; the spellings of older notes and of SWV_BACKEND are accepted too
+    std::string l;
+    for (char c : v) {
+      l += static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+    }
+    const struct {
+      const char* name;
+      int value;
+    } names[] = {{"auto", BK_AUTO},        {"automatic", BK_AUTO},   {"default", BK_AUTO},  {"vulkan", BK_VULKAN},
+                 {"vk", BK_VULKAN},        {"d3d12", BK_D3D12},      {"dx12", BK_D3D12},    {"direct3d12", BK_D3D12},
+                 {"direct3d 12", BK_D3D12}, {"d3d11", BK_D3D11},     {"dx11", BK_D3D11},    {"direct3d11", BK_D3D11},
+                 {"direct3d 11", BK_D3D11}, {"null", BK_NULL}};
+    for (const auto& n : names) {
+      if (l == n.name) {
+        s.backend = n.value;
+        return F_BACKEND;
+      }
+    }
+    return -1;
+  }
   if (key == "game_version") {
     if (v == "us" || v == "undub") {
       s.gameVersion = v;
@@ -173,6 +194,10 @@ std::string field_text(const Settings& s, Field f) {
   case F_STICK_DEADZONE: return s.stickDeadzone < 0 ? "standard" : std::to_string(s.stickDeadzone);
   case F_TEXT_EDGES: return s.textEdges ? "sharp" : "original";
   case F_MAP_WALK: return s.mapWalkFree ? "free" : "original";
+  case F_BACKEND: {
+    static const char* const names[] = {"auto", "vulkan", "d3d12", "d3d11", "null"};
+    return s.backend >= 0 && s.backend <= BK_NULL ? names[s.backend] : "auto";
+  }
   default: return "";
   }
 }
@@ -339,7 +364,50 @@ bool override_value(const std::string& key, const std::string& value) {
 }
 
 bool overridden(Field f) { return g_overridden[f]; }
+bool parse_setting(const std::string& key, const std::string& value, Settings* s) { return set_field(*s, key, value) >= 0; }
 void touch(Field f) { g_touched[f] = true; }
+
+// Writes `lines` as the whole file (through NAME.tmp). Returns false (logged once) if that fails.
+static bool write_lines(const std::vector<std::string>& lines) {
+  const std::string tmp = g_path + ".tmp";
+  FILE* f = std::fopen(tmp.c_str(), "w");
+  if (f) {
+    for (const std::string& l : lines) {
+      std::fprintf(f, "%s\n", l.c_str());
+    }
+  }
+  if (!f || std::fclose(f) != 0 || (std::remove(g_path.c_str()), std::rename(tmp.c_str(), g_path.c_str())) != 0) {
+    if (!g_saveFailed) {
+      std::fprintf(stderr, "[settings] cannot write %s: the settings last for this run only\n", g_path.c_str());
+    }
+    g_saveFailed = true;
+    std::remove(tmp.c_str());
+    return false;
+  }
+  g_saveFailed = false;
+  g_lines = lines;
+  return true;
+}
+
+bool set_ini_value(const char* key, const std::string& value) {
+  std::vector<std::string> lines;
+  bool done = false;
+  for (const std::string& l : g_lines) {
+    std::string k, v;
+    if (split_line(l, &k, &v) && k == key) {
+      if (!done && !value.empty()) {
+        lines.push_back(k + "=" + value);
+      }
+      done = true;
+      continue;
+    }
+    lines.push_back(l);
+  }
+  if (!done && !value.empty()) {
+    lines.push_back(std::string(key) + "=" + value);
+  }
+  return lines == g_lines || write_lines(lines);
+}
 
 bool save() {
   // What goes to the file: the running value, except for a field that an option or the environment overrode
@@ -391,23 +459,9 @@ bool save() {
   if (lines == g_lines) {
     return true;
   }
-  const std::string tmp = g_path + ".tmp";
-  FILE* f = std::fopen(tmp.c_str(), "w");
-  if (f) {
-    for (const std::string& l : lines) {
-      std::fprintf(f, "%s\n", l.c_str());
-    }
-  }
-  if (!f || std::fclose(f) != 0 || (std::remove(g_path.c_str()), std::rename(tmp.c_str(), g_path.c_str())) != 0) {
-    if (!g_saveFailed) {
-      std::fprintf(stderr, "[settings] cannot write %s: the settings last for this run only\n", g_path.c_str());
-    }
-    g_saveFailed = true;
-    std::remove(tmp.c_str());
+  if (!write_lines(lines)) {
     return false;
   }
-  g_saveFailed = false;
-  g_lines = lines;
   g_file = out;
   std::fprintf(stderr, "[settings] saved %s\n", g_path.c_str());
   return true;
