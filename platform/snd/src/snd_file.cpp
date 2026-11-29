@@ -20,17 +20,13 @@
 
 #include "snd_engine.h"
 #include "swv/platform.h"
+#include "swv/u8path.h"
 
 namespace swvsnd {
 
-static bool IsDir(const std::string& p) {
-    struct stat st;
-    return stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
-}
-static bool Exists(const std::string& p) {
-    struct stat st;
-    return stat(p.c_str(), &st) == 0;
-}
+// UTF-8 names (swv/u8path.h): the data folder may be below a user name outside the ANSI code page
+static bool IsDir(const std::string& p) { return swv::upath::is_dir(p); }
+static bool Exists(const std::string& p) { return swv::upath::exists(p); }
 
 std::string ResolveDataPath(const char* gamePath) {
     const char* root = swv_data_root();
@@ -59,8 +55,8 @@ std::string ResolveDataPath(const char* gamePath) {
             bool found = false;
 #ifdef _WIN32
             std::error_code ec;
-            for (std::filesystem::directory_iterator it(cur, ec), end; !ec && it != end; it.increment(ec)) {
-                std::string name = it->path().filename().string();
+            for (std::filesystem::directory_iterator it(swv::upath::path(cur), ec), end; !ec && it != end; it.increment(ec)) {
+                std::string name = swv::upath::str(it->path().filename());
                 if (strcasecmp(name.c_str(), comp.c_str()) == 0) {
                     cur += "/";
                     cur += name;

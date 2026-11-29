@@ -240,6 +240,8 @@ static struct {
   const char *ps2_disc, *jpn_disc, *python, *start_version, *cancel_file;
 } opt;
 
+// Windows: the longest installation folder (UTF-16 units) accepted; see the check at the destination step
+#define DEST_MAX_UNITS 150
 #define KEY_ENV "WII_COMMON_KEY"
 #define KEY_FILE_BIN "common-key.bin"
 #define KEY_FILE_TXT "common-key.txt"
@@ -1922,6 +1924,18 @@ int main(int argc, char** argv) {
     free(dd);
     if (!ok) DIE("not-installed", "%s is not an installation of this port yet.\n       Give the US disc image as well (--disc IMAGE) to install the game first.", dest);
   }
+#ifdef _WIN32
+  { // Windows' MAX_PATH (260 UTF-16 units): the installer's and the game's own file calls take longer paths (\\?\),
+    // but a working directory and the programs it starts (compilers, the game, its DLLs) do not
+    size_t units = 0;
+    for (const unsigned char* c = (const unsigned char*)dest; *c; c++)
+      if ((*c & 0xC0) != 0x80) units += *c >= 0xF0 ? 2 : 1;
+    if (units > DEST_MAX_UNITS)
+      DIE("usage", "the folder %s is %zu characters long; Windows limits paths to 260 characters and the deepest\n"
+          "       file of the installation is about 60 characters below it. Choose a folder of at most %d characters.",
+          dest, units, DEST_MAX_UNITS);
+  }
+#endif
   if (plat_mkdirs(dest) != 0) DIE("write", "cannot create the folder %s", dest);
   char state[PATH_MAX_LEN], build[PATH_MAX_LEN], inc_dir[PATH_MAX_LEN], data_root[PATH_MAX_LEN], logp[PATH_MAX_LEN];
   join(state, sizeof state, dest, ".swv-install");

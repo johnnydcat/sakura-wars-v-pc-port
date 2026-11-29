@@ -200,7 +200,7 @@ std::string reason_of(const Attempt& a) {
 void show_dialog(const std::string& text) {
 #ifdef _WIN32
   if (!std::getenv("SWV_NO_DIALOG")) {
-    MessageBoxA(nullptr, text.c_str(), "Sakura Wars V", MB_OK | MB_ICONERROR);
+    MessageBoxW(nullptr, swv::upath::widen(text).c_str(), L"Sakura Wars V", MB_OK | MB_ICONERROR);
   }
 #else
   (void)text;

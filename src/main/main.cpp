@@ -359,7 +359,7 @@ void dev_hotkeys() {
         char p[64];
         for (;; ++shotNo) {  // do not overwrite the screenshots of an earlier session
           std::snprintf(p, sizeof p, "sakurawars5_%03u.png", shotNo);
-          FILE* f = std::fopen(p, "rb");
+          FILE* f = swvpc::ufs::fopen(p, "rb");
           if (!f) {
             break;
           }
@@ -1118,7 +1118,7 @@ int main(int argc, char** argv) {
       logPath = next();
     } else if (a == "--text-test") {
 #ifdef _WIN32
-      _putenv_s("SWV_TEXT_TEST", next().c_str());
+      SetEnvironmentVariableW(L"SWV_TEXT_TEST", swv::upath::widen(next()).c_str());  // UTF-8 path: the wide environment
 #else
       setenv("SWV_TEXT_TEST", next().c_str(), 1);
 #endif
@@ -1189,7 +1189,7 @@ int main(int argc, char** argv) {
                               ".\n\nCreate sakurawars5.ini next to sakurawars5.exe with the line\n\n    data=C:\\path\\to\\files\n\n"
                               "where 'files' is the folder of your own extracted disc that contains DISK1 "
                               "(or start with --data DIR, or set SWV_DATA). See README.txt.";
-      MessageBoxA(nullptr, msg.c_str(), "Sakura Wars V", MB_OK | MB_ICONERROR);
+      MessageBoxW(nullptr, swv::upath::widen(msg).c_str(), L"Sakura Wars V", MB_OK | MB_ICONERROR);
     }
 #endif
     return 1;

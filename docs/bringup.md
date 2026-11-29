@@ -60,6 +60,7 @@ something, the later section is right. The current state of the whole game is th
 - [Session 22 — pso](#session-22--pso): "black for a few seconds" on the first 3D scene on Direct3D 12: aurora skipped draws whose render pipeline was still compiling; draws now wait (per render pass, budget per frame), four compile threads, a shipped pre-warm list (`platform/gfx/pso_list.txt`, 688 configurations) compiled in the background from start-up, the pipeline-cache stamp
 - [Session 23 — vk](#session-23--vk): Vulkan the Windows default (owner's decision), then Direct3D 12, then Direct3D 11, chosen by the port (aurora-0007: the port's order, no Null fallback, adapter filter, set-up errors fail the attempt, one Dawn cache per backend); "Graphics backend" row; reasons in the log; `backend_auto_avoid=` after a device loss / crash / unfinished start; clean message and exit status 4 when nothing works
 - [Session 24 — dirs](#session-24--dirs): one per-user folder instead of two (`SakuraWarsV` with `save`, `config`, `cache`, `logs`), `--user-dir` / `SWV_USER_DIR`; file names UTF-8 with the wide Windows functions (non-ASCII user names)
+- [Session 25 — paths](#session-25--paths): every file name UTF-8 inside, UTF-16 at the Windows API (`swv/u8path.h`), long paths with `\\?\`; the game data, the overlay, screenshots and the installation under non-ASCII and long paths; installation folders over 150 characters refused
 
 ## Build and run
 
@@ -3635,3 +3636,72 @@ For the owner's own machine (by hand, nothing migrates): move `savefile.dat` and
 `%APPDATA%\SakuraWarsV\config` if bindings were changed, and delete `%APPDATA%\Sakura Wars V` (its caches are
 rebuilt; or move its `*.db` files into `%APPDATA%\SakuraWarsV\cache` to keep them). Linux: the same under
 `~/.local/share`.
+
+## Session 25 — paths
+
+Owner's decision, verbatim: "Yes, fix the non-ASCII path issue." (the item session 24 left open: the movie and sound
+readers opened the data files in the ANSI code page). Run dirs `<scratchpad>/runs_dirs` and test installs in
+`inst-work/gui-tests` (deleted afterwards): own headless weston, private Wine prefixes, the Windows setup program
+built with `package.py windows --out` into the test folder. No decomp change.
+
+### Found
+
+A sweep of every file call in the port (`platform/rvl`, `platform/cri`, `platform/snd`, `platform/gfx`, `src/main`,
+the vendored stb / pl_mpeg, `installer/`):
+
+| Where | What was narrow | Effect on Windows with a non-ASCII path |
+|---|---|---|
+| `platform/cri/src/cri_core.cpp` | `fopen`, `std::filesystem::path(narrow)`, `.string()` in the case-insensitive lookup, `getenv("SWV_DISC_ROOT")` | movies, ADX music, AFS voices not found below a data folder such as `C:\Users\Jörg桜\...` |
+| `platform/snd/src/snd_file.cpp`, `snd_nw4r.cpp` | `stat`, `directory_iterator(narrow)`, `.string()`, `fopen` | no sound effects (the `.brsar`) |
+| `platform/gfx/src/screenshot.cpp` (+ the text test card), `gx_texobj.cpp` (DEV dumps) | `stbi_write_png(char*)` (stb's `fopen`), `fopen`, `getenv` | screenshots into such a folder not written |
+| `platform/rvl/src/dvd.cpp` | `getenv("SWV_DATA_ROOT")` | (only that variable; the DVD tree itself was UTF-8 already) |
+| `src/main` | `fopen` of the F8 probe, `MessageBoxA` with the data path, `_putenv_s` for `--text-test` | wrong characters in the dialog; the test card path mangled |
+| `installer/src/plat.c` | (wide and UTF-8 since session 6) only no `\\?\` for long paths | — |
+
+pl_mpeg's file functions are not used (the movie reader feeds it from memory); aurora and SDL take UTF-8.
+
+### Done
+
+- **One convention** (`docs/windows_build.md`, "File names"): UTF-8 everywhere inside, UTF-16 at the Win32 call,
+  through the new header `platform/include/swv/u8path.h` (`swv::upath`: `path`, `str`, `open`, `fopen`, `remove`,
+  `rename`, `is_dir`, `exists`, `file_size`, `make_dirs`, `env`, `widen`, `narrow`); `platform/rvl/src/fs_util.h`
+  and `src/main/pc_fs.h` became aliases of it; `platform/cri` got `platform/include` on its include path. Every
+  place in the table uses it; screenshots go through `stbi_write_png_to_func` into a wide-opened file; error dialogs
+  are `MessageBoxW`; `--text-test` is passed on with `SetEnvironmentVariableW`.
+- **Long paths**: `swv::upath::path` makes a path of 240+ characters `\\?\` (absolute, backslashes; a `/name`
+  joined to an already prefixed path is fixed up); `installer/src/plat.c` got the same (`widen_path`) for all its
+  file calls. Working directories and program starts cannot use it, so `swv-install` refuses (Windows) an
+  installation folder over 150 UTF-16 units (`DEST_MAX_UNITS`); the deepest file of an installation is 60
+  characters below it (`data/files/DISK1/SLG/UNIT/...`, `.swv-install/build/obj/...`), the setup program's cache
+  83 below `%LOCALAPPDATA%\SakuraWarsV-installer`.
+- Files written: `sakurawars5.ini` (`data=`, `overlay=`), `swv-overlay.txt`, `installed.txt`, `install.log` were
+  UTF-8 already (checked in the test installs: `data=C:\users\Jörg桜\...` as UTF-8 bytes); the start-menu `.lnk`
+  carries the Unicode path.
+- Tests: `installer/tests/u8path_test.cpp`, run by `selftest.py` on Linux (section 6).
+
+### Verification
+
+| What | Result |
+|---|---|
+| `selftest.py` (Linux) | all passed, with the new u8path test (non-ASCII names, rename, a 414-byte path, the environment) |
+| `u8path_test.exe` (clang-cl) under Wine, profile `Jörg桜` | all passed (the same checks through UTF-16 and `\\?\`) |
+| Wine prefix user `Jörg桜` (not in any single ANSI code page): setup program from `setup 桜.exe`, image `Disc 桜 ü\Sakura Wii ディスク.wbfs`, key file `C:\users\Jörg桜\Schlüssel 桜.txt`, default folder `C:\users\Jörg桜\AppData\Local\SakuraWarsV` | installed in 66 s (cache unpacked below the non-ASCII `%LOCALAPPDATA%`, 634 units compiled, objects bit-identical to the reference, test run passed) |
+| the same + `--ps2-disc 'Disc 桜 ü\PS2 ディスク 2.iso'` | undub made into `data\undub-files` (324 files, `complete=324`) |
+| that game, `--autostart`, 12,500 frames, SDL disk audio | title, New Game, movies mv0000 and mv1000 from the non-ASCII data folder; audio mean RMS 0.0870, 184 of 207 s above 0.01, against 0.0875 / 187 of 211 s for the Linux build from an ASCII path; `--screenshot` into `Bilder_桜\film_ä.png` written |
+| `--game-version undub --autostart 600`, frame 11205 | `game version: Undub ... 324 files in C:\users\Jörg桜\...\undub-files`, mv1000 with its subtitle ("Mother...here I am, in the Imperial capital of Tokyo!") |
+| Wine prefix user `Müller` (code page 1252, the common case): custom folder `C:\Spiele 桜 Ünï\Сакура Войны V` (three scripts, spaces), `--keep-build` | installed in 55 s, test run passed; `--autostart 600 --autobattle --god --attack 10 --sequence 2001`: battle 2001 drawn, sound in the capture (peaks 0.41, 11 sharp onsets in 37 s), the same 66 game-side `Unit Id not found` lines as the Linux run; a relative `--screenshot` into the non-ASCII working directory written; log and ini there |
+| Repair (the setup program again with the image, same folder) | 3,384 files kept (sizes checked), test run passed, 14 s |
+| Uninstall (the installer window, `--gui --selftest`) | a start-menu entry made for the folder, then Uninstall: folder and entry gone (`result={'uninstalled': True}`) |
+| an installation folder of 156 characters | refused before anything is written, with the reason |
+| the release exe under Wine with a 336-character data root (non-ASCII components) | sound archive, ADX music and movies load |
+| Linux: game copied to `linref2_ü`, data through a folder named `データ_ü`; game from an ASCII folder (per-user folder layout of session 24) | both as before |
+
+Not verified: real Windows (Wine has no MAX_PATH limit of its own, so the `\\?\` paths ran but the limit they
+avoid was never hit; a real 260-character failure was not reproduced); the F8 key itself (an injected `--key` does
+not reach the keyboard state F8 reads; the same file calls are used by `--screenshot`).
+
+Incident: one Linux reference run started `build-g/sakurawars5` through a symbolic link, so the program found the
+owner's `build-g/sakurawars5.ini` (it looks next to the resolved executable) and appended `window=800x600` and
+`window_pos=38,59` to it and wrote `build-g/sakurawars5.log`. Both lines were removed again (the log said the
+file had no `window=` before: "first start: chosen from the display") and the new log deleted; later runs used
+copies of the executable.

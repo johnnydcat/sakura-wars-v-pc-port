@@ -8,6 +8,7 @@
 #include <thread>
 #endif
 
+#include "swv/u8path.h"
 #include "snd_engine.h"
 #include "swv/platform.h"
 #include "swv/snd.h"
@@ -188,7 +189,7 @@ int32_t Open__Q34nw4r3snd15DvdSoundArchiveFPCc(void* self, const char* path) {
         Log("DvdSoundArchive::Open: '%s' not found under '%s'", path, swv_data_root() ? swv_data_root() : "");
         return 0;
     }
-    FILE* fp = fopen(host.c_str(), "rb");
+    FILE* fp = swv::upath::fopen(host, "rb");  // UTF-8 name (swv/u8path.h)
     if (!fp) return 0;
     uint8_t hdr[0x28];
     if (fread(hdr, 1, sizeof hdr, fp) != sizeof hdr || !st->arc.ParseHeader(hdr, sizeof hdr)) {

@@ -191,6 +191,39 @@ frames are pixel-identical (`compare -metric RMSE` = 0 for frames 150, 300, 450,
 picture of frame 598, i.e. `import` lagged by up to a frame or two and the new files are the frame they are named
 after. The `import` path was removed.
 
+## File names (session 25)
+
+**Convention:** a file name is a UTF-8 `std::string` / `const char*` everywhere in the port, on both systems. Linux
+passes the bytes as they are. On Windows every file call converts to UTF-16 at the Win32 boundary, through
+`platform/include/swv/u8path.h` (header only, C++17; namespace `swv::upath`: `path`, `str`, `open`, `fopen`,
+`remove`, `rename`, `is_dir`, `exists`, `file_size`, `make_dirs`, `env`); `platform/rvl/src/fs_util.h` and
+`src/main/pc_fs.h` are thin aliases of it. Names that enter the program are made UTF-8 once: the command line
+(`CommandLineToArgvW`), environment variables (`GetEnvironmentVariableW`: the CRT's `getenv` is ANSI and its
+`_wgetenv` converts the ANSI copy back in a program with a narrow `main`), the program's folder
+(`GetModuleFileNameW`), directory listings (`std::filesystem` with wide paths); `sakurawars5.ini` is read and written
+as UTF-8 (the installer writes `data=` / `overlay=` in UTF-8 too). The narrow CRT functions (`fopen`, `stat`,
+`rename`, `getenv` for a path, `MessageBoxA`, a `std::filesystem::path` made from a narrow string) are not used
+for file names any more. Users: DVD emulation and NAND (`platform/rvl`), the movie / ADX / AFS reader and its
+case-insensitive lookup (`platform/cri/src/cri_core.cpp`), the sound archive (`platform/snd/src/snd_file.cpp`,
+`snd_nw4r.cpp`), screenshots and the text test card (`stbi_write_png_to_func` into a wide-opened file,
+`platform/gfx/src/screenshot.cpp`), the DEV texture dumps, and `src/main` (settings file, log, marker, data-root
+check, F8 file probe, `--text-test` passed on with `SetEnvironmentVariableW`, error dialogs as `MessageBoxW`).
+aurora and SDL take UTF-8 already (`SDL_IOFromFile`, SQLite). The installer (`installer/src/plat.c`) was UTF-8
+with wide calls from the start (`wmain`, `widen`/`narrow`); clang and lld-link get UTF-8 response files, which
+LLVM reads as UTF-8.
+
+**Long paths:** `swv::upath::path` turns a path of 240 characters or more into the `\\?\` form (absolute,
+backslashes; a `/name` joined to an already prefixed path is fixed up), so the game's own file opens are not limited
+by MAX_PATH (260); `installer/src/plat.c` does the same (`widen_path`) for the installer's file calls, and the
+setup program's unpack cache always used it. What still needs a short path: the working directory and the start of
+a program (the compilers, the game, its DLLs). So `swv-install` refuses an installation folder longer than 150
+characters (the deepest file is about 60 characters below it: `data\files\DISK1\SLG\UNIT\...` and the build
+folder `.swv-install\build\...`); the default `%LOCALAPPDATA%\SakuraWarsV` is far below that even with a long
+user name.
+
+Tests: `installer/tests/u8path_test.cpp` (run on Linux by `installer/tests/selftest.py`; built with clang-cl it
+passed under Wine with the profile `C:\users\Jörg桜`: non-ASCII names, rename, a 414-byte path, the environment).
+
 ## Where the Windows build keeps things
 
 | What | Where | Override |
@@ -377,14 +410,9 @@ Everything above ran under wine on Linux. Only real Windows can confirm:
    been seen there yet.
 7. **Timing**: `VIWaitForRetrace` pacing with the Windows timer resolution (`sleep_for` of 1-15 ms granularity),
    Win32 thread scheduling of the emulated Wii threads (`os_sched.cpp`), frame pacing with a compositor.
-8. **Files**: `%APPDATA%` with non-ASCII user names: session 24 made the per-user folder, the program's folder
-   (`sakurawars5.ini`, the log), the command line and `SWV_DATA` / `SWV_USER_DIR` / `SWV_SAVE_DIR` / `SWV_LOG`
-   UTF-8 with the wide Windows functions, checked under Wine with the profile `C:\users\Jörg桜` and folders named
-   `spiel_桜ü`, `sv_é桜`. Still in the ANSI code page: the movie and sound readers (`cri_core.cpp`,
-   `snd_nw4r.cpp` open the data files with `fopen`), so a **data folder** outside the code page is not
-   expected to work yet (the installer's default `%LOCALAPPDATA%\SakuraWarsV\DATA` contains the user name).
-   Also open: data on other drives / long paths / read-only media, the case-insensitive directory
-   scan in `snd_file.cpp`, antivirus slowing the many small reads.
+8. **Files**: non-ASCII and long paths are handled since session 25 (section "File names"), checked under Wine
+   only (Wine has no MAX_PATH limit of its own, so the `\\?\` handling is exercised but the limit it avoids is
+   not). Also open: data on other drives / read-only media, antivirus slowing the many small reads.
 9. **A clean machine**: that no DLL beyond Windows' own is needed. The import tables say so (checked by the
    packaging script), but only a Windows install without developer tools proves it.
 10. **A native Windows build** (clang-cl in an x86 developer prompt, as described above). CI does not cover it.

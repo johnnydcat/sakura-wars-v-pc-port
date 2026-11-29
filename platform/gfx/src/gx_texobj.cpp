@@ -19,6 +19,7 @@
 // texture memory may have changed: on GXInvalidateTexAll (the game calls it every frame in IzFrame_Begin)
 // and on DC cache flushes that overlap the texture (swv_gfx_invalidate_range, called by the OS layer).
 // aurora then re-hashes the texel data and re-uploads only if it really changed (movie frames).
+#include "swv/u8path.h"
 #include "bridge.hpp"
 #include "swv/gfx.h"
 
@@ -28,6 +29,12 @@
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+
+// DEV SWV_DUMP_TEX=DIR (UTF-8, swv/u8path.h), or nullptr
+static const char* dump_tex_dir() {
+  static const std::string dir = swv::upath::env("SWV_DUMP_TEX");
+  return dir.empty() ? nullptr : dir.c_str();
+}
 
 namespace swv::gfx {
 namespace {
@@ -571,11 +578,11 @@ SWV_GAME(void, GXLoadTexObj, (void* obj, GXTexMapID id)) {
     std::fprintf(stderr, "[gx] GXLoadTexObj %p map %u: data %#x %ux%u fmt %u tlut %u mode0 %#x mode1 %#x flags %u\n", obj,
                  unsigned(id), g.image3, bits(g.image0, 0, 10) + 1, bits(g.image0, 10, 10) + 1, g.fmt, g.tlutName,
                  g.mode0, g.mode1, g.flags);
-    if (const char* dir = std::getenv("SWV_DUMP_TEX"); dir && g.image3) {  // raw texel data, for offline decoding
+    if (const char* dir = dump_tex_dir(); dir && g.image3) {  // raw texel data, for offline decoding
       const unsigned w = bits(g.image0, 0, 10) + 1, h = bits(g.image0, 10, 10) + 1;
       char path[512];
       std::snprintf(path, sizeof path, "%s/tex_%08x_%ux%u_f%u_t%u.bin", dir, g.image3, w, h, g.fmt, g.tlutName);
-      if (FILE* f = std::fopen(path, "wb")) {
+      if (FILE* f = swv::upath::fopen(path, "wb")) {
         std::fwrite(reinterpret_cast<const void*>(static_cast<uintptr_t>(g.image3)), 1,
                     GXGetTexBufferSize(w, h, g.fmt, GX_FALSE, 0), f);
         std::fclose(f);
@@ -640,11 +647,11 @@ SWV_GAME(void, GXLoadTlut, (const void* obj, u32 idx)) {
     const u8* d = reinterpret_cast<const u8*>(static_cast<uintptr_t>(e.snap.loadTlut0));
     std::fprintf(stderr, "[gx] GXLoadTlut %p -> %u: data %p fmt %u n %u first %02x%02x %02x%02x\n", obj, idx, d,
                  bits(e.snap.tlut, 10, 2), e.snap.numEntries, d ? d[0] : 0, d ? d[1] : 0, d ? d[2] : 0, d ? d[3] : 0);
-    if (const char* dir = std::getenv("SWV_DUMP_TEX"); dir && d) {
+    if (const char* dir = dump_tex_dir(); dir && d) {
       char path[512];
       std::snprintf(path, sizeof path, "%s/tlut_%08x_f%u_n%u_slot%u.bin", dir, e.snap.loadTlut0, bits(e.snap.tlut, 10, 2),
                     e.snap.numEntries, idx);
-      if (FILE* f = std::fopen(path, "wb")) {
+      if (FILE* f = swv::upath::fopen(path, "wb")) {
         std::fwrite(d, 2, e.snap.numEntries, f);
         std::fclose(f);
       }

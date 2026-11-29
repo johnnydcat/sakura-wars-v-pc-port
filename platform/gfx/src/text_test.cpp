@@ -18,6 +18,7 @@
 // SWV_TEXT_TEST=PATH.png (main: --text-test PATH.png) also writes the card: three columns Original / Sharp /
 // Outline, the 4.5x row above the 1.5x row, white shapes on black. SWV_TEXT_TEST=off skips the check (Sharp is
 // then used unchecked, as before the check existed).
+#include "swv/u8path.h"
 #include "bridge.hpp"
 #include "swv/gfx.h"
 
@@ -181,7 +182,8 @@ void text_test_draw() {
   if (s_state.load() != State::NotRun) {
     return;
   }
-  const char* env = std::getenv("SWV_TEXT_TEST");
+  const std::string envValue = swv::upath::env("SWV_TEXT_TEST");  // UTF-8 (swv/u8path.h)
+  const char* env = envValue.empty() ? nullptr : envValue.c_str();
   if (env && (!std::strcmp(env, "off") || !std::strcmp(env, "0"))) {
     s_state.store(State::Skipped);
     log("text edges: start-up check skipped (SWV_TEXT_TEST=off)");

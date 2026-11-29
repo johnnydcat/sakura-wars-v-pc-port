@@ -7,6 +7,7 @@
 // a helper thread so a screenshot does not stall the frame it is taken in.
 #include "bridge.hpp"
 #include "swv/gfx.h"
+#include "swv/u8path.h"
 
 #include <atomic>
 #include <memory>
@@ -29,6 +30,18 @@
 
 namespace swv::gfx {
 namespace {
+// stbi_write_png with a UTF-8 file name (swv/u8path.h: Windows opens it with the wide functions)
+int write_png_file(const std::string& path, int w, int h, const u8* rgb) {
+  FILE* f = swv::upath::fopen(path, "wb");
+  if (!f) {
+    return 0;
+  }
+  const int ok = stbi_write_png_to_func([](void* ctx, void* data, int size) {
+    std::fwrite(data, 1, static_cast<size_t>(size), static_cast<FILE*>(ctx));
+  }, f, w, h, 3, rgb, w * 3);
+  return std::fclose(f) == 0 && ok;
+}
+
 struct Shot {
   std::vector<std::string> paths;
   AuroraReadbackStream stream = 0;
@@ -70,7 +83,7 @@ void write_png_async(std::vector<std::string> paths, std::unique_ptr<u8[]> rgba,
       p[i * 3 + 2] = p[i * 4 + 2];
     }
     for (const std::string& path : paths) {
-      const int ok = stbi_write_png(path.c_str(), static_cast<int>(w), static_cast<int>(h), 3, p, static_cast<int>(w * 3));
+      const int ok = write_png_file(path, static_cast<int>(w), static_cast<int>(h), p);
       std::fprintf(stderr, "[swv_gfx] screenshot %s (%ux%u) %s\n", path.c_str(), w, h, ok ? "ok" : "FAILED");
     }
     --s_encoding;
@@ -86,7 +99,7 @@ bool shot_write_png(const char* path, const u8* rgba, u32 w, u32 h) {
     rgb[i * 3 + 1] = rgba[i * 4 + 1];
     rgb[i * 3 + 2] = rgba[i * 4 + 2];
   }
-  return stbi_write_png(path, static_cast<int>(w), static_cast<int>(h), 3, rgb.data(), static_cast<int>(w * 3)) != 0;
+  return write_png_file(path, static_cast<int>(w), static_cast<int>(h), rgb.data()) != 0;
 }
 
 // GXCopyDisp (and VISetBlack's black frame): the EFB now holds the picture that will be presented.

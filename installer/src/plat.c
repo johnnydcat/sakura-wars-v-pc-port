@@ -20,25 +20,45 @@ static wchar_t* widen(const char* s) {
   MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n);
   return w;
 }
+// A UTF-8 path for a Win32 file function: UTF-16, and from 240 characters on the \\?\ form (made absolute, '/'
+// turned into '\\' by GetFullPathNameW), so that MAX_PATH (260) does not limit a deep installation folder.
+static wchar_t* widen_path(const char* s) {
+  wchar_t* w = widen(s);
+  size_t n = wcslen(w);
+  if (n < 240 || !wcsncmp(w, L"\\\\?\\", 4)) return w;
+  DWORD need = GetFullPathNameW(w, 0, NULL, NULL);
+  if (!need) return w;
+  wchar_t* full = (wchar_t*)malloc(sizeof(wchar_t) * (need + 8));
+  DWORD got = GetFullPathNameW(w, need, full + 8, NULL);
+  if (!got || got >= need) { free(full); return w; }
+  wchar_t* f = full + 8;
+  wchar_t* out = (wchar_t*)malloc(sizeof(wchar_t) * (got + 16));
+  if (f[0] == L'\\' && f[1] == L'\\') swprintf(out, got + 16, L"\\\\?\\UNC\\%ls", f + 2);
+  else if (f[1] == L':') swprintf(out, got + 16, L"\\\\?\\%ls", f);
+  else { free(out); free(full); return w; }
+  free(full);
+  free(w);
+  return out;
+}
 static void narrow(const wchar_t* w, char* out, size_t n) {
   if (!WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)n, NULL, NULL) && n) out[0] = 0;
 }
 
 FILE* plat_fopen(const char* path, const char* mode) {
-  wchar_t *wp = widen(path), *wm = widen(mode);
+  wchar_t *wp = widen_path(path), *wm = widen(mode);
   FILE* f = _wfopen(wp, wm);
   free(wp); free(wm);
   return f;
 }
 int plat_fseek64(FILE* f, uint64_t off) { return _fseeki64(f, (long long)off, SEEK_SET); }
 static DWORD attrs(const char* path) {
-  wchar_t* w = widen(path);
+  wchar_t* w = widen_path(path);
   DWORD a = GetFileAttributesW(w);
   free(w);
   return a;
 }
 int64_t plat_file_size(const char* path) {
-  wchar_t* w = widen(path);
+  wchar_t* w = widen_path(path);
   WIN32_FILE_ATTRIBUTE_DATA d;
   BOOL ok = GetFileAttributesExW(w, GetFileExInfoStandard, &d);
   free(w);
@@ -46,7 +66,7 @@ int64_t plat_file_size(const char* path) {
   return (int64_t)((uint64_t)d.nFileSizeHigh << 32 | d.nFileSizeLow);
 }
 int64_t plat_mtime(const char* path) {
-  wchar_t* w = widen(path);
+  wchar_t* w = widen_path(path);
   WIN32_FILE_ATTRIBUTE_DATA d;
   BOOL ok = GetFileAttributesExW(w, GetFileExInfoStandard, &d);
   free(w);
@@ -59,25 +79,25 @@ int plat_is_dir(const char* path) {
   return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 static int mkdir1(const char* path) {
-  wchar_t* w = widen(path);
+  wchar_t* w = widen_path(path);
   BOOL ok = CreateDirectoryW(w, NULL);
   free(w);
   return ok || GetLastError() == ERROR_ALREADY_EXISTS ? 0 : -1;
 }
 int plat_remove_file(const char* path) {
-  wchar_t* w = widen(path);
+  wchar_t* w = widen_path(path);
   BOOL ok = DeleteFileW(w);
   free(w);
   return ok ? 0 : -1;
 }
 int plat_rename(const char* from, const char* to) {
-  wchar_t *a = widen(from), *b = widen(to);
+  wchar_t *a = widen_path(from), *b = widen_path(to);
   BOOL ok = MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING);
   free(a); free(b);
   return ok ? 0 : -1;
 }
 int plat_copy_file(const char* from, const char* to) {
-  wchar_t *a = widen(from), *b = widen(to);
+  wchar_t *a = widen_path(from), *b = widen_path(to);
   BOOL ok = CopyFileW(a, b, FALSE);
   free(a); free(b);
   return ok ? 0 : -1;
@@ -86,7 +106,7 @@ int plat_chmod_exec(const char* path) { (void)path; return 0; }
 void plat_list_dir(const char* dir, void (*cb)(const char*, int, void*), void* u) {
   char pat[PATH_MAX_LEN];
   snprintf(pat, sizeof pat, "%s\\*", dir);
-  wchar_t* w = widen(pat);
+  wchar_t* w = widen_path(pat);
   WIN32_FIND_DATAW fd;
   HANDLE h = FindFirstFileW(w, &fd);
   free(w);
@@ -184,7 +204,7 @@ plat_proc plat_spawn(const char* const* argv, const char* cwd, const char* out_p
   HANDLE out = INVALID_HANDLE_VALUE;
   if (out_path) {
     SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
-    wchar_t* wo = widen(out_path);
+    wchar_t* wo = widen_path(out_path);
     out = CreateFileW(wo, GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     free(wo);
     if (out == INVALID_HANDLE_VALUE) { free(cmd); return 0; }
@@ -542,7 +562,7 @@ int plat_remove_tree(const char* path) {
   struct rm_ctx c = {path};
   plat_list_dir(path, rm_cb, &c);
 #ifdef _WIN32
-  wchar_t* w = widen(path);
+  wchar_t* w = widen_path(path);
   BOOL ok = RemoveDirectoryW(w);
   free(w);
   return ok ? 0 : -1;

@@ -580,6 +580,11 @@ Behaviour:
   uses the winner's. A folder without `.complete` (a clean-up that was cut short) is replaced.
 - **Paths**: all file APIs are the wide (UTF-16) ones with `\\?\` long paths, so a non-ASCII user name in
   `%LOCALAPPDATA%` and long paths work; the exe itself is only read, so it can sit on a read-only medium.
+- **The installation folder** (session 25): any characters; at most 150 characters long (`swv-install` refuses a
+  longer one: compilers and the game are started with it as their working directory, which Windows limits to
+  MAX_PATH even where the file calls use `\\?\` paths). The installer and the game read and write every path as
+  UTF-8 with the wide functions (`docs/windows_build.md`, "File names"); `sakurawars5.ini`, `swv-overlay.txt`,
+  `installed.txt` and `install.log` are UTF-8.
 - **Antivirus**: a program that writes programs into `%LOCALAPPDATA%` and starts them is a pattern some heuristics
   dislike. In its favour: no packer or obfuscation (the files are plain deflate, the launcher is small and readable),
   no network, nothing in the registry. Not testable here (Wine).

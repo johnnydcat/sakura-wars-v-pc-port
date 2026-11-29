@@ -23,7 +23,7 @@ add_library(swv_cri STATIC
   src/adxm.cpp
 )
 target_include_directories(swv_cri
-  PUBLIC  include
+  PUBLIC  include "${CMAKE_CURRENT_SOURCE_DIR}/../include"
   PRIVATE src third_party/pl_mpeg)
 target_compile_features(swv_cri PUBLIC cxx_std_17)
 set_target_properties(swv_cri PROPERTIES POSITION_INDEPENDENT_CODE ON)

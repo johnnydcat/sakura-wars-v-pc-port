@@ -19,15 +19,6 @@
 #include <mutex>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 namespace fs = std::filesystem;
 
@@ -49,23 +40,8 @@ const char kSep[] = "\\";
 const char kSep[] = "/";
 #endif
 
-/* An environment variable as UTF-8 ("" if unset or empty). Windows: from the
- * process environment block (GetEnvironmentVariableW), so that a user name
- * outside the ANSI code page survives; the CRT's _wgetenv is no good in a
- * program with a narrow main, as it converts the ANSI copy back. */
-std::string env_u8(const char *name) {
-#ifdef _WIN32
-    std::wstring w(name, name + strlen(name));
-    std::wstring v(32768, L'\0');
-    const DWORD n = GetEnvironmentVariableW(w.c_str(), v.data(), (DWORD)v.size());
-    if (n == 0 || n >= v.size()) return std::string();
-    v.resize(n);
-    return swvfs::s(fs::path(v));
-#else
-    const char *v = getenv(name);
-    return v && *v ? std::string(v) : std::string();
-#endif
-}
+/* An environment variable as UTF-8 ("" if unset or empty; swv/u8path.h). */
+std::string env_u8(const char *name) { return swv::upath::env(name); }
 
 /* SWV_USER_DIR, else %APPDATA%\SakuraWarsV (Windows), $XDG_DATA_HOME/SakuraWarsV,
  * ~/.local/share/SakuraWarsV (Linux). Everything per-user is in sub-folders. */

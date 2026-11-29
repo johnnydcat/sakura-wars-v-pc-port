@@ -7,6 +7,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+
+#include "swv/u8path.h"
 #include <thread>
 #include <unordered_map>
 
@@ -58,8 +60,8 @@ static std::unordered_map<std::string, std::string> g_path_cache;
 
 static const std::string& root_locked() {
     if (!g_root_set) {
-        const char* e = getenv("SWV_DISC_ROOT");
-        g_root = (e && *e) ? e : ".";
+        g_root = swv::upath::env("SWV_DISC_ROOT");
+        if (g_root.empty()) g_root = ".";
         g_root_set = true;
     }
     return g_root;
@@ -96,23 +98,24 @@ static std::string g_overlay;  // swv_cri_set_overlay_root: looked at before the
 // One tree: the exact path, else a case-insensitive walk.
 static bool resolve_in(const std::string& root, const std::string& rel, std::string& host) {
     std::error_code ec;
-    fs::path direct = fs::path(root) / rel;
+    // UTF-8 names throughout (swv/u8path.h: the data folder may be below a user name outside the ANSI code page)
+    fs::path direct = swv::upath::path(root + "/" + rel);
     if (fs::is_regular_file(direct, ec)) {
-        host = direct.string();
+        host = swv::upath::str(direct);
         return true;
     }
-    fs::path cur(root);
+    fs::path cur = swv::upath::path(root);
     size_t start = 0;
     while (start <= rel.size()) {
         size_t end = rel.find('/', start);
         std::string comp = rel.substr(start, end == std::string::npos ? std::string::npos : end - start);
         if (!comp.empty()) {
-            fs::path exact = cur / comp;
+            fs::path exact = cur / swv::upath::path(comp);
             if (fs::exists(exact, ec)) cur = exact;
             else {
                 bool found = false;
                 for (auto& de : fs::directory_iterator(cur, ec)) {
-                    if (ieq(de.path().filename().string(), comp)) {
+                    if (ieq(swv::upath::str(de.path().filename()), comp)) {
                         cur = de.path();
                         found = true;
                         break;
@@ -125,7 +128,7 @@ static bool resolve_in(const std::string& root, const std::string& rel, std::str
         start = end + 1;
     }
     if (!fs::is_regular_file(cur, ec)) return false;
-    host = cur.string();
+    host = swv::upath::str(cur);
     return true;
 }
 
@@ -154,7 +157,7 @@ bool resolve_path(const char* cri_path, std::string& host) {
 // ---------------------------------------------------------------------------------------- File
 bool File::open(const std::string& host_path) {
     close();
-    fp_ = fopen(host_path.c_str(), "rb");
+    fp_ = swv::upath::fopen(host_path, "rb");
     if (!fp_) return false;
 #if defined(_WIN32)
     _fseeki64(fp_, 0, SEEK_END);

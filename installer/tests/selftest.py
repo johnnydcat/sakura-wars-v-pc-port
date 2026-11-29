@@ -11,6 +11,7 @@
   4. installer/placeholder_assets.py writes zero includes of the configured sizes from a small fake decomp, and
      refuses to overwrite real ones
   5. the GUI and the undub builder load (their modules import; swv_undub.py --help)
+  6. platform/include/swv/u8path.h, the game's UTF-8 file-name helpers (u8path_test.cpp)
 Exit code 0 when all pass. Standard library only, plus clang (or cc).
 """
 import argparse
@@ -145,6 +146,30 @@ def placeholder_tests(work):
     check(r.returncode != 0, "placeholder_assets.py does not overwrite real asset includes")
 
 
+def u8path_tests(work):
+    """platform/include/swv/u8path.h: UTF-8 file names, non-ASCII folders, paths beyond 260 characters, the
+    environment (the Windows build of the same test runs under Wine: docs/bringup.md, "Session 25 — paths")."""
+    cxx = shutil.which("clang++") or shutil.which("c++")
+    if not cxx:
+        check(False, "u8path.h: no C++ compiler (clang++ or c++)")
+        return
+    exe = work / "u8path_test"
+    r = subprocess.run([cxx, "-std=c++17", "-O1", "-Wall", "-I", str(INST.parent / "platform" / "include"), "-o", str(exe),
+                        str(HERE / "u8path_test.cpp")], capture_output=True, text=True)
+    check(r.returncode == 0, "u8path_test.cpp compiles" + ("" if r.returncode == 0 else ":\n" + r.stderr[-2000:]))
+    if r.returncode:
+        return
+    d = work / "u8path"
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir()
+    value = "C:\\Users\\J\u00f6rg\u685c\\AppData"   # the test's kEnvValue
+    r = subprocess.run([str(exe), str(d), "SWV_U8PATH_TEST"], capture_output=True, text=True,
+                       env=dict(os.environ, SWV_U8PATH_TEST=value))
+    check(r.returncode == 0, "u8path.h: non-ASCII names, rename, remove, a path beyond 260 characters, env"
+          + ("" if r.returncode == 0 else ":\n" + r.stdout[-2000:] + r.stderr[-1000:]))
+    shutil.rmtree(d, ignore_errors=True)
+
+
 def module_tests():
     r = subprocess.run([sys.executable, "-I", str(INST / "undub/swv_undub.py"), "--help"], capture_output=True, text=True)
     check(r.returncode == 0 and "--ps2-disc" in r.stdout, "swv_undub.py --help")
@@ -168,6 +193,7 @@ def main():
         inflate_tests(work)
         sfx_tests(work)
         placeholder_tests(work)
+        u8path_tests(work)
         module_tests()
     finally:
         if not a.work:

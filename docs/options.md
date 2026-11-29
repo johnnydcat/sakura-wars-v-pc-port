@@ -257,8 +257,10 @@ file. Only the settings file and the log stay with the program (an installed gam
 Sub-folders are made when first needed (`save` at the first start, `config` and `cache` when the graphics layer
 starts, `logs` only when used); with `--save` / `SWV_SAVE_DIR` no `save` folder is made. On Linux the caches stay
 in this folder too (not in `$XDG_CACHE_HOME`): one folder for everything was the owner's request (session 24).
-Paths with characters outside the system's ANSI code page (a Windows user name such as `Jörg` or `桜`) work: the
-port passes file names as UTF-8 and opens them with the wide Windows functions.
+Paths with characters outside the system's ANSI code page (a Windows user name such as `Jörg` or `桜`) work, for
+these folders and for the game data, the installation and the screenshots (session 25): the port passes file names
+as UTF-8 and opens them with the wide Windows functions; long paths too (`docs/windows_build.md`, "File names").
+`sakurawars5.ini` is UTF-8.
 
 Before session 24 saves were directly in `SakuraWarsV` and the graphics layer's files in a second folder,
 `Sakura Wars V` (with spaces). Those are not read any more and nothing is moved automatically: to keep an old save,

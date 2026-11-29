@@ -245,8 +245,7 @@ void ensure_index() {
     std::lock_guard<std::mutex> l(g_idxM);
     if (g_fst.empty()) {
         if (!g_rootSet) {
-            const char *e = getenv("SWV_DATA_ROOT");
-            if (e) g_root = e;
+            g_root = swv::upath::env("SWV_DATA_ROOT");
             g_rootSet = true;
         }
         build_index_locked();
@@ -407,8 +406,7 @@ void swv_set_data_overlay(const char *path) {
 const char *swv_data_root(void) {
     std::lock_guard<std::mutex> l(g_idxM);
     if (!g_rootSet) {
-        const char *e = getenv("SWV_DATA_ROOT");
-        if (e) g_root = e;
+        g_root = swv::upath::env("SWV_DATA_ROOT");
         g_rootSet = true;
     }
     return g_root.c_str();
