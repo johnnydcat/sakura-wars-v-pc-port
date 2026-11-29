@@ -52,6 +52,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import keyscan  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import pso_list  # noqa: E402  (tools/pso_list.py: the pipeline pre-warm list, text -> initial_pipeline_cache.db)
 import pins  # noqa: E402  (installer/pins.py: every file and commit a release is built from, with its SHA-256)  (installer/keyscan.py: the scan that proves the Wii common key is not in what ships)
 
 PORT = Path(__file__).resolve().parent.parent
@@ -705,6 +707,8 @@ def readme_parts(windows):
                "With arguments it is the command line (\"./{linux_name} --help\"), for example:")
         inside = ("  install-gui        the installer's window (gui/; run with this computer's Python 3.8+ with tkinter\n"
                   "                     when it has one, else with the Python in python/)\n"
+                  "  payload/runtime    initial_pipeline_cache.db: the render states the game compiles in the background\n"
+                  "                     at start (copied next to the game; render settings only, no game data)\n"
                   "  python/            Python 3.12 with Tcl/Tk (python-build-standalone), used only by the installer\n"
                   "  payload/undub      makes the undub from your PS2 discs (with the undub patcher's code and recipe)\n"
                   "  (in the AppImage these are under opt/swv-installer; --appimage-extract unpacks it)\n")
@@ -724,7 +728,8 @@ def readme_parts(windows):
                "With arguments it is the command line, in the window it was started from (cmd or PowerShell):")
 
         inside = ("  payload/runtime    sakurawars5.exe (the platform part; it loads swvgame.dll, the game's program, which is\n"
-                  "                     built on your machine) and webgpu_dawn.dll\n"
+                  "                     built on your machine), webgpu_dawn.dll and initial_pipeline_cache.db (the render\n"
+                  "                     states the game compiles in the background at start; no game data)\n"
                   "  payload/toolchain  clang and lld-link from the LLVM project (Apache-2.0 with LLVM exception)\n"
                   "  gui/               the installer's window, run with the Python in python/\n"
                   "  python/            Python 3.12 with Tcl/Tk (python-build-standalone), used only by the installer\n"
@@ -898,6 +903,61 @@ GAME_DATA_PATTERNS = (".iso", ".wbfs", ".rvz", ".ciso", ".wia", ".gcz", ".dol", 
                       ".afs", ".bin", ".dat", ".thp", ".brstm", ".arc", ".szs", ".inc", ".elf", ".rel", ".htx", ".tga")
 
 
+PSO_DB = "initial_pipeline_cache.db"
+
+
+def stage_pso_list(b, payload, skip):
+    """The pipeline pre-warm list (docs/gfx_bridge.md, "Pipelines and caches"): platform/gfx/pso_list.txt, made by a
+    developer from coverage runs and committed, becomes payload/runtime/initial_pipeline_cache.db; swv-install copies
+    runtime/ next to the program, where aurora reads it at start. Text only in, no game file needed. A list made for
+    another pipeline stamp than the build's would be ignored by the game: refused here (--no-pso-list ships none)."""
+    lst = PORT / "platform/gfx/pso_list.txt"
+    stamp_file = b.dir / "pso_stamp.txt"
+    if skip:
+        log("pipeline pre-warm list: not shipped (--no-pso-list)")
+        return
+    if not lst.is_file() or not stamp_file.is_file():
+        die(f"pipeline pre-warm list: {lst} or {stamp_file} missing (--no-pso-list to package without it)")
+    stamp = stamp_file.read_text().strip()
+    list_stamp, rows = pso_list.read_list(lst)
+    if list_stamp != stamp:
+        die(f"pipeline pre-warm list {lst.relative_to(PORT)} was made for pipeline stamp {list_stamp}, the build has "
+            f"{stamp}: regenerate it (docs/release.md, 'Pipeline pre-warm list'), or --no-pso-list")
+    rt = payload / "runtime"
+    rt.mkdir(exist_ok=True)
+    pso_list.write_db(rt / PSO_DB, stamp, rows)
+    log(f"pipeline pre-warm list: {len(rows)} configurations, stamp {stamp} -> payload/runtime/{PSO_DB}")
+
+
+def check_pso_db(path):
+    """What initial_pipeline_cache.db may hold: aurora's three tables, rows that are pipeline configurations of one
+    size per type and version, each starting with its version, and no text (no run of 8 printable bytes)."""
+    import sqlite3
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        tables = sorted(r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view', 'trigger')"))
+        if tables != ["aurora_schema", "pipeline_cache", "swv_stamp"]:
+            return f"unexpected tables {tables}"
+        sizes, longest, n = {}, 0, 0
+        for t, ver, size, blob in con.execute("SELECT type, config_version, config_size, config FROM pipeline_cache"):
+            blob = bytes(blob)
+            n += 1
+            if t not in (0, 1) or size != len(blob) or len(blob) < 4 or int.from_bytes(blob[:4], "little") != ver:
+                return f"row {n}: not a pipeline configuration"
+            if sizes.setdefault((t, ver), size) != size:
+                return f"row {n}: size {size} differs from the other rows of type {t}"
+            longest = max(longest, pso_list.longest_printable(blob))
+        if longest >= 8:
+            return f"a row holds a run of {longest} printable bytes"
+        stamp = con.execute("SELECT value FROM swv_stamp").fetchall()
+        if len(stamp) != 1 or not re.fullmatch(r"[0-9A-Za-z._-]{1,64}", stamp[0][0] or ""):
+            return "swv_stamp is not one stamp"
+    finally:
+        con.close()
+    log(f"pipeline list check: {path.name}: {n} pipeline configurations ({', '.join(f'type {t} v{v}: {s} bytes' for (t, v), s in sorted(sizes.items()))}), no text")
+    return None
+
+
 def check_no_game_content(stage, game_defined, windows, allowed=()):
     """Refuses to finish when game data / art, dol-derived includes or compiled game code are in the artifact.
     allowed: relative paths of files of ours that have such a type (the AppImage's icon, drawn by this script)."""
@@ -910,6 +970,10 @@ def check_no_game_content(stage, game_defined, windows, allowed=()):
             ext = p.suffix.lower()
             if ext in GAME_DATA_PATTERNS and not (ext == ".inc" and "payload/src/compat" in str(rel)) and str(rel) not in allowed:
                 bad.append(f"{rel} (game data / image / dol-derived file type)")
+            if ext in (".db", ".sqlite", ".sqlite3"):
+                err = check_pso_db(p) if p.name == PSO_DB else "only initial_pipeline_cache.db may be a database"
+                if err:
+                    bad.append(f"{rel}: {err}")
             if ext in (".o", ".obj", ".a", ".lib", ".so", ".dll", ".exe") or (os.access(p, os.X_OK) and ext == ""):
                 binaries.append(p)
     # object code: nothing shipped may define a symbol that the game's translation units define
@@ -1162,6 +1226,8 @@ def main():
     ap.add_argument("--tarball", action="store_true", help="linux: also the folder as a .tar.xz (the AppImage's contents)")
     ap.add_argument("--zip", action="store_true", help="windows: also the folder as a .zip (the setup program's contents)")
     ap.add_argument("--release", help="the release version the package is stamped with (default: the pipeline's tag v*, else 0.0.0+<commit>)")
+    ap.add_argument("--no-pso-list", action="store_true", help="ship no pipeline pre-warm list (platform/gfx/pso_list.txt; "
+                    "needed only while the list is stale for the build, docs/release.md)")
     ap.add_argument("--reuse-payload", help="developer: take payload/ and licences/ from this staged tree of an earlier run (the platform "
                     "part, sources, lists) instead of building them; the installer programs, the GUI and the Python are made new")
     ap.add_argument("--downloads", help="the folder installer/fetch_deps.py filled: the defaults of --python-archive, "
@@ -1191,6 +1257,7 @@ def main():
         shutil.rmtree(stage)
     payload = stage / "payload"
     (payload / "platform").mkdir(parents=True)
+    stage_pso_list(b, payload, a.no_pso_list)
     log(f"target {a.target}; build dir {b.dir}; decomp {b.decomp} ({git_rev(b.decomp)}); port {git_rev(PORT)}")
     assets_inc = b.decomp / "build/SAKENS/include"
     if not (assets_inc / "assets").is_dir():
@@ -1449,7 +1516,7 @@ def main():
         new_objs, new_libs = rebuild_archives(b, mapping, objs, libs, work)
         new_libs = [l for l in new_libs if "swv_game.lib" not in l]
         rt = payload / "runtime"
-        rt.mkdir()
+        rt.mkdir(exist_ok=True)  # may hold initial_pipeline_cache.db already
         cmd = ["lld-link", "/nologo", *new_objs, str(winobj / "host_glue.obj"), f"/out:{rt / 'sakurawars5.exe'}", f"/implib:{payload / 'win/sakurawars5.lib'}",
                f"/def:{work / 'host.def'}", "/version:0.0", *lflags, *new_libs, str(work / "swvgame_imp.lib"), "/Brepro",
                # named explicitly so that their symbols are known before the export names are matched: otherwise

@@ -21,6 +21,11 @@ extern "C" {
  * (VIWaitForRetrace paces at 59.94 Hz itself). Returns 0 on success. */
 int swv_gfx_init(void);
 
+/* Call once before aurora_initialize(): pipeline compile threads, the time draws may wait per frame for a pipeline
+ * that is not compiled yet, and the stamp of the pipeline caches (platform/gfx/src/pso.cpp; SWV_PSO_THREADS,
+ * SWV_PSO_WAIT, SWV_TRACE=pso). */
+void swv_gfx_pipeline_setup(void);
+
 /* Texture-memory invalidation: call from DCFlushRange / DCFlushRangeNoSync / DCStoreRange /
  * DCInvalidateRange (workstream E). Marks every texture object and TLUT whose data overlaps
  * [addr, addr+len) as modified so aurora re-reads (re-hashes) it at its next GXLoadTexObj/GXLoadTlut.

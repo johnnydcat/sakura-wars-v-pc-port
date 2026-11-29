@@ -19,6 +19,11 @@ file of the game anywhere. The same steps run on a developer's machine with `too
    each) and commit that with the port.
 An ordinary push to a branch starts no pipeline at all: jobs run only for a tag or for a pipeline started by hand.
 
+   Before tagging, check that the pipeline pre-warm list is current for the tree (section "Pipeline pre-warm
+   list" below): `python3 tools/pso_list.py check platform/gfx/pso_list.txt --stamp-file build-g/pso_stamp.txt`.
+   If it reports another stamp, regenerate the list (needs the game data, about half an hour) and commit it;
+   the pipeline itself cannot (it has no game), and `package.py` refuses a stale list.
+
 2. Try it: CI/CD > Pipelines > Run pipeline (on `main`). The jobs `linux`, `windows` and `sums` build both packages
    and keep them as artifacts for 30 days (version `0.0.0+<commit>`); nothing is published.
 3. Tag: `git tag v0.1.0 && git push origin v0.1.0` (or Code > Tags > New tag). A tag that looks like a version
@@ -145,6 +150,35 @@ build + 75 s packaging (two reference compiles of the game with the cross compil
 1.8 GB. An 8-vCPU hosted runner should need two to three times that, plus the downloads (Dawn's source archive,
 SDL3, LLVM ~280 MB, the Python archives ~60 MB, xwin's Microsoft files ~700 MB on Windows). With the cache
 (dependency sources, ccache, downloads) later runs are much shorter.
+
+## Pipeline pre-warm list
+
+`platform/gfx/pso_list.txt` lists the render-pipeline configurations the game uses (GX render state only, no game
+data; `docs/gfx_bridge.md`, "Pipelines and caches"). The build and `package.py` turn it into
+`initial_pipeline_cache.db`, which the game compiles in the background at start, so that a first run on a new
+machine (above all on Direct3D 12) does not show black or half-drawn scenes while shaders compile. It is made by a
+developer from coverage runs and committed; the release pipeline only converts it (no game file needed).
+
+It must be regenerated when the **pipeline stamp** changes: an aurora update or a patch that changes
+`lib/gx/pipeline.hpp`, `lib/gx/gx.hpp` or `lib/gfx/clear.hpp` (the build prints `swv: pipeline cache stamp ...`,
+`<build>/pso_stamp.txt`; the build then warns "the pre-warm list must be regenerated" and makes no `.db`, and
+`package.py` stops). It is worth regenerating as well after changes that make the game draw differently (new
+render settings, new shader options), which add configurations the list does not have yet. Commands (Linux,
+build-g current, game data at `$SWV_DATA`):
+
+```sh
+cmake --build build-g                                       # pso_stamp.txt and the game of the current tree
+SWV_DATA=/path/to/files tools/dev_runs/pso_coverage.sh      # 34 autoplay runs, PSO_JOBS (4) at a time, ~30 min
+python3 tools/pso_list.py collect platform/gfx/pso_list.txt \
+    "${SWV_RUN_DIR:-/tmp/swv_runs}"/pso/*/data/"Sakura Wars V"/pipeline_cache.db --stamp-file build-g/pso_stamp.txt
+python3 tools/pso_list.py check platform/gfx/pso_list.txt --stamp-file build-g/pso_stamp.txt
+git add platform/gfx/pso_list.txt
+```
+
+`pso_coverage.sh` runs the title, New Game (render scale 1 and 2, i.e. without and with the text edges), the
+Free & Easy Day, every battle 2001-2014 and the ADV parts between them with the autoplay and the win cheat, each
+from empty caches in its own folders; `--merge platform/gfx/pso_list.txt` on `collect` keeps rows of the old list
+when it has the same stamp. Release notes: say whether the list was regenerated for the release.
 
 ## Developer equivalents
 

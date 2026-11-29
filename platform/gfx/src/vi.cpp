@@ -252,6 +252,7 @@ extern "C" void swv_frame_present(void) {
     ++g_stats.frames;
     shot_frame_presented();
     text_test_poll();
+    pso_frame(g_stats.frames);
     if (s_presentHook) {
       s_presentHook(g_stats.frames);
     }

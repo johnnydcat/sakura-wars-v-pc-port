@@ -35,6 +35,8 @@ imports() { "$OBJDUMP" -p "$1" | sed -n 's/^[[:space:]]*DLL Name: //p' | sort -f
 
 rm -rf "$OUT"; mkdir -p "$OUT"
 cp "$BUILD/sakurawars5.exe" "$OUT/"
+# the pipeline pre-warm list (docs/gfx_bridge.md, "Pipelines and caches"), when the build made one
+[ -f "$BUILD/initial_pipeline_cache.db" ] && cp "$BUILD/initial_pipeline_cache.db" "$OUT/"
 queue=("$OUT/sakurawars5.exe"); shipped=()
 while [ ${#queue[@]} -gt 0 ]; do
   f=${queue[0]}; queue=("${queue[@]:1}")

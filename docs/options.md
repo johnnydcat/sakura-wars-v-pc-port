@@ -96,7 +96,25 @@ When reporting a problem, send `sakurawars5.log` (and `sakurawars5.1.log` if the
 Its `[display]` lines (at start and at frame 120) say which graphics backend and adapter were used, the window's
 size in window units and in pixels, the display scale, the window's position, fullscreen or not, the internal
 render size, the text-edge setting and the result of the start-up check; the `[boot] window:` line says how the
-window was sized and placed and what the display's usable area was.
+window was sized and placed and what the display's usable area was. The `[gfx] pipeline...` lines say how
+many render pipelines (the compiled shaders for each combination of render state) were known and compiled in the
+background at start, when that warm-up finished, and every frame in which the game waited for a pipeline still
+being compiled (`[gfx] frame F: waited X ms for N pipelines`); see "Shader caches" below.
+
+### Shader caches
+
+The first time a scene is drawn on a computer, the game compiles its shaders (render pipelines). The game comes
+with a list of the ones it uses and compiles them in the background from the moment it starts (logos, title);
+everything compiled is also kept, so later runs start with it ready:
+
+| File | Where |
+|---|---|
+| `pipeline_cache.db` (which pipelines this computer has used) and `dawn_cache.db` (the compiled shaders) | Windows: `%APPDATA%\Sakura Wars V`; Linux: `~/.local/share/Sakura Wars V` (`$XDG_DATA_HOME/Sakura Wars V`) |
+| `initial_pipeline_cache.db` (the list that comes with the game) | the installation folder, next to the program |
+
+Deleting the two files in the first row is safe (with their `-wal` / `-shm` companions, while the game is not
+running): the next start compiles everything again, which on Direct3D 12 can make the first scenes wait for a
+moment. If a new scene ever hesitates, the log tells why (`waited ... ms`).
 
 ### Start-up check of the text edges
 

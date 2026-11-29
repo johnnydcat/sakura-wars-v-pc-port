@@ -70,6 +70,23 @@ if (SWV_WITH_AURORA AND TARGET swv_game AND TARGET swv_gfx)
       target_link_options(sakurawars5 PRIVATE ${SWV_EXE_EXTRA_LINK_FLAGS})
     endif()
   endif()
+  # The pipeline pre-warm list (docs/gfx_bridge.md, "Pipelines and caches"): platform/gfx/pso_list.txt ->
+  # initial_pipeline_cache.db next to the executable, where aurora looks for it. Not made (with a warning) when
+  # the list was generated for another pipeline stamp than this build's.
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  set(_pso_list "${CMAKE_CURRENT_SOURCE_DIR}/platform/gfx/pso_list.txt")
+  if (EXISTS "${_pso_list}")
+    add_custom_command(
+      OUTPUT "${CMAKE_BINARY_DIR}/initial_pipeline_cache.db"
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tools/pso_list.py" build "${_pso_list}"
+              "${CMAKE_BINARY_DIR}/initial_pipeline_cache.db" --stamp-file "${CMAKE_BINARY_DIR}/pso_stamp.txt"
+              --if-current
+      DEPENDS "${_pso_list}" "${CMAKE_BINARY_DIR}/pso_stamp.txt" "${CMAKE_CURRENT_SOURCE_DIR}/tools/pso_list.py"
+      COMMENT "Pipeline pre-warm list -> initial_pipeline_cache.db"
+      VERBATIM)
+    add_custom_target(swv_pso_list ALL DEPENDS "${CMAKE_BINARY_DIR}/initial_pipeline_cache.db")
+    add_dependencies(sakurawars5 swv_pso_list)  # also when only the game is built (tools/build_release.sh)
+  endif()
 endif()
 
 # Workstream H: clang-cl spellings of the game / platform options (docs/windows_build.md)

@@ -67,6 +67,9 @@ inline void gx_pre(const char* who) {
 void vtx_frame_begun();          // a new aurora frame was begun (array emission must be redone)
 bool vtx_in_display_list();      // between GXBeginDisplayList and GXEndDisplayList
 
+// pso.cpp: pipeline statistics and log lines, after each presented frame
+void pso_frame(unsigned frame);
+
 // gx_texobj.cpp
 void tex_invalidate_all();       // GXInvalidateTexAll
 void tex_flush_retired();        // destroy replaced aurora objects (GX thread, frame open, no DL)

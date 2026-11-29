@@ -78,7 +78,7 @@
 //                         (0 New Game, 1 Load Game, 2 Continue, 3 Option, 4 The Free & Easy Day).
 //                         SWV_AUTO_SAVE=1 (with --autobattle) saves to the slot under the cursor at every
 //                         intermission menu before Resume
-// Environment: SWV_DATA (data root), SWV_TRACE (comma list of trace channels: gx, input, audio, or all; read in
+// Environment: SWV_DATA (data root), SWV_TRACE (comma list of trace channels: gx, input, audio, pso, or all; read in
 // platform/gfx and platform/snd), SWV_BACKEND (d3d11|d3d12|vulkan|null), SWV_SAVE_DIR (save folder, as --save),
 // SWV_NO_DIALOG (Windows: no error dialog). The platform layers read more (SWV_RENDER_SCALE, SWV_SOFT_ADDITIVE,
 // SWV_TEXT_EDGES, SWV_WPAD_DEVICE, SWV_LANGUAGE, logging and dump switches): the full table is in docs/controls.md.
@@ -1220,6 +1220,7 @@ int main(int argc, char** argv) {
   cfg.gxProcessingMode = GX_PROCESSING_THREAD;
   cfg.mem1Size = 0;  // MEM1/MEM2 are ours, at the Wii addresses
   cfg.mem2Size = 0;
+  swv_gfx_pipeline_setup();  // compile threads, wait budget, cache stamp (platform/gfx/src/pso.cpp)
   char* aargv[] = {argv[0], nullptr};
   const AuroraInfo info = aurora_initialize(1, aargv, &cfg);
   std::fprintf(stderr, "[boot] aurora backend %d, window %ux%u\n", (int)info.backend, info.windowSize.width,

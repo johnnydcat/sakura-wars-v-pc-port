@@ -8,7 +8,7 @@ clean.
 Later state (2026-11-27): this is the build the game uses (`build-g`, see `docs/bringup.md`); the statements
 below about what aurora lacks describe aurora itself, and the gaps are filled by `platform/gfx` (VI, the
 `GXWGFifo` redirection: `docs/gfx_bridge.md`), `platform/rvl` (OS threads, NAND, SC, DVD-on-files:
-`docs/rvl_platform.md`) and `platform/snd` (AX: `docs/sound.md`). There are five aurora patches now, see
+`docs/rvl_platform.md`) and `platform/snd` (AX: `docs/sound.md`). There are six aurora patches now, see
 "Patches".
 
 ![smoke test, i686, Vulkan](img/aurora_smoke_i686.png)
@@ -112,6 +112,10 @@ the binary.
    `aurora-0004-gamepad-b-on-east.patch` (`docs/controls.md`); see `docs/bringup.md`, Session 8.
    `aurora-0005-text-alpha-edges.patch` (session 18): the `GX_AURORA_SET_TEX_ALPHA_EDGES` command and its shader
    code, used for the game's font above 640x480 (`docs/gfx_bridge.md`, "Textures: text edges").
+   `aurora-0006-pipeline-wait-stats.patch` (session 22): draws wait for their pipeline within a per-frame budget
+   instead of being skipped (per render pass), several compile threads, statistics, and the pipeline-cache stamp
+   (`AuroraSetPipelineWaitBudget`, `AuroraSetPipelineThreads`, `AuroraGetPipelineStats`,
+   `AuroraSetPipelineCacheStamp`; `docs/gfx_bridge.md`, "Pipelines and caches").
 
 Dawn configure fixes (options, not patches): with the toolchain file,
 `CMAKE_CROSSCOMPILING` is true, and Dawn's `third_party/protobuf.cmake`
@@ -122,8 +126,8 @@ IR binary format (fuzzers and tools), so it is turned off together with
 How patches are applied: aurora patches are applied in place to the
 submodule by `swv_apply_patch()` during configure, using
 `git apply --check --reverse` first so the step is idempotent. As a result
-`git status` in `extern/aurora` shows the patched files as modified (fifteen
-with the five patches); that is expected. Dawn patches are applied by pre-declaring
+`git status` in `extern/aurora` shows the patched files as modified (seventeen
+with the six patches); that is expected. Dawn patches are applied by pre-declaring
 `FetchContent_Declare(dawn ... PATCH_COMMAND ...)` before aurora's own
 declaration (the first declaration wins; URL and ref come from aurora's
 `AuroraDependencyVersions.cmake`). One gotcha: the FetchContent source dir is

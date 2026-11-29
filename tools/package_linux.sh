@@ -21,6 +21,8 @@ file -b "$BUILD/sakurawars5" | grep -q "ELF 32-bit.*Intel" || die "$BUILD/sakura
 
 rm -rf "$OUT"; mkdir -p "$OUT"
 cp "$BUILD/sakurawars5" "$OUT/sakurawars5"
+# the pipeline pre-warm list (docs/gfx_bridge.md, "Pipelines and caches"), when the build made one
+[ -f "$BUILD/initial_pipeline_cache.db" ] && cp "$BUILD/initial_pipeline_cache.db" "$OUT/"
 strip --strip-all "$OUT/sakurawars5"
 chmod 755 "$OUT/sakurawars5"
 

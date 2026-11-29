@@ -114,6 +114,31 @@ foreach (_p IN LISTS SWV_AURORA_PATCHES)
   swv_apply_patch("${SWV_AURORA_DIR}" "${_p}")
 endforeach ()
 
+# Pipeline cache stamp (docs/gfx_bridge.md, "Pipelines and caches"): names the layout of aurora's pipeline
+# configurations in this build, from the (patched) headers that define them. The per-user pipeline_cache.db is
+# emptied and the bundled pre-warm list (data/pipelines/pipelines.txt -> initial_pipeline_cache.db) is ignored
+# when their stamp differs. Written to <build>/pso_stamp.txt for tools/pso_list.py.
+set(_swv_pso_files lib/gx/pipeline.hpp lib/gx/gx.hpp lib/gfx/clear.hpp)
+set(_swv_pso_cat "")
+foreach (_f IN LISTS _swv_pso_files)
+  file(SHA256 "${SWV_AURORA_DIR}/${_f}" _h)
+  string(APPEND _swv_pso_cat "${_h}\n")
+  set_property(DIRECTORY "${CMAKE_SOURCE_DIR}" APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SWV_AURORA_DIR}/${_f}")
+endforeach ()
+string(SHA256 _swv_pso_h "${_swv_pso_cat}")
+string(SUBSTRING "${_swv_pso_h}" 0 16 _swv_pso_h)
+file(STRINGS "${SWV_AURORA_DIR}/lib/gx/pipeline.hpp" _swv_pso_v REGEX "GXPipelineConfigVersion = [0-9]+")
+string(REGEX REPLACE ".*= ([0-9]+).*" "\\1" _swv_pso_v "${_swv_pso_v}")
+set(SWV_PSO_STAMP "gx${_swv_pso_v}-${_swv_pso_h}" CACHE INTERNAL "pipeline cache stamp")
+set(_swv_pso_old "")
+if (EXISTS "${CMAKE_BINARY_DIR}/pso_stamp.txt")
+  file(READ "${CMAKE_BINARY_DIR}/pso_stamp.txt" _swv_pso_old)
+endif ()
+if (NOT _swv_pso_old STREQUAL "${SWV_PSO_STAMP}\n")
+  file(WRITE "${CMAKE_BINARY_DIR}/pso_stamp.txt" "${SWV_PSO_STAMP}\n")
+endif ()
+message(STATUS "swv: pipeline cache stamp ${SWV_PSO_STAMP}")
+
 # Dawn is fetched by aurora with FetchContent. Declaring it first here wins
 # (first declaration of a name is the one used), which lets us add a
 # PATCH_COMMAND. Keep URL/ref in sync with aurora's AuroraDependencyVersions.

@@ -198,6 +198,7 @@ after. The `import` path was removed.
 | game data (read only) | nowhere by default in a release build (`-DSWV_DEFAULT_DATA_ROOT=`) | `--data DIR`, `SWV_DATA`, `data=DIR` in `sakurawars5.ini` (working directory, then next to the exe) |
 | save data (the Wii's NAND save: `savefile.dat`, `banner.bin`, `tmp/`) | `%APPDATA%\SakuraWarsV` (roaming profile; `platform/rvl/src/nand.cpp`) | `--save DIR`, `SWV_SAVE_DIR` |
 | aurora settings and caches (`input.json`, `imgui.ini`, `pipeline_cache.db`, `dawn_cache.db`) | `%APPDATA%\Sakura Wars V` (`SDL_GetPrefPath`) | none |
+| shipped pipeline pre-warm list `initial_pipeline_cache.db` | next to the exe (aurora: `SDL_GetBasePath`) | none (`docs/gfx_bridge.md`, "Pipelines and caches") |
 | F8 screenshots | working directory (`sakurawars5_NNN.png`, never overwrites) | |
 | log file `sakurawars5.log` (and the previous run's `sakurawars5.1.log`): everything the program prints | next to `sakurawars5.ini` (an installed game: the installation folder), else `%APPDATA%\SakuraWarsV` | `--log FILE\|off`, `SWV_LOG` |
 
@@ -288,6 +289,16 @@ already guarded (`SIGUSR1` dump: `#ifndef _WIN32`). Changes made in the refresh:
 The existing build directory was reused by removing its `CMakeCache.txt` and configuring it with `-S` pointing at
 the main tree: the FetchContent sources and Dawn's objects stay valid (same absolute paths), so only aurora, the
 platform layers and the game were recompiled.
+
+## Direct3D 12 shader compiles (session 22)
+
+On the owner's first run (Quadro T2000, Direct3D 12, 6x) the first battle stayed black for a few seconds: aurora
+skipped every draw whose render pipeline was not compiled yet, and on Direct3D 12 each pipeline is an HLSL compile
+with FXC (`d3dcompiler_47.dll` of Windows; the build has no DXC, `DAWN_USE_BUILT_DXC=OFF`). The port now ships a
+pre-warm list compiled in the background from start-up, compiles on several threads and lets draws wait for their
+pipeline instead of dropping them; details, measurements and the reasoning for D3D12 (which could not be run here:
+under Wine D3D12 fails in device creation) in `docs/gfx_bridge.md`, "Pipelines and caches". To check on Windows:
+the `[gfx] pipelines` / `[gfx] pipeline warm-up done` / `[gfx] frame F: waited ...` lines of `sakurawars5.log`.
 
 ## Not verified without a real Windows machine
 

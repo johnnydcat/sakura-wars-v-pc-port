@@ -230,10 +230,12 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 | `SWV_SOUND_MODE=N` | system sound setting the game is told (0 mono, 1 stereo, 2 surround; default 1) |
 | `SWV_LOG=FILE\|off` | as `--log` |
 | `SWV_TEXT_TEST=PNG\|off` | as `--text-test`; `off` skips the start-up check of the sharp text edges (Sharp is then used unchecked) |
+| `SWV_PSO_WAIT=MS` | how long per frame draws may wait for render pipelines that are still compiling (default 1000; `0` = do not wait: such draws are skipped, as before session 22). `docs/gfx_bridge.md`, "Pipelines and caches" |
+| `SWV_PSO_THREADS=N` | pipeline compile threads (default half the processors, 1 to 4) |
 | `AURORA_DUMP_WGSL=DIR` | dev: every shader aurora generates is written to `DIR/gx_HASH.wgsl` (`gx_HASH_edgesN.wgsl` for text-edge shaders), for offline translation with Tint (`docs/gfx_bridge.md`) |
 | `SWV_NO_DIALOG=1` | Windows: no message box when the game data is not found (scripted runs) |
 | `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` | SDL's own: gamepad input also while the window has no focus |
-| `SWV_TRACE=gx,input,audio` | dev: trace channels on the terminal (`all` = every channel): `gx` a draw summary every 120 frames, every build / refresh of stitched picture tiles, every piece of a picture drawn without a stitched copy (`stitch fallback`) and the sprite-edge counts (with the check that no stitched copy is drawn in 3D), `input` every change of the emulated remote, `audio` the output peak level per second |
+| `SWV_TRACE=gx,input,audio,pso` | dev: trace channels on the terminal (`all` = every channel): `gx` a draw summary every 120 frames, every build / refresh of stitched picture tiles, every piece of a picture drawn without a stitched copy (`stitch fallback`) and the sprite-edge counts (with the check that no stitched copy is drawn in 3D), `input` every change of the emulated remote, `audio` the output peak level per second, `pso` one line per frame in which render pipelines were compiled, missed, waited for or skipped |
 | `SWV_OSREPORT=0` | dev: drop the game's own log output (`OSReport`) |
 | `SWV_OS_VERBOSE=1` | dev: also log the SDK library version strings the game registers |
 | `SWV_DVD_LOG=1` | dev: log every file access through the DVD API |

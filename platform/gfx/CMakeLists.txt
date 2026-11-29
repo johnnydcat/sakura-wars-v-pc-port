@@ -76,6 +76,7 @@ add_library(swv_gfx STATIC
   src/text_test.cpp
   src/stitch.cpp
   src/sprite_clamp.cpp
+  src/pso.cpp
   "${_names_h}")
 add_dependencies(swv_gfx swv_aurora_rename)
 set_target_properties(swv_gfx PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
@@ -83,6 +84,9 @@ target_include_directories(swv_gfx
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/../include"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${_gen}")
 target_compile_options(swv_gfx PRIVATE -Wall -Wno-unused-function)
+if (SWV_PSO_STAMP)  # cmake/aurora.cmake: layout stamp of the pipeline configurations (pso.cpp)
+  target_compile_definitions(swv_gfx PRIVATE "SWV_PSO_STAMP=\"${SWV_PSO_STAMP}\"")
+endif ()
 
 if (SWV_GFX_MODE STREQUAL "targets")
   # aurora's headers and defines (TARGET_PC, REVOLUTION, AURORA, SDL3 include dirs) without linking the

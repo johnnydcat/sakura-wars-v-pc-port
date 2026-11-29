@@ -57,6 +57,7 @@ something, the later section is right. The current state of the whole game is th
 - [Session 19 — walk](#session-19--walk): "free movement is locked to 8 directions": the Wii walks the same way (the game's own per-axis dead zone), no port bug; Dolphin and PC tables, the walk probe; then (owner's decision) the "Map walking: Free" setting, default on (deviation 12), and a round Standard stick dead zone
 - [Session 20 — release](#session-20--release): the Windows installer as one program (own self-extracting launcher), the release pipeline (`.gitlab-ci.yml`, `tools/ci_build.sh`), packaging from a clean clone without any game file (placeholder asset includes), static SDL 3 on Linux, version stamps
 - [Session 21 — win2](#session-21--win2): the first run on real Windows: text broken with Sharp (a float -> `s8` conversion in the decomp's palette code, vectorised with saturation by the Windows compiler; not Direct3D), the window at the top left with its title bar off-screen (position 0,0 given to aurora); window placement and restore, log file `sakurawars5.log`, start-up check of the text edges, `[display]` summary lines
+- [Session 22 — pso](#session-22--pso): "black for a few seconds" on the first 3D scene on Direct3D 12: aurora skipped draws whose render pipeline was still compiling; draws now wait (per render pass, budget per frame), four compile threads, a shipped pre-warm list (`platform/gfx/pso_list.txt`, 688 configurations) compiled in the background from start-up, the pipeline-cache stamp
 
 ## Build and run
 
@@ -3396,3 +3397,91 @@ change under `TARGET_PC`, `main.dol` SHA-1 unchanged (`bcac2ab2…`).
 - `sakurawars5.exe` is still a console program (a console window opens when started from the start menu).
 - New decomp pin needed in `installer/pins.py` for the palette fix to reach installed games.
 
+## Session 22 — pso
+
+Owner's report (Windows, Quadro T2000, Direct3D 12 picked by Dawn, 6x in a 1120x840 window): "when first loading a
+3D space (namely the first battle with sequence 2001), the screen was black for a few seconds, before everything
+came in ... seems to only happen on first load". Their log: `No bundled initial pipeline cache found`, backend
+D3D12, the 600-frame line over the battle's first load at 50.6 fps (60 elsewhere), no error. Run dir
+`<scratchpad>/runs_pso` (own headless weston, private HOME / XDG folders per run, so aurora's per-user caches and
+the Mesa shader cache start empty; a private Wine prefix). No decomp change. Details and the design:
+`docs/gfx_bridge.md`, "Pipelines and caches".
+
+### Mechanism (proved on Vulkan, inferred for D3D12)
+
+- aurora (`lib/gfx/pipeline_cache.cpp`) builds one render pipeline per new GX state combination on **one** worker
+  thread and, at encode time, **skips** every draw whose pipeline is not ready (`get_pipeline` fails;
+  `gx::render` returns). It remembers the configurations in the per-user `pipeline_cache.db`, compiles all of them
+  in the background at the next start, and Dawn keeps the compiled code in `dawn_cache.db`: hence "only on first
+  load". A bundled `initial_pipeline_cache.db` next to the program is merged in at start if present (none shipped).
+- Measured with a dev trace (`SWV_TRACE=pso`, new) and the old behaviour (`SWV_PSO_WAIT=0 SWV_PSO_THREADS=1`), empty
+  caches, battle 2001 from New Game (`--autostart 60 --autobattle --sequence 2001`), 640x480, every frame saved
+  from 2150: the first 3D frame (2192) needed 45 new pipelines; 349 draws were skipped in it and 25-54 in each of
+  the next frames to 2236 (0.73 s); the frames show the city lights without sky, water and statue and no fade-in
+  (`m_b0.png`). 13 ms per pipeline on RADV (31 ms max); 86 pipelines and 1363 skipped draws by frame 2400. Even
+  the logos and menus skip a few draws on their first frames. Windows build under Wine (Vulkan): the same, frames
+  2191-2240 (`m_wb0.png`).
+- D3D12 (not runnable here, from Dawn's code and our build's cache): no DXC in the build
+  (`DAWN_USE_BUILT_DXC=OFF` forces `use_dxc` off), so every pipeline is two FXC compiles
+  (`d3dcompiler_47.dll`, `D3DCOMPILE_OPTIMIZATION_LEVEL0`, IEEE strictness) on aurora's single thread; FXC is far
+  slower than RADV for aurora's large generated shaders, so the 45 pipelines of that frame take seconds: the
+  owner's black screen. The 50.6 fps fits a CPU-bound compile running beside the game. Dawn caches the FXC output
+  in `dawn_cache.db`.
+
+### What was done
+
+1. aurora patch `aurora-0006-pipeline-wait-stats.patch`: draws record the pipelines that were not ready; before
+   the render pass goes to the render worker, the recording thread waits for all of them, up to a budget per frame
+   (`AuroraSetPipelineWaitBudget`; port default 1000 ms, `SWV_PSO_WAIT`). Waiting per pass rather than per draw
+   lets them compile in parallel; first version (per draw): 465 + 214 ms for battle 2001's first two frames,
+   per pass: 162 + 72 ms. Compile threads configurable (`AuroraSetPipelineThreads`; port: half the processors,
+   1..4, `SWV_PSO_THREADS`). Statistics (`AuroraGetPipelineStats`). The cache stamp
+   (`AuroraSetPipelineCacheStamp`): per-user cache emptied when written by a build with another stamp; a
+   bundled list used only with the same stamp.
+2. `platform/gfx/src/pso.cpp`: setup before `aurora_initialize`, log lines `[gfx] pipelines: ...`,
+   `[gfx] pipeline warm-up done ...`, `[gfx] frame F: waited X ms for N pipelines` (+ budget ends, skipped draws),
+   a 600-frame summary, and the `pso` trace channel.
+3. The pre-warm list: `tools/dev_runs/pso_coverage.sh` (34 autoplay runs: title, New Game at 1x and 2x, Free & Easy
+   Day, battles 2001-2014, the ADV parts between them; win cheat; 60000 frames each at 600 Hz; 5 at a time, about
+   25 min) and `tools/pso_list.py collect` made `platform/gfx/pso_list.txt`: 688 configurations (684 GX, 4 clear),
+   158 KB of text (rows as differences from a reference struct). The build turns it into
+   `initial_pipeline_cache.db` (2.8 MB, the same bytes in build-g and build-release-windows); `package.py` puts it
+   in `payload/runtime/` and checks it (only aurora's tables, every row a configuration, no run of 8 printable
+   bytes; the list's longest is 0). Every one of the 34 coverage runs, from empty caches with the wait: 0 draws
+   skipped, 0 budget ends, at most 2.0 s of waiting over a whole battle on Vulkan.
+4. Stamp `gx13-16815366dc73de41` (aurora's `GXPipelineConfigVersion` 13 and a hash of the three headers that
+   define the configurations), the same on Linux and Windows; battle 2001's rows under Wine and on Linux are
+   byte-identical (89 of 89).
+5. Not done: DXC (would be a much longer Dawn build and two DLLs to ship; for the lead), FXC
+   `d3d_skip_shader_optimizations` (unmeasurable here), holding the previous picture while pipelines are missing
+   (the wait makes it unnecessary in every measured case; a frame whose budget runs out still shows what is ready,
+   and says so in the log).
+
+### Verification
+
+- Linux / Vulkan, empty caches, with the list: battle 2001 waits 0 ms and skips nothing; the fade-in of the first
+  5 s rises without a single drop in mean brightness (largest frame-to-frame drop 0.11 of 255, the scene's own
+  motion; `m_f1.png`). Without the list but with the wait: 0 skipped, 234 ms of hitch on the first frame
+  (`m_a2.png`). Wine / Windows build, empty caches: the same three cases (`m_wb0.png`, `m_wa0.png`, `m_wf1.png`).
+  Second Wine run: everything compiled from `dawn_cache.db` before the first frame.
+- Start-up: the list (688 pipelines) is compiled in 1.7 s on 4 threads before the second frame; wall time to
+  frame 120 4.28 s with the list, 4.32 s without (three runs each); 59.9 fps over frames 600-1200 in both.
+- 640x480, the new build against the old behaviour (`SWV_PSO_WAIT=0 SWV_PSO_THREADS=1`, no list): title frames
+  3000 and 5650 and ADV 1010 frames 1850 and 1890 pixel-identical (AE 0). Two instances started at the same time
+  again wrote empty screenshots (as in session 21); one at a time is fine.
+- Stale cases: a list with another stamp is ignored by the game (`... is for other pipeline configurations ...: not
+  used`), not built (`pso_list.py build --if-current`: warning) and refused by `package.py` (`--no-pso-list` ships
+  none); a per-user cache with another stamp is emptied once (`... emptied`) and refilled.
+- `installer/tests/selftest.py` passes; the stage / check code of `package.py` was run on its own (no package was
+  built). `tools/build_release.sh windows` prints `llvm-ar: error: No such file or directory` for a thin test
+  archive inside Dawn's DXC sources (`third_party/directx-shader-compiler/src/test/Object/Inputs/thin-path.a`):
+  harmless and older than this session.
+
+### For the owner (Windows)
+
+With the new build the first battle should appear at once or after a short pause, never black or half drawn. In
+`sakurawars5.log`: `Seeded pipeline cache from ... (688 rows merged ...)`, then `[gfx] pipelines: 688 known
+configurations ...`, `[gfx] pipeline warm-up done at frame F (X s) ... slowest Z ms` (how long FXC takes on that
+machine), any `[gfx] frame F: waited X ms for N pipelines` lines around the first battle and the
+`[gfx] pipelines at frame ...` summaries. To repeat a first run, delete `pipeline_cache.db` and `dawn_cache.db`
+(and their `-wal` / `-shm`) in `%APPDATA%\Sakura Wars V`.

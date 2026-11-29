@@ -14,6 +14,8 @@ Each script's header has the details; `docs/bringup.md` records what each one fo
 | `build_release.sh linux\|windows [--deps-from BUILD_DIR] [--jobs N] [-- cmake args]` | the release build: configures and builds `build-release-linux/` or `build-release-windows/` with `Release`, no default data root and `SWV_RELEASE_BUILD=ON` (`cmake/release.cmake`: file prefix maps for the whole tree, `/Brepro` on Windows, `-O2` on Linux), then fails if the home directory or the user name of whoever built is in the program or in a library. `--deps-from` copies the fetched dependency sources of another build directory instead of downloading them. Input of `installer/package.py` (`docs/installer.md`, "Release builds") |
 | `package_linux.sh [BUILD_DIR [OUT_DIR]]`, `package_windows.sh [BUILD_DIR [OUT_DIR]]`, `package_common.sh` | **development only**: folders with a prebuilt game for testing on your own machines (`dist/dev-only/`, each with a `NOT-FOR-RELEASE.txt`, no archive). They contain compiled game code, so they are **not** release artifacts and must not be published; a release is the installer (`installer/package.py`, `docs/installer.md`). `package_common.sh` also holds the README text of an installed game, which `package.py` uses |
 
+| `pso_list.py collect\|build\|check ...` | the pipeline pre-warm list `platform/gfx/pso_list.txt`: `collect` makes it from the per-user `pipeline_cache.db` files of coverage runs (`dev_runs/pso_coverage.sh`), `build` turns it into `initial_pipeline_cache.db` (run by the build and by `installer/package.py`; refuses a list made for another pipeline stamp), `check` validates it and prints what it holds. Regenerating: `docs/release.md`, "Pipeline pre-warm list"; format: `docs/gfx_bridge.md`, "Pipelines and caches" |
+
 ## Checks (read-only; expected result: no findings)
 
 Run them after changes to the decompilation or to the game's compile flags.
@@ -87,6 +89,7 @@ same name is separate), `SWV_TEST_DISC` (`rvl_test`: the disc's `files` director
 | File | What it does |
 |---|---|
 | `runheadless.sh NAME FRAMES SHOT_EVERY [args...]` | runs the game on a headless weston + Xwayland display with dummy audio, a fresh save folder and a screenshot every `SHOT_EVERY` frames. The usual way to run without the desktop |
+| `pso_coverage.sh [NAME...]` | the coverage runs for the pipeline pre-warm list (title, New Game, every battle and the ADV parts between them; autoplay and win cheat), each from empty caches in its own home / XDG folders under `$SWV_RUN_DIR/pso/NAME`, `PSO_JOBS` at a time; then `pso_list.py collect` (`docs/release.md`, "Pipeline pre-warm list") |
 | `runlong.sh NAME FRAMES SHOT_EVERY [args...]` | the same on the current display, fresh save folder |
 | `runsave.sh NAME FRAMES SHOT_EVERY [args...]` | starts from a copy of the save folder `$SWV_RUN_DIR/save_ep1` |
 | `gslg3.sh NAME FRAMES GDBSCRIPT ARGSFILE [args...]` | runs battle 2001 under gdb with a script of breakpoints |

@@ -608,3 +608,117 @@ For the PC settings screen (`docs/options.md`; API in `swv/gfx.h`):
   (also used for Alt+Enter, whose Enter is the game's Plus).
 - A `window resized` log line with the window, frame-buffer and render sizes.
 
+
+## Pipelines and caches (session 22)
+
+aurora turns every distinct combination of GX state a draw uses (TEV stages, colour channels, texgens, vertex
+formats, blend / depth / fog / alpha-compare modes: `gx::PipelineConfig`, 2772 bytes; `clear::PipelineConfig` for
+EFB clears) into a WebGPU render pipeline: a WGSL shader generated from the configuration, translated by Dawn's
+Tint to SPIR-V (Vulkan) or HLSL (Direct3D), then compiled by the driver (Vulkan) or by Microsoft's HLSL compiler
+(Direct3D). Before this session it did that on **one** worker thread and **skipped** every draw whose pipeline was
+not compiled yet (`gfx::get_pipeline` fails at encode time; `AuroraSetDrawsBlocking(true)` was the only way to
+wait, used by the start-up text check). A new scene therefore showed black or partly drawn frames until its
+pipelines were compiled. Measured with empty caches (no per-user cache, no Dawn cache, no Mesa cache), the opening
+of battle 2001 (45 new pipelines at its first 3D frame) on Vulkan / RADV: frames 2191-2240 (0.8 s) partly drawn
+(the sky, the water and the statue missing, the fade-in gone), 1363 draws skipped up to frame 2400; the same under
+Wine with the Windows build. On Direct3D 12 the compile is FXC (below), much slower per pipeline: the owner's
+"black for a few seconds" on the first battle.
+
+### What the port does (aurora-0006-pipeline-wait-stats.patch, `platform/gfx/src/pso.cpp`)
+
+1. **Draws wait instead of being skipped**, within a budget per frame (`SWV_PSO_WAIT`, default 1000 ms; 0 = the
+   old behaviour). A draw whose pipeline is not ready is recorded as usual and its pipeline is noted; when the
+   render pass is handed to the render worker (`enqueue_pass`), the recording thread waits until every noted
+   pipeline of that pass is compiled or the frame's budget is used up. Waiting per pass, not per draw, lets all
+   pipelines of a scene compile at the same time on several threads. A pipeline still missing at the end of the
+   budget is skipped as before (and logged).
+2. **Several compile threads** (`SWV_PSO_THREADS`, default half the processors, 1..4; aurora had one).
+   Dawn's pipeline creation is designed to run concurrently (its own `CreateRenderPipelineAsync` initialises
+   pipelines on worker threads). Battle 2001's first frame: 31 + 14 pipelines in 162 + 72 ms with 4 threads,
+   465 + 214 ms when the same waits were made draw by draw on one queue.
+3. **A pre-warm list shipped with the game**: `platform/gfx/pso_list.txt` (text, committed) becomes
+   `initial_pipeline_cache.db` next to the program (the build makes it in the build directory; `installer/package.py`
+   puts it in `payload/runtime/`, which `swv-install` copies next to the program). aurora merges it into the
+   per-user cache at start and compiles every known configuration in the background from the first frame, in the
+   order the game first used them (frame of first use in the coverage runs), so the title, the menus and the
+   first battle come first. Draws that need a pipeline go ahead of the warm-up queue.
+
+What it costs: the warm-up runs on the compile threads while the logos and the title play. Measured on Linux /
+Vulkan (16 threads, empty caches): the shipped list (688 configurations) is compiled in 1.7 s (6.0 s of compile
+time on 4 threads), before the second frame; time to frame 120 4.28 s with the list against 4.32 s without (three
+runs each), 59.9 fps from frame 600 to 1200 in both; the same under Wine. With the list, battle 2001 from empty
+caches waits 0 ms and skips no draw (Linux and Wine, every frame of the first 5 s of the scene saved: the
+fade-in rises without a drop). On a slower machine with FXC the warm-up takes longer; draws that need a pipeline
+still compiling go ahead of the remaining warm-up. The per-frame wait can be a hitch of up to the budget when a scene needs
+pipelines that are neither in the list nor in the per-user cache.
+
+### The caches
+
+| File | Where | What | Clear it by |
+|---|---|---|---|
+| `pipeline_cache.db` | Windows `%APPDATA%\Sakura Wars V`, Linux `$XDG_DATA_HOME/Sakura Wars V` (default `~/.local/share/Sakura Wars V`) | the pipeline configurations this computer has used (aurora); compiled in the background at every start | deleting the file (with `-wal` / `-shm`) |
+| `dawn_cache.db` | same folder | Dawn's compiled shaders (Direct3D: the compiled HLSL; Vulkan: the driver's pipeline cache data), keyed by the shader text and compiler options | deleting the file |
+| `initial_pipeline_cache.db` | next to the program (read only) | the shipped pre-warm list | not needed: rebuilt / reinstalled with the game |
+| the driver's cache | Mesa: `~/.cache/mesa_shader_cache*`; NVIDIA / AMD on Windows: their own | compiled GPU code | the driver's documentation |
+
+On a second run the configurations come from `pipeline_cache.db` and the compiled code from `dawn_cache.db`, so
+the warm-up is fast and nothing waits. The per-user cache is tied to the build's **pipeline stamp**
+(`gx13-<hash>`, below): when a new build has another stamp, aurora empties `pipeline_cache.db` once (log line
+`Pipeline cache was written by a build with other pipeline configurations ... emptied`); a cache from before
+stamps existed is kept.
+
+### The pipeline stamp and the list's validity
+
+The configuration structs are raw bytes; their layout belongs to one aurora version and patch set.
+`cmake/aurora.cmake` hashes the (patched) headers that define them (`lib/gx/pipeline.hpp`, `lib/gx/gx.hpp`,
+`lib/gfx/clear.hpp`) with aurora's `GXPipelineConfigVersion` into the stamp, writes it to `<build>/pso_stamp.txt`
+and compiles it into the game (`SWV_PSO_STAMP`, `AuroraSetPipelineCacheStamp`). The list carries the stamp it was
+made with; aurora uses a bundled list only when its `swv_stamp` table holds the build's stamp (else
+`Bundled pipeline cache ... is for other pipeline configurations ...: not used`), the build makes no `.db` from a
+stale list (warning), and `installer/package.py` refuses to package one (`--no-pso-list` ships none). aurora itself
+also drops rows of an older `GXPipelineConfigVersion` and rows of the wrong size. A change to the shader generator
+alone (same structs) keeps the list valid: every configuration is still a valid input, only the generated shader
+differs. The Windows and the Linux build have the same stamp and produce byte-identical rows (battle 2001 under
+Wine and on Linux: 89 rows, the same hashes and bytes), so one list serves both.
+
+The list holds render state only: per row the type, the config version, the frame of first use, aurora's hash and
+the struct as differences from a reference row (`base` line). `tools/pso_list.py check` prints its sizes and the
+longest run of printable bytes (0 in the shipped list); `package.py` checks the `.db` the same way (only aurora's
+three tables, every row a configuration of the expected size starting with its version, no run of 8 printable
+bytes). No texture, vertex or other game data and no compiled shader is in it. Regenerating it: `docs/release.md`,
+"Pipeline pre-warm list".
+
+### Direct3D 12: what compiles the shaders (from Dawn's code; not run here)
+
+* The release build has `DAWN_USE_BUILT_DXC=OFF` (`build-release-windows/CMakeCache.txt`), so Dawn force-disables
+  the `use_dxc` toggle (`PhysicalDeviceD3D12.cpp`, `SetupBackendAdapterToggles`) although aurora asks for it:
+  shaders are compiled with **FXC**, `D3DCompile` from `d3dcompiler_47.dll`, which is part of Windows
+  (`d3d/PlatformFunctions.cpp`). Nothing has to be shipped for that.
+* Flags (`RenderPipelineD3D12.cpp`): FXC with `D3DCOMPILE_OPTIMIZATION_LEVEL0` (the `fxc_optimizations` toggle is
+  off by default), `D3DCOMPILE_IEEE_STRICTNESS` unless `d3d_disable_ieee_strictness`, row-major matrices; one
+  vertex and one fragment compile per pipeline, in `RenderPipeline::InitializeImpl`, on the thread that calls
+  `CreateRenderPipeline` (aurora's compile threads). Optimisation is already at its lowest level; the remaining
+  toggle, `d3d_skip_shader_optimizations` (`D3DCOMPILE_SKIP_OPTIMIZATION`), was not added: unmeasured gain, and
+  it changes the generated code on the path no one here can test.
+* The result is stored in Dawn's blob cache (`DAWN_TRY_LOAD_OR_RUN` in `ShaderModuleD3D12.cpp`, aurora's
+  `dawn_cache.db`), so a second run loads it instead of compiling.
+* DXC (`dxcompiler.dll` + `dxil.dll`) is usually faster on big shaders but would mean building it with Dawn
+  (`DAWN_USE_BUILT_DXC=ON`: LLVM-based, a much longer build) and shipping `dxcompiler.dll` (tens of MB, LLVM
+  licence) and `dxil.dll` (Microsoft's validator / signer, under Microsoft's redistribution terms). Not done:
+  reported to the lead for a decision.
+* Inferred, not measured: FXC compiles of aurora's GX shaders take tens to hundreds of milliseconds each, so the
+  45 pipelines of battle 2001's first frame took seconds on one thread. With the list, they are compiled during
+  the logos and the title; with four threads and the wait, a scene missing from the list costs a hitch, not
+  black frames.
+
+### Log lines
+
+* `[gfx] pipelines: N known configurations (bundled list + per-user cache), M queued for warm-up, T compile
+  threads, wait budget B ms per frame, stamp S` (first frame).
+* `[gfx] pipeline warm-up done at frame F (X s): N pipelines compiled, Y s compile time on T threads, slowest Z ms`.
+* `[gfx] frame F: waited X ms for N pipelines` (each frame that waited; the first 200 such lines), with
+  `budget used up (K still compiling)` and `K draws skipped (pipeline not ready)` when that happened.
+* `[gfx] pipelines at frame F: ...` every 600 frames when something changed: totals of compiled pipelines, those
+  a draw asked for before they were ready, time waited, budget ends, draws skipped, queue lengths.
+* `SWV_TRACE=pso`: one `[pso]` line per frame in which anything changed (compiled, missed, waited, skipped,
+  queue lengths, compile time).

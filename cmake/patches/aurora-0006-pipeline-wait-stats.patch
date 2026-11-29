@@ -1,0 +1,432 @@
+diff --git a/include/dolphin/gx/GXAurora.h b/include/dolphin/gx/GXAurora.h
+--- a/include/dolphin/gx/GXAurora.h
++++ b/include/dolphin/gx/GXAurora.h
+@@ -213,6 +213,47 @@
+ void AuroraSetDrawsBlocking(bool blocking);
+ 
+ /**
++ * Pipeline compilation statistics (port addition, SWV). Counters are totals since start; queued* are the
++ * current queue lengths.
++ */
++typedef struct AuroraPipelineStats {
++  u32 known;            // pipeline configurations known (per-user cache, bundled list, this run)
++  u32 compiled;         // pipelines compiled in this run (one per configuration and render target layout)
++  u32 compiledForDraws; // of which a draw had asked for (not the warm-up of known configurations)
++  u32 missed;           // draws recorded while their pipeline was not compiled yet
++  u32 waited;           // of those, how many waited for it (AuroraSetPipelineWaitBudget)
++  u32 waitTimeouts;     // waits that ended with the frame's budget used up (the draw may be skipped)
++  u32 drawsSkipped;     // draws dropped when the frame was encoded because their pipeline was not ready
++  u32 queued;           // pipelines waiting to be compiled for draws
++  u32 queuedBackground; // pipelines waiting to be compiled by the warm-up
++  u32 compileMsMax;     // slowest single compile
++  u32 workers;          // compile threads
++  u64 compileUs;        // compile time, summed over the compile threads
++  u64 waitUs;           // time draws spent waiting
++} AuroraPipelineStats;
++void AuroraGetPipelineStats(AuroraPipelineStats* stats);
++
++/**
++ * Time per frame that draws may wait for a pipeline that is not compiled yet (port addition, SWV), instead of
++ * being skipped. The pipeline is moved to the front of the compile queue first. 0 (the default) = never wait.
++ * Draws that set AuroraSetDrawsBlocking(true) wait without limit as before.
++ */
++void AuroraSetPipelineWaitBudget(u32 milliseconds);
++
++/**
++ * Number of pipeline compile threads (port addition, SWV; default 1). Call before aurora_initialize.
++ */
++void AuroraSetPipelineThreads(u32 count);
++
++/**
++ * Identifies the layout of the pipeline configurations of this build (port addition, SWV). Call before
++ * aurora_initialize. When set, the per-user pipeline_cache.db remembers it and is emptied when it was written by a
++ * build with another stamp, and the bundled initial_pipeline_cache.db is used only when its table swv_stamp holds
++ * the same value.
++ */
++void AuroraSetPipelineCacheStamp(const char* stamp);
++
++/**
+  * Sets the actual render viewport in native framebuffer coordinates.
+  * Overrides the automatically scaled values set by the logical GXSetViewport.
+  */
+diff --git a/lib/dolphin/gx/GXAurora.cpp b/lib/dolphin/gx/GXAurora.cpp
+--- a/lib/dolphin/gx/GXAurora.cpp
++++ b/lib/dolphin/gx/GXAurora.cpp
+@@ -6,6 +6,7 @@
+ #include "gx.hpp"
+ #include "../../window.hpp"
+ 
++#include "../../gfx/pipeline_cache.hpp"
+ #include "../../gfx/readback/readback.hpp"
+ #include "../../gx/fifo.hpp"
+ #include "../../gx/readback.hpp"
+@@ -152,3 +153,12 @@
+ GXBool AuroraReadbackGet(AuroraReadbackStream stream, AuroraReadbackDest* dests, u32 count) {
+   return aurora::gx::readback::get(stream, dests, count);
+ }
++
++// SWV (aurora-0006): pipeline statistics, wait budget, compile threads, cache stamp
++void AuroraGetPipelineStats(AuroraPipelineStats* stats) { aurora::gfx::get_pipeline_stats(stats); }
++
++void AuroraSetPipelineWaitBudget(u32 milliseconds) { aurora::gfx::set_pipeline_wait_budget(milliseconds); }
++
++void AuroraSetPipelineThreads(u32 count) { aurora::gfx::set_pipeline_threads(count); }
++
++void AuroraSetPipelineCacheStamp(const char* stamp) { aurora::gfx::set_pipeline_cache_stamp(stamp); }
+diff --git a/lib/gfx/pipeline_cache.hpp b/lib/gfx/pipeline_cache.hpp
+--- a/lib/gfx/pipeline_cache.hpp
++++ b/lib/gfx/pipeline_cache.hpp
+@@ -2,6 +2,8 @@
+ 
+ #include "types.hpp"
+ 
++struct AuroraPipelineStats;
++
+ namespace aurora::gfx::clear {
+ struct PipelineConfig;
+ } // namespace aurora::gfx::clear
+@@ -43,4 +45,13 @@
+ 
+ bool get_pipeline(PipelineRef ref, CompiledPipeline& pipeline);
+ 
++// SWV additions (cmake/patches/aurora-0006-pipeline-wait-stats.patch)
++void get_pipeline_stats(AuroraPipelineStats* stats);
++void set_pipeline_wait_budget(uint32_t milliseconds);
++void set_pipeline_threads(uint32_t count);
++void set_pipeline_cache_stamp(const char* stamp);
++// Before a render pass is handed to the render worker: wait (within the frame's budget) for the pipelines its
++// draws asked for while they were not compiled yet.
++void wait_for_pass_pipelines();
++
+ } // namespace aurora::gfx
+diff --git a/lib/gfx/pipeline_cache.cpp b/lib/gfx/pipeline_cache.cpp
+--- a/lib/gfx/pipeline_cache.cpp
++++ b/lib/gfx/pipeline_cache.cpp
+@@ -12,8 +12,11 @@
+ #include "../sqlite_utils.hpp"
+ #include "../webgpu/gpu.hpp"
+ 
++#include <dolphin/gx/GXAurora.h>
++
+ #include <algorithm>
+ #include <atomic>
++#include <chrono>
+ #include <condition_variable>
+ #include <deque>
+ #include <filesystem>
+@@ -80,7 +83,7 @@
+ #else
+ constexpr size_t BuildPipelinesPerFrame = 1;
+ #endif
+-static std::thread g_pipelineThread;
++static std::vector<std::thread> g_pipelineThreads;
+ static std::atomic_bool g_pipelineThreadEnd = false;
+ static std::condition_variable g_pipelineQueueCv;
+ static std::condition_variable g_pipelineReadyCv;
+@@ -92,6 +95,43 @@
+ static absl::flat_hash_set<PipelineRef> g_pendingPipelines;
+ static std::atomic_bool g_gpuCachePrunePending = false;
+ 
++// SWV (aurora-0006): compile threads, a per-frame wait budget for draws whose pipeline is not compiled yet,
++// statistics, and a stamp that ties the pipeline caches to the configuration layout of the build.
++using StatClock = std::chrono::steady_clock;
++static uint32_t g_pipelineThreadCount = 1;
++static std::atomic<uint32_t> g_waitBudgetUs{0};
++static std::atomic<uint64_t> g_waitUsedUs{0}; // in the current frame
++static std::string g_cacheStamp;
++static absl::flat_hash_set<PipelineRef> g_drawPipelines; // runtime keys some draw asked for (under g_pipelineMutex)
++static absl::flat_hash_set<PipelineRef> g_passMissed;    // not ready when recorded in the current pass (same)
++static std::atomic<uint32_t> g_statCompiled{0};
++static std::atomic<uint32_t> g_statCompiledForDraws{0};
++static std::atomic<uint32_t> g_statMissed{0};
++static std::atomic<uint32_t> g_statWaited{0};
++static std::atomic<uint32_t> g_statWaitTimeouts{0};
++static std::atomic<uint32_t> g_statDrawsSkipped{0};
++static std::atomic<uint32_t> g_statCompileMsMax{0};
++static std::atomic<uint64_t> g_statCompileUs{0};
++static std::atomic<uint64_t> g_statWaitUs{0};
++
++static uint64_t elapsed_us(StatClock::time_point since) {
++  return static_cast<uint64_t>(
++      std::chrono::duration_cast<std::chrono::microseconds>(StatClock::now() - since).count());
++}
++
++static void note_compiled(PipelineRef hash, uint64_t us) {
++  ++g_statCompiled;
++  g_statCompileUs += us;
++  const auto ms = static_cast<uint32_t>(us / 1000);
++  uint32_t prev = g_statCompileMsMax.load(std::memory_order_relaxed);
++  while (ms > prev && !g_statCompileMsMax.compare_exchange_weak(prev, ms)) {
++  }
++  // caller holds g_pipelineMutex
++  if (g_drawPipelines.contains(hash)) {
++    ++g_statCompiledForDraws;
++  }
++}
++
+ static sqlite3* g_pipelineCacheDb = nullptr;
+ static sqlite3_stmt* g_pipelineCacheLoadStmt = nullptr;
+ static sqlite3_stmt* g_pipelineCacheUpsertStmt = nullptr;
+@@ -455,6 +495,10 @@
+   ZoneScoped;
+ 
+   const bool blocking = priority == PipelinePriority::Blocking;
++  // SWV: a draw whose pipeline is not ready is remembered; wait_for_pass_pipelines waits for all of them at once
++  // (compiled in parallel) before the render pass goes to the render worker
++  const bool deferWait = priority == PipelinePriority::Normal && g_hasPipelineThread &&
++                         g_waitBudgetUs.load(std::memory_order_relaxed) > 0;
+   bool notifyWorker = false;
+   bool pipelineReady = false;
+   bool createdPipeline = false;
+@@ -463,13 +507,24 @@
+   {
+     std::scoped_lock guard{g_pipelineMutex};
+     auto pipelineIt = g_pipelines.find(runtimeKey);
++    if (priority != PipelinePriority::Background && pipelineIt == g_pipelines.end()) {
++      g_drawPipelines.insert(runtimeKey);
++      if (!blocking) {
++        ++g_statMissed;
++      }
++      if (deferWait) {
++        g_passMissed.insert(runtimeKey);
++      }
++    }
+     if (pipelineIt != g_pipelines.end()) {
+       pipelineReady = true;
+     } else if (g_pendingPipelines.contains(runtimeKey)) {
+       if (blocking && !g_hasPipelineThread) {
+         auto pending = take_pending_pipeline(runtimeKey);
+         if (pending) {
++          const auto compileStart = StatClock::now();
+           auto result = pending->create();
++          note_compiled(runtimeKey, elapsed_us(compileStart));
+           pipelineCount = result.pipeline_count();
+           g_pipelines.try_emplace(runtimeKey, std::move(result));
+           pipelineReady = true;
+@@ -482,7 +537,9 @@
+         notifyWorker = priority != PipelinePriority::Background;
+       }
+     } else if (!g_hasPipelineThread && (blocking || g_pipelinesPerFrame < BuildPipelinesPerFrame)) {
++      const auto compileStart = StatClock::now();
+       auto result = cb();
++      note_compiled(runtimeKey, elapsed_us(compileStart));
+       pipelineCount = result.pipeline_count();
+       g_pipelines.try_emplace(runtimeKey, std::move(result));
+       pipelineReady = true;
+@@ -608,6 +665,21 @@
+     sqlite3_close(seedDb);
+     return nullptr;
+   }
++  if (!g_cacheStamp.empty()) {
++    std::string seedStamp;
++    sqlite::exec(seedDb, "SELECT value FROM swv_stamp LIMIT 1", [&seedStamp](int n, char** values, char**) {
++      if (n > 0 && values[0] != nullptr) {
++        seedStamp = values[0];
++      }
++    });
++    if (seedStamp != g_cacheStamp) {
++      Log.warn("Bundled pipeline cache '{}' is for other pipeline configurations (stamp '{}', this build {}): not "
++               "used",
++               path, seedStamp, g_cacheStamp);
++      sqlite3_close(seedDb);
++      return nullptr;
++    }
++  }
+ 
+   return seedDb;
+ }
+@@ -793,6 +865,38 @@
+     return false;
+   }
+ 
++  if (!g_cacheStamp.empty()) {
++    // SWV: rows written by a build whose pipeline configurations have another layout are dropped
++    std::string stored;
++    bool haveStored = false;
++    ret = sqlite::exec(g_pipelineCacheDb, "CREATE TABLE IF NOT EXISTS swv_stamp(value TEXT);");
++    if (ret == SQLITE_OK) {
++      ret = sqlite::exec(g_pipelineCacheDb, "SELECT value FROM swv_stamp LIMIT 1;",
++                         [&](int n, char** values, char**) {
++                           if (n > 0 && values[0] != nullptr) {
++                             stored = values[0];
++                             haveStored = true;
++                           }
++                         });
++    }
++    if (ret == SQLITE_OK && stored != g_cacheStamp) {
++      // a cache from before stamps existed is kept (same aurora config versions); one with another stamp is not
++      if (haveStored) {
++        Log.info("Pipeline cache was written by a build with other pipeline configurations (stamp {}, this build "
++                 "{}): emptied",
++                 stored, g_cacheStamp);
++      }
++      const auto sql = fmt::format("{}DELETE FROM swv_stamp; INSERT INTO swv_stamp VALUES ('{}');",
++                                   haveStored ? "DELETE FROM pipeline_cache; " : "", g_cacheStamp);
++      ret = sqlite::exec(g_pipelineCacheDb, sql.c_str());
++    }
++    if (ret != SQLITE_OK) {
++      Log.error("Failed to check the pipeline cache stamp: {}", sqlite3_errmsg(g_pipelineCacheDb));
++      pipeline_cache_abort();
++      return false;
++    }
++  }
++
+   ret = sqlite3_prepare_v3(g_pipelineCacheDb,
+                            "SELECT config, first_frame_used FROM pipeline_cache "
+                            "WHERE type = ? AND config_version = ? "
+@@ -981,10 +1085,13 @@
+       pending = std::move(source.front());
+       source.pop_front();
+     }
++    const auto compileStart = StatClock::now();
+     auto result = pending.create();
++    const auto compileUs = elapsed_us(compileStart);
+     const auto pipelineCount = result.pipeline_count();
+     {
+       std::lock_guard lock{g_pipelineMutex};
++      note_compiled(pending.hash, compileUs);
+       g_pipelines.try_emplace(pending.hash, std::move(result));
+       g_pendingPipelines.erase(pending.hash);
+       hasMore = !g_pipelineQueue.empty() || !g_backgroundPipelineQueue.empty();
+@@ -1146,7 +1253,10 @@
+     g_hasPipelineThread = false;
+   } else {
+     g_hasPipelineThread = true;
+-    g_pipelineThread = std::thread(pipeline_worker);
++    for (uint32_t i = 0; i < std::max(1u, g_pipelineThreadCount); ++i) {
++      g_pipelineThreads.emplace_back(pipeline_worker);
++    }
++    Log.info("Pipeline compile threads: {}", g_pipelineThreads.size());
+   }
+ 
+   const size_t loadedCount = load_pipeline_cache();
+@@ -1165,7 +1275,10 @@
+     g_pipelineThreadEnd = true;
+     g_pipelineQueueCv.notify_all();
+     g_pipelineReadyCv.notify_all();
+-    g_pipelineThread.join();
++    for (auto& thread : g_pipelineThreads) {
++      thread.join();
++    }
++    g_pipelineThreads.clear();
+   }
+   g_hasPipelineThread = false;
+ 
+@@ -1180,12 +1293,15 @@
+   g_pipelineQueue.clear();
+   g_backgroundPipelineQueue.clear();
+   g_pendingPipelines.clear();
++  g_drawPipelines.clear();
++  g_passMissed.clear();
+ 
+   queuedPipelines = 0;
+   createdPipelines = 0;
+ }
+ 
+ void begin_pipeline_frame() {
++  g_waitUsedUs.store(0, std::memory_order_relaxed);
+   if (!g_hasPipelineThread) {
+     g_pipelinesPerFrame = 0;
+   }
+@@ -1204,10 +1320,90 @@
+   std::lock_guard guard{g_pipelineMutex};
+   const auto it = g_pipelines.find(ref);
+   if (it == g_pipelines.end() || !it->second.main) {
++    ++g_statDrawsSkipped;
+     return false;
+   }
+   pipeline = it->second;
+   return true;
+ }
+ 
++void wait_for_pass_pipelines() {
++  std::unique_lock lock{g_pipelineMutex};
++  if (g_passMissed.empty()) {
++    return;
++  }
++  const auto ready = [] {
++    if (g_pipelineThreadEnd) {
++      return true;
++    }
++    for (const auto key : g_passMissed) {
++      if (!g_pipelines.contains(key)) {
++        return false;
++      }
++    }
++    return true;
++  };
++  const uint32_t budget = g_waitBudgetUs.load(std::memory_order_relaxed);
++  const uint64_t used = g_waitUsedUs.load(std::memory_order_relaxed);
++  if (!ready() && budget > used) {
++    const auto start = StatClock::now();
++    g_pipelineReadyCv.wait_until(lock, start + std::chrono::microseconds(budget - used), ready);
++    const auto us = elapsed_us(start);
++    g_waitUsedUs += us;
++    g_statWaitUs += us;
++  }
++  uint32_t missing = 0;
++  for (const auto key : g_passMissed) {
++    missing += g_pipelines.contains(key) ? 0 : 1;
++  }
++  g_statWaited += static_cast<uint32_t>(g_passMissed.size());
++  g_statWaitTimeouts += missing;
++  g_passMissed.clear();
++}
++
++void get_pipeline_stats(AuroraPipelineStats* stats) {
++  if (stats == nullptr) {
++    return;
++  }
++  AuroraPipelineStats out{};
++  {
++    std::lock_guard lock{g_pipelineMutex};
++    out.known = static_cast<u32>(g_knownPipelines.size());
++    out.queued = static_cast<u32>(g_pipelineQueue.size());
++    out.queuedBackground = static_cast<u32>(g_backgroundPipelineQueue.size());
++    out.workers = static_cast<u32>(g_pipelineThreads.size());
++  }
++  out.compiled = g_statCompiled.load();
++  out.compiledForDraws = g_statCompiledForDraws.load();
++  out.missed = g_statMissed.load();
++  out.waited = g_statWaited.load();
++  out.waitTimeouts = g_statWaitTimeouts.load();
++  out.drawsSkipped = g_statDrawsSkipped.load();
++  out.compileMsMax = g_statCompileMsMax.load();
++  out.compileUs = g_statCompileUs.load();
++  out.waitUs = g_statWaitUs.load();
++  *stats = out;
++}
++
++void set_pipeline_wait_budget(uint32_t milliseconds) {
++  g_waitBudgetUs.store(milliseconds > 60000 ? 60000000u : milliseconds * 1000u);
++}
++
++void set_pipeline_threads(uint32_t count) { g_pipelineThreadCount = std::clamp(count, 1u, 16u); }
++
++void set_pipeline_cache_stamp(const char* stamp) {
++  g_cacheStamp.clear();
++  if (stamp == nullptr) {
++    return;
++  }
++  // [0-9A-Za-z._-] only: it goes into SQL text
++  for (const char* p = stamp; *p != '\0' && g_cacheStamp.size() < 64; ++p) {
++    const char c = *p;
++    if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '_' ||
++        c == '-') {
++      g_cacheStamp += c;
++    }
++  }
++}
++
+ } // namespace aurora::gfx
+diff --git a/lib/gfx/recording.cpp b/lib/gfx/recording.cpp
+--- a/lib/gfx/recording.cpp
++++ b/lib/gfx/recording.cpp
+@@ -565,6 +565,7 @@
+ }
+ 
+ void enqueue_pass(FramePacket& frame, uint32_t passIndex) {
++  wait_for_pass_pipelines(); // SWV (aurora-0006)
+   seal_pass(frame, passIndex);
+   const auto opIndex = static_cast<uint32_t>(frame.ops.size());
+   frame.ops.emplace_back(capture_frame_op(frame, FrameOpType::RenderPass, passIndex));
