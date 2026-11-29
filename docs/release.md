@@ -170,7 +170,7 @@ build-g current, game data at `$SWV_DATA`):
 cmake --build build-g                                       # pso_stamp.txt and the game of the current tree
 SWV_DATA=/path/to/files tools/dev_runs/pso_coverage.sh      # 34 autoplay runs, PSO_JOBS (4) at a time, ~30 min
 python3 tools/pso_list.py collect platform/gfx/pso_list.txt \
-    "${SWV_RUN_DIR:-/tmp/swv_runs}"/pso/*/data/"Sakura Wars V"/pipeline_cache.db --stamp-file build-g/pso_stamp.txt
+    "${SWV_RUN_DIR:-/tmp/swv_runs}"/pso/*/user/cache/pipeline_cache.db --stamp-file build-g/pso_stamp.txt
 python3 tools/pso_list.py check platform/gfx/pso_list.txt --stamp-file build-g/pso_stamp.txt
 git add platform/gfx/pso_list.txt
 ```

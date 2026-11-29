@@ -30,7 +30,8 @@ compared byte for byte with dtk's.
 
 Install steps: identify the disc → check free space and the toolchain → extract `main.dol`, verify its SHA-1 →
 extract `files/` to `DEST/data/files` → write the 9 asset includes → compile the game TUs → link → write
-`sakurawars5.ini` → verify (boot the result headless) → remove the build directory.
+`sakurawars5.ini` → verify (boot the result headless, with `--user-dir` in the build directory so that the test run
+leaves the player's per-user folder alone) → remove the build directory.
 
 ### Options considered for the game code
 
@@ -321,8 +322,8 @@ Linux binary is statically linked).
   `--yes` does not ask for confirmation. For development: `--payload DIR`, `--cc PROGRAM`, `--ld PROGRAM`.
   `swv-install --help` lists them all. A support aid: with the environment variable
   `SWV_INSTALL_DUMP_DOL=FILE` set, the image's `main.dol` is also written to FILE.
-- Uninstall: delete the folder. Saves live outside it (`docs/windows_build.md`, "Where the Windows build keeps
-  things"), and the installer says where.
+- Uninstall: delete the folder. Saves live outside it, in the per-user folder (`docs/options.md`, "Where the game
+  keeps things"), and the installer says where.
 - The window around this program (session 18): section 7.
 - `sakurawars5.ini` is written with the absolute path of the data folder (`main.cpp` resolves a relative
   `data=` against the working directory, not the exe). Moving the folder means editing that line or re-running
@@ -476,8 +477,10 @@ The left column lists the steps; those that do not apply to the chosen task are 
 8. **Install** — the phases with a progress bar, the current item, time left; Cancel (asks first; leaves a state
    that the next run continues from); the log, copyable; on failure what went wrong and what to do next, and
    Back to try again.
-9. **Done** — Start the game, Open the folder, where saves and settings live, the controls in a few lines, the
-   documents in the folder.
+9. **Done** — Start the game, Open the folder, where saves and settings live (the saves in the `save` sub-folder
+   of the per-user folder `%APPDATA%\SakuraWarsV` / `~/.local/share/SakuraWarsV`, the bindings and shader caches
+   in the same folder, the settings file in the installation), the controls in a few lines, the documents in the
+   folder.
 
 `--selftest SCRIPT` runs a Python script against the open window (on the window's thread, one step at a time)
 so that a test can click through every page and take screenshots without touching a desktop.

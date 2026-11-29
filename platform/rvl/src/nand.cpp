@@ -1,4 +1,6 @@
-/* NAND over a per-user save directory (platform_spec §7).
+/* NAND over a per-user save directory (platform_spec §7), and the per-user
+ * folder that holds it (swv_user_dir: docs/options.md, "Where the game keeps
+ * things").
  *
  * The title's home dir (/title/00010000/53414b45/data) maps to <root>/, so the
  * game's files keep their names (savefile.dat, banner.bin); /tmp maps to
@@ -17,6 +19,15 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -25,26 +36,74 @@ namespace {
 const char kHomeDir[] = "/title/00010000/53414b45/data"; /* title id "SAKE" */
 
 std::mutex g_m;
-std::string g_root;
+std::string g_user;        /* the per-user folder (UTF-8); "" until first asked for */
+std::string g_root;        /* the save folder (UTF-8) */
+bool g_rootDefault = false; /* g_root is <user>/save (neither --save nor SWV_SAVE_DIR) */
 std::string g_cwd = kHomeDir;
 bool g_inited = false;
 std::vector<FILE *> g_fds; /* fileDescriptor = index + 1 */
 
-std::string default_root() {
-    if (const char *e = getenv("SWV_SAVE_DIR"); e && *e) return e;
 #ifdef _WIN32
-    if (const char *a = getenv("APPDATA"); a && *a) return std::string(a) + "\\SakuraWarsV";
-    return "SakuraWarsV";
+const char kSep[] = "\\";
 #else
-    if (const char *x = getenv("XDG_DATA_HOME"); x && *x) return std::string(x) + "/SakuraWarsV";
-    if (const char *h = getenv("HOME"); h && *h) return std::string(h) + "/.local/share/SakuraWarsV";
-    return "SakuraWarsV";
+const char kSep[] = "/";
 #endif
+
+/* An environment variable as UTF-8 ("" if unset or empty). Windows: from the
+ * process environment block (GetEnvironmentVariableW), so that a user name
+ * outside the ANSI code page survives; the CRT's _wgetenv is no good in a
+ * program with a narrow main, as it converts the ANSI copy back. */
+std::string env_u8(const char *name) {
+#ifdef _WIN32
+    std::wstring w(name, name + strlen(name));
+    std::wstring v(32768, L'\0');
+    const DWORD n = GetEnvironmentVariableW(w.c_str(), v.data(), (DWORD)v.size());
+    if (n == 0 || n >= v.size()) return std::string();
+    v.resize(n);
+    return swvfs::s(fs::path(v));
+#else
+    const char *v = getenv(name);
+    return v && *v ? std::string(v) : std::string();
+#endif
+}
+
+/* SWV_USER_DIR, else %APPDATA%\SakuraWarsV (Windows), $XDG_DATA_HOME/SakuraWarsV,
+ * ~/.local/share/SakuraWarsV (Linux). Everything per-user is in sub-folders. */
+std::string default_user_dir() {
+    if (std::string e = env_u8("SWV_USER_DIR"); !e.empty()) return e;
+#ifdef _WIN32
+    if (std::string a = env_u8("APPDATA"); !a.empty()) return a + "\\SakuraWarsV";
+#else
+    if (std::string x = env_u8("XDG_DATA_HOME"); !x.empty()) return x + "/SakuraWarsV";
+    if (std::string h = env_u8("HOME"); !h.empty()) return h + "/.local/share/SakuraWarsV";
+#endif
+    return "SakuraWarsV";
+}
+
+const std::string &user_locked() {
+    if (g_user.empty()) g_user = default_user_dir();
+    return g_user;
+}
+
+std::string default_root() {
+    if (std::string e = env_u8("SWV_SAVE_DIR"); !e.empty()) return e;
+    g_rootDefault = true;
+    return user_locked() + kSep + "save";
 }
 
 void ensure_root_locked() {
     if (g_root.empty()) g_root = default_root();
     std::error_code ec;
+    static bool checked = false;
+    if (!checked) {
+        checked = true;
+        /* the layout before session 24 kept the save directly in the per-user
+         * folder: say once that it is not read (nothing is moved or deleted) */
+        fs::path old = swvfs::p(user_locked()) / "savefile.dat";
+        if (g_rootDefault && !fs::exists(swvfs::p(g_root), ec) && fs::is_regular_file(old, ec))
+            SWV_LOG("NAND: saves are read from %s now; %s (the old place) is not used: move savefile.dat and "
+                    "banner.bin into %s to keep that save", g_root.c_str(), swvfs::s(old).c_str(), g_root.c_str());
+    }
     fs::create_directories(swvfs::p(g_root), ec);
     fs::create_directories(swvfs::p(g_root) / "tmp", ec);
 }
@@ -239,6 +298,26 @@ extern "C" {
 void swv_nand_set_root(const char *path) {
     std::lock_guard<std::mutex> l(g_m);
     g_root = path ? path : "";
+    g_rootDefault = false;
+}
+void swv_user_set_dir(const char *path) {
+    std::lock_guard<std::mutex> l(g_m);
+    g_user = path ? path : "";
+}
+const char *swv_user_dir(void) {
+    std::lock_guard<std::mutex> l(g_m);
+    return user_locked().c_str();
+}
+size_t swv_user_subdir(const char *name, char *out, size_t n) {
+    std::string d;
+    {
+        std::lock_guard<std::mutex> l(g_m);
+        d = user_locked() + kSep + (name ? name : "");
+    }
+    std::error_code ec;
+    fs::create_directories(swvfs::p(d), ec);
+    if (out && n) snprintf(out, n, "%s", d.c_str());
+    return d.size();
 }
 const char *swv_nand_root(void) {
     std::lock_guard<std::mutex> l(g_m);

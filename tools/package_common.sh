@@ -70,17 +70,15 @@ pkg_check_paths() {
 
 # pkg_readme PLATFORM(windows|linux) > README.txt
 pkg_readme() {
-  local platform=$1 exe ini_example save cfg nl
+  local platform=$1 exe ini_example user nl
   if [ "$platform" = windows ]; then
     exe=sakurawars5.exe
     ini_example='data=D:\Games\SakuraWarsV\DATA\files'
-    save='%APPDATA%\SakuraWarsV  (savefile.dat, banner.bin); --save DIR or the environment variable SWV_SAVE_DIR change it'
-    cfg='%APPDATA%\Sakura Wars V  (input bindings input.json, shader/pipeline caches; safe to delete)'
+    user='%APPDATA%\SakuraWarsV'
   else
     exe=sakurawars5
     ini_example='data=/home/you/SakuraWarsV/DATA/files'
-    save='$XDG_DATA_HOME/SakuraWarsV, else ~/.local/share/SakuraWarsV  (savefile.dat, banner.bin); --save DIR or SWV_SAVE_DIR change it'
-    cfg='~/.local/share/Sakura Wars V  (input bindings, shader/pipeline caches; safe to delete)'
+    user='$XDG_DATA_HOME/SakuraWarsV, else ~/.local/share/SakuraWarsV'
   fi
   cat <<TXT
 Sakura Wars V: So Long, My Love -- PC port ($platform, 32-bit x86)
@@ -149,12 +147,16 @@ TXT
 
 4. Where things are stored
 --------------------------
-Save data:      $save
-Settings/cache: $cfg
+Per-user folder: $user, with
+  save/         the save data (savefile.dat, banner.bin); --save DIR or SWV_SAVE_DIR use another folder
+  config/       input.json (input bindings of the graphics layer)
+  cache/        pipeline_cache.db, dawn_cache*.db: the shader caches (safe to delete while the game is not running)
+  logs/         sakurawars5.log, only when the program's folder cannot be written
+  --user-dir DIR or SWV_USER_DIR use another per-user folder.
 PC settings:    sakurawars5.ini (the file with the data= line): display mode, window size, volumes, game version.
                 The game writes it when you change something in its PC settings screen.
 Screenshots:    F8 writes sakurawars5_NNN.png into the folder the program was started from.
-Log:            sakurawars5.log next to sakurawars5.ini (else in the save folder); the previous run's is
+Log:            sakurawars5.log next to sakurawars5.ini (else in logs/ of the per-user folder); the previous run's is
                 sakurawars5.1.log. "--log FILE" or "--log off" to change that.
 Nothing is written into the data folder.
 
@@ -203,13 +205,14 @@ Everything is kept in sakurawars5.ini; OPTIONS.md describes the keys and what ea
 7. Options
 ----------
   --data DIR        data root (see 2)
-  --save DIR        save folder
+  --save DIR        save folder (the one with savefile.dat)
+  --user-dir DIR    per-user folder (see 4)
   --window WxH      window size for this run (default: the size it had last time, at first 640x480)
   --fullscreen, --windowed, --game-version us|undub, --set KEY=VALUE
                     a setting of sakurawars5.ini for this run only
   --lang N          system language reported to the game
   --help            prints the names of all options; the development ones are explained in CONTROLS.md
-Environment variables: SWV_DATA, SWV_SAVE_DIR, SWV_BACKEND (auto|vulkan|d3d12|d3d11), SWV_RENDER_SCALE=N (internal
+Environment variables: SWV_DATA, SWV_SAVE_DIR, SWV_USER_DIR, SWV_BACKEND (auto|vulkan|d3d12|d3d11), SWV_RENDER_SCALE=N (internal
 resolution N x 640x480; default: fitted to the window), SWV_SOFT_ADDITIVE=0, SWV_WPAD_DEVICE=core|nunchuk|classic.
 
 8. Differences from the Wii version

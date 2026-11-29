@@ -7,6 +7,7 @@
 // frames) goes to the end of the automatic order. The Linux build has Vulkan only. Null is never in the order: it
 // draws nothing, so "no backend works" is reported as such instead of a black window.
 #include "pc_backend.h"
+#include "pc_fs.h"
 
 #include "pc_log.h"
 #include "pc_settings.h"
@@ -130,14 +131,14 @@ void write_marker(AuroraBackend b) {
   if (!g_useMarker) {
     return;
   }
-  if (FILE* f = std::fopen(g_markerPath.c_str(), "w")) {
+  if (FILE* f = ufs::fopen(g_markerPath, "w")) {
     std::fprintf(f, "%s\n", ini_name(b));
     std::fclose(f);
   }
 }
 void remove_marker() {
   if (g_useMarker) {
-    std::remove(g_markerPath.c_str());
+    ufs::remove(g_markerPath);
   }
 }
 
@@ -307,7 +308,7 @@ void backend_prepare(AuroraConfig& cfg, bool nullBackend, const std::string& ini
   g_markerPath = dir + "sakurawars5.starting";
   g_useMarker = g_setting == BK_AUTO && g_base.size() > 1;
   if (g_useMarker) {
-    if (FILE* f = std::fopen(g_markerPath.c_str(), "r")) {
+    if (FILE* f = ufs::fopen(g_markerPath, "r")) {
       char line[64] = "";
       if (!std::fgets(line, sizeof line, f)) {
         line[0] = 0;
@@ -325,7 +326,7 @@ void backend_prepare(AuroraConfig& cfg, bool nullBackend, const std::string& ini
                      "Settings tries it again)\n",
                      display_name(b), kGoodFrames, display_name(b), list_text(g_avoid, ",", false).c_str());
       }
-      std::remove(g_markerPath.c_str());
+      ufs::remove(g_markerPath);
     }
   }
 

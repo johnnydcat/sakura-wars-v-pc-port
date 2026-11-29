@@ -5,8 +5,8 @@ what in "The Free & Easy Day in N.Y.", and what `tools/save_unlock.py` changes. 
 the decompilation (file names below are its `src/auto/` files) and checked against real files: saves written by
 this port and a Wii save from Dolphin's NAND folder decode with the same layout and pass every checksum.
 
-The save folder (`--save DIR`, default `~/.local/share/SakuraWarsV` on Linux, `%APPDATA%\SakuraWarsV` on
-Windows; [rvl_platform.md](rvl_platform.md), "NAND") holds two files: `banner.bin` (the Wii save banner, not
+The save folder (`--save DIR`, default `~/.local/share/SakuraWarsV/save` on Linux, `%APPDATA%\SakuraWarsV\save`
+on Windows; [rvl_platform.md](rvl_platform.md), "NAND"; [options.md](options.md), "Where the game keeps things") holds two files: `banner.bin` (the Wii save banner, not
 read back by the game) and `savefile.dat`, 0x53100 bytes, always rewritten as a whole.
 
 **The PC file is not the Wii file.** The layout is the same, but every value the game stores as a number
@@ -255,6 +255,9 @@ tools/save_unlock.py SAVEDIR --marks                     the same, with the numb
 tools/save_unlock.py SAVEDIR --all [--dry-run]           everything below
 tools/save_unlock.py SAVEDIR --routes all|NAME,...  --cg  --movies  --bromides  --extras
 ```
+
+SAVEDIR is the folder with `savefile.dat`: by default `~/.local/share/SakuraWarsV/save` on Linux,
+`%APPDATA%\SakuraWarsV\save` on Windows (e.g. `tools/save_unlock.py ~/.local/share/SakuraWarsV/save --show`).
 
 | Option | Flags set (only bits that are missing; a value is never lowered) |
 |---|---|

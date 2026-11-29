@@ -656,7 +656,7 @@ pipelines that are neither in the list nor in the per-user cache.
 
 | File | Where | What | Clear it by |
 |---|---|---|---|
-| `pipeline_cache.db` | Windows `%APPDATA%\Sakura Wars V`, Linux `$XDG_DATA_HOME/Sakura Wars V` (default `~/.local/share/Sakura Wars V`) | the pipeline configurations this computer has used (aurora); compiled in the background at every start | deleting the file (with `-wal` / `-shm`) |
+| `pipeline_cache.db` | the `cache` sub-folder of the per-user folder (aurora's `cachePath`, set by `src/main/main.cpp`): Windows `%APPDATA%\SakuraWarsV\cache`, Linux `$XDG_DATA_HOME/SakuraWarsV/cache` (default `~/.local/share/SakuraWarsV/cache`); before session 24 `.../Sakura Wars V` (`SDL_GetPrefPath`) | the pipeline configurations this computer has used (aurora); compiled in the background at every start | deleting the file (with `-wal` / `-shm`) |
 | `dawn_cache.db` (Vulkan), `dawn_cache_d3d12.db`, `dawn_cache_d3d11.db` | same folder | Dawn's compiled shaders (Direct3D: the compiled HLSL; Vulkan: the driver's pipeline cache data), keyed by the shader text and compiler options, the backend, the adapter and its driver. One file per backend since session 23 (aurora-0007): aurora deletes every row a run did not use once its warm-up is done, so with one shared file each switch of the graphics backend threw away the other backend's compiled shaders | deleting the file |
 | `initial_pipeline_cache.db` | next to the program (read only) | the shipped pre-warm list | not needed: rebuilt / reinstalled with the game |
 | the driver's cache | Mesa: `~/.cache/mesa_shader_cache*`; NVIDIA / AMD on Windows: their own | compiled GPU code | the driver's documentation |

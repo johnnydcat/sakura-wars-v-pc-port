@@ -18,7 +18,7 @@ kept as written. The layer was built along these lines, with the following diffe
 | `audio_mixer.cpp`, `snd_wave/` (audio option B, §5) | `platform/snd/` (option B was taken): [sound.md](sound.md); CRI in `platform/cri/`: [cri.md](cri.md) |
 | `platform/boot/main.cpp`, `swv_game_main(0, NULL)`, `swv_dvd_init`, `swv_nand_init` | `src/main/main.cpp`; `swv_game_main(1, {"main.dol"})`; `swv_set_data_root` + `swv_cri_set_root`, `swv_nand_set_root` (boot order in the header of `main.cpp` and in [bringup.md](bringup.md)) |
 | `SWV_LE32()`, `SWV_MAGIC()`, `pc_xform.py` rules for swaps and pipe stores (§8, §10) | `SWV_SWAP32/16(x, expr)`, `SWV_FOURCC(c)` in the decomp's `include/common.h`, applied by `tools/swap_rewrite.py`, `tools/fourcc_rewrite.py`, `tools/gfx_test/wgpipe_rewrite.py`; the bus-clock reads stay as they are (MEM1 is mapped): [compat_notes.md](compat_notes.md) |
-| NAND under `<userPath>/save/` (§7) | the save directory itself is the title's home dir (`--save DIR`, `SWV_SAVE_DIR`, default `~/.local/share/SakuraWarsV` / `%APPDATA%\SakuraWarsV`) |
+| NAND under `<userPath>/save/` (§7) | the save directory itself is the title's home dir (`--save DIR`, `SWV_SAVE_DIR`, default the `save` sub-folder of the per-user folder `~/.local/share/SakuraWarsV` / `%APPDATA%\SakuraWarsV`; aurora's `userPath` is the `config` sub-folder: [options.md](options.md), "Where the game keeps things") |
 | `HBMGetSelectBtnNum` returns -1 (§10) | returns `HBM_SELECT_HOMEBTN` (0), "back to the game" |
 | Input: device by what is connected (§6) | always Wii Remote + Nunchuk, fed by keyboard, mouse and gamepad: [controls.md](controls.md) |
 

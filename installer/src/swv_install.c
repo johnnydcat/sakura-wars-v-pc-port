@@ -1432,11 +1432,11 @@ static char* file_get(const char* path, const char* key) {
 
 // ---------------------------------------------------------------- step 7: verify
 static int verify(const char* build, const char* dest) {
-  char exe[PATH_MAX_LEN], log[PATH_MAX_LEN], save[PATH_MAX_LEN];
+  char exe[PATH_MAX_LEN], log[PATH_MAX_LEN], user[PATH_MAX_LEN];
   join(exe, sizeof exe, dest, mf("exe_name", "sakurawars5"));
   join(log, sizeof log, build, "verify.log");
-  join(save, sizeof save, build, "verify-save");
-  plat_mkdirs(save);
+  join(user, sizeof user, build, "verify-user");
+  plat_mkdirs(user);
   char args[1024];
   snprintf(args, sizeof args, "%s", mf("verify_args", "--null --frames 600"));
   const char* argv[40];
@@ -1446,8 +1446,8 @@ static int verify(const char* build, const char* dest) {
   if (*runner) { snprintf(runner_buf, sizeof runner_buf, "%s", runner); argv[a++] = runner_buf; }
   argv[a++] = exe;
   for (char* t = strtok(args, " "); t && a < 30; t = strtok(NULL, " ")) argv[a++] = t;
-  argv[a++] = "--save";
-  argv[a++] = save;
+  argv[a++] = "--user-dir";  // the test run's saves, settings and caches stay out of the player's folder
+  argv[a++] = user;
   argv[a] = NULL;
   const char* env[] = {"SDL_AUDIODRIVER=dummy", "SWV_NO_DIALOG=1", NULL};
   double t0 = plat_now();
@@ -1459,7 +1459,7 @@ static int verify(const char* build, const char* dest) {
   if (rc == 0 && marker_ok) {
     say("  the installed game started, ran its main loop on your data and exited cleanly (%.0f s)", plat_now() - t0);
     free(out);
-    plat_remove_tree(save);
+    plat_remove_tree(user);
     return 1;
   }
   if (rc == -1001) say("\nthe test run did not finish in time.");

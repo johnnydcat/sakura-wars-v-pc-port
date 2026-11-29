@@ -88,8 +88,9 @@ default. See `docs/bringup.md`, "Session 21 — win2".
 
 Everything the program prints (the port's lines, aurora's, the game's) is also written to **`sakurawars5.log`**,
 next to the settings file `sakurawars5.ini`, i.e. in the installation folder of an installed game (the folder
-with `sakurawars5.exe` / `sakurawars5`). If that folder cannot be written, the file goes to the save folder
-(`%APPDATA%\SakuraWarsV` on Windows, `~/.local/share/SakuraWarsV` on Linux). The previous run's log is kept as
+with `sakurawars5.exe` / `sakurawars5`). If that folder cannot be written, the file goes to `logs\` in the
+per-user folder (`%APPDATA%\SakuraWarsV\logs` on Windows, `~/.local/share/SakuraWarsV/logs` on Linux; see "Where
+the game keeps things"). The previous run's log is kept as
 `sakurawars5.1.log`; a log stops growing at 64 MB. The first line names the file. `--log FILE` (or `SWV_LOG=FILE`)
 writes it elsewhere, `--log off` writes none.
 
@@ -112,11 +113,11 @@ everything compiled is also kept, so later runs start with it ready:
 
 | File | Where |
 |---|---|
-| `pipeline_cache.db` (which pipelines this computer has used) and `dawn_cache.db` (the compiled shaders; Direct3D: `dawn_cache_d3d12.db`, `dawn_cache_d3d11.db`, one per backend) | Windows: `%APPDATA%\Sakura Wars V`; Linux: `~/.local/share/Sakura Wars V` (`$XDG_DATA_HOME/Sakura Wars V`) |
+| `pipeline_cache.db` (which pipelines this computer has used) and `dawn_cache.db` (the compiled shaders; Direct3D: `dawn_cache_d3d12.db`, `dawn_cache_d3d11.db`, one per backend) | `cache` in the per-user folder: Windows `%APPDATA%\SakuraWarsV\cache`; Linux `~/.local/share/SakuraWarsV/cache` (`$XDG_DATA_HOME/SakuraWarsV/cache`) |
 | `initial_pipeline_cache.db` (the list that comes with the game) | the installation folder, next to the program |
 
 Deleting the files in the first row is safe (with their `-wal` / `-shm` companions, while the game is not
-running): the next start compiles everything again, which on Direct3D 12 can make the first scenes wait for a
+running; or the whole `cache` folder): the next start compiles everything again, which on Direct3D 12 can make the first scenes wait for a
 moment. If a new scene ever hesitates, the log tells why (`waited ... ms`). The list of pipelines does not depend on
 the graphics backend, so after a switch of backend the warm-up works as before; only the compiled shaders of the
 new backend are made once (each backend keeps its own file, so switching back finds its shaders still there).
@@ -234,6 +235,36 @@ disc images, together or one after the other ([installer.md](installer.md)):
 With one image installed the row shows that version and is greyed out, and its description says how to add the
 other. The change takes effect the next time the game is started (the screen says so); nothing changes in the
 running game. Save games do not depend on the version: a save made with one loads with the other.
+
+### Where the game keeps things
+
+Everything the game keeps for a user is in **one folder**, the per-user folder, with a sub-folder for each kind of
+file. Only the settings file and the log stay with the program (an installed game: its installation folder).
+
+| What | Where | Change it with |
+|---|---|---|
+| the per-user folder | Windows: `%APPDATA%\SakuraWarsV` (`C:\Users\NAME\AppData\Roaming\SakuraWarsV`); Linux: `$XDG_DATA_HOME/SakuraWarsV`, without `XDG_DATA_HOME` `~/.local/share/SakuraWarsV` | `--user-dir DIR`, `SWV_USER_DIR` (moves all four sub-folders) |
+| `save` — the save: `savefile.dat`, `banner.bin`, `tmp` (the Wii's NAND save) | `…\SakuraWarsV\save` | `--save DIR`, `SWV_SAVE_DIR`: the folder that holds `savefile.dat` itself |
+| `config` — `input.json` (the input bindings of the graphics layer aurora) | `…\SakuraWarsV\config` | (with the per-user folder) |
+| `cache` — `pipeline_cache.db`, `dawn_cache.db`, `dawn_cache_d3d12.db`, `dawn_cache_d3d11.db` (+ `-wal` / `-shm`): the shader caches ("Shader caches") | `…\SakuraWarsV\cache` | (with the per-user folder) |
+| `logs` — `sakurawars5.log`, `sakurawars5.1.log`, only when the program's folder cannot be written ("Log file") | `…\SakuraWarsV\logs` | `--log FILE\|off`, `SWV_LOG` |
+| settings `sakurawars5.ini` (and the short-lived `sakurawars5.starting`, see "Graphics backend") | the folder the game is started from, else next to the program | `--config FILE` |
+| log `sakurawars5.log` | next to `sakurawars5.ini`, else `logs` above | `--log FILE\|off`, `SWV_LOG` |
+| `initial_pipeline_cache.db` (the shipped pre-warm list, read only) | next to the program | |
+| F8 screenshots `sakurawars5_NNN.png` | the folder the game is started from | |
+| the installer's unpacked copy (Windows setup program only) | `%LOCALAPPDATA%\SakuraWarsV-installer` | `--setup-clean` deletes it |
+
+Sub-folders are made when first needed (`save` at the first start, `config` and `cache` when the graphics layer
+starts, `logs` only when used); with `--save` / `SWV_SAVE_DIR` no `save` folder is made. On Linux the caches stay
+in this folder too (not in `$XDG_CACHE_HOME`): one folder for everything was the owner's request (session 24).
+Paths with characters outside the system's ANSI code page (a Windows user name such as `Jörg` or `桜`) work: the
+port passes file names as UTF-8 and opens them with the wide Windows functions.
+
+Before session 24 saves were directly in `SakuraWarsV` and the graphics layer's files in a second folder,
+`Sakura Wars V` (with spaces). Those are not read any more and nothing is moved automatically: to keep an old save,
+move `savefile.dat` and `banner.bin` into the `save` sub-folder (the log says so once, at a start where the old
+file exists and `save` does not); the old `Sakura Wars V` folder can be deleted (its caches are rebuilt, its
+`input.json` can be moved into `config`).
 
 ### Where the settings are kept
 

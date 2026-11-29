@@ -7,7 +7,9 @@
 # game itself sets (docs/save_format.md lists them and where each comes from) and nothing else: the save slots,
 # the suspend data, the options and every flag it does not know stay as they are.
 #
-#   SAVEDIR          the save folder (the game's --save DIR; default on Linux ~/.local/share/SakuraWarsV)
+#   SAVEDIR          the save folder, the one with savefile.dat (the game's --save DIR; default on Linux
+#                    ~/.local/share/SakuraWarsV/save, on Windows %APPDATA%\SakuraWarsV\save), e.g.
+#                    tools/save_unlock.py ~/.local/share/SakuraWarsV/save --show
 #   --routes LIST    record endings as seen: "all", or a comma list of gemini, cheiron, rosita, diana, subaru,
 #                    ratchet (the six endings) and ratchet-event, cherry, anri (the three episode 8 events that
 #                    add partners for the photo outings). Also marks the game as cleared, which is what turns

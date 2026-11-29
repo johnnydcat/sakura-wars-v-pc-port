@@ -61,11 +61,24 @@ int  swv_dvd_entry_count(void);
  * SWV_DVD_LOG=1 env too). */
 void swv_dvd_set_log(int all);
 
-/* ---- NAND --------------------------------------------------------------
- * Save directory. Default: $SWV_SAVE_DIR, else $XDG_DATA_HOME/SakuraWarsV
- * (~/.local/share/SakuraWarsV), %APPDATA%\SakuraWarsV on Windows.
- * The title's NAND home dir maps to <root>/, /tmp to <root>/tmp/,
- * anything else to <root>/nand/<path>. Call before NANDInit. */
+/* ---- per-user folder and NAND ------------------------------------------
+ * Everything the game keeps per user is in one folder (UTF-8 paths):
+ * swv_user_set_dir (the game's --user-dir), else $SWV_USER_DIR, else
+ * %APPDATA%\SakuraWarsV on Windows, $XDG_DATA_HOME/SakuraWarsV
+ * (~/.local/share/SakuraWarsV) on Linux; its sub-folders are save/ (NAND),
+ * config/ and cache/ (aurora's userPath / cachePath) and logs/ (the log file
+ * when the program's folder cannot be written). docs/options.md, "Where the
+ * game keeps things". Set before the first swv_user_dir / NANDInit call.
+ * swv_user_subdir: <user>/<name>, created; writes it to out (n bytes) and
+ * returns its length. */
+void        swv_user_set_dir(const char *path);
+const char *swv_user_dir(void);
+size_t      swv_user_subdir(const char *name, char *out, size_t n);
+
+/* Save directory: swv_nand_set_root (the game's --save DIR), else
+ * $SWV_SAVE_DIR, else <user>/save. The title's NAND home dir maps to <root>/,
+ * /tmp to <root>/tmp/, anything else to <root>/nand/<path>. Call before
+ * NANDInit. */
 void        swv_nand_set_root(const char *path);
 const char *swv_nand_root(void);
 

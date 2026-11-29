@@ -1,5 +1,6 @@
 // The port's settings file and the installed-data description. See pc_settings.h and docs/options.md.
 #include "pc_settings.h"
+#include "pc_fs.h"
 
 #include <aurora/gfx.h>
 
@@ -215,19 +216,10 @@ bool split_line(const std::string& l, std::string* key, std::string* value) {
   return true;
 }
 
-bool file_exists(const std::string& p) {
-  struct stat st;
-  return stat(p.c_str(), &st) == 0;
-}
+bool file_exists(const std::string& p) { return ufs::exists(p); }
 
 long long file_size(const std::string& p) {
-#ifdef _WIN32
-  struct _stat64 st;
-  return _stat64(p.c_str(), &st) == 0 && !(st.st_mode & _S_IFDIR) ? static_cast<long long>(st.st_size) : -1;
-#else
-  struct stat st;
-  return stat(p.c_str(), &st) == 0 && !S_ISDIR(st.st_mode) ? static_cast<long long>(st.st_size) : -1;
-#endif
+  return ufs::file_size(p);
 }
 
 // The overlay's manifest, swv-overlay.txt in its root, as swv-install writes it:
@@ -244,7 +236,7 @@ void check_overlay(DataInfo& d) {
     d.overlayWhy = "only one game version is installed";
     return;
   }
-  FILE* f = std::fopen((d.overlayDir + "/swv-overlay.txt").c_str(), "r");
+  FILE* f = ufs::fopen(d.overlayDir + "/swv-overlay.txt", "r");
   if (!f) {
     d.overlayWhy = "the folder of the other version has no file list (swv-overlay.txt)";
     return;
@@ -308,7 +300,7 @@ std::string load(const std::string& path, const std::string& exeDir) {
     candidates = {"sakurawars5.ini", exeDir + "/sakurawars5.ini"};
   }
   for (const std::string& p : candidates) {
-    FILE* f = std::fopen(p.c_str(), "r");
+    FILE* f = ufs::fopen(p, "r");
     if (!f) {
       continue;
     }
@@ -370,18 +362,18 @@ void touch(Field f) { g_touched[f] = true; }
 // Writes `lines` as the whole file (through NAME.tmp). Returns false (logged once) if that fails.
 static bool write_lines(const std::vector<std::string>& lines) {
   const std::string tmp = g_path + ".tmp";
-  FILE* f = std::fopen(tmp.c_str(), "w");
+  FILE* f = ufs::fopen(tmp, "w");
   if (f) {
     for (const std::string& l : lines) {
       std::fprintf(f, "%s\n", l.c_str());
     }
   }
-  if (!f || std::fclose(f) != 0 || (std::remove(g_path.c_str()), std::rename(tmp.c_str(), g_path.c_str())) != 0) {
+  if (!f || std::fclose(f) != 0 || (ufs::remove(g_path), ufs::rename(tmp, g_path)) != 0) {
     if (!g_saveFailed) {
       std::fprintf(stderr, "[settings] cannot write %s: the settings last for this run only\n", g_path.c_str());
     }
     g_saveFailed = true;
-    std::remove(tmp.c_str());
+    ufs::remove(tmp);
     return false;
   }
   g_saveFailed = false;

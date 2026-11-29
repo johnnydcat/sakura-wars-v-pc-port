@@ -208,7 +208,8 @@ Linux SDL3 doesn't need `SDL_main`, while Windows/WinMain does.
 **Init order.**
 1. `aurora_initialize(argc, argv, &AuroraConfig)` creates the window, the
    WebGPU device and the GX worker. It must come before any GX/VI/PAD call.
-   Useful fields: `appName`, `userPath` (save dir), `desiredBackend`,
+   Useful fields: `appName`, `userPath` (aurora's own settings, `input.json`; the port: `<per-user folder>/config`), `cachePath` (the
+   pipeline and Dawn caches; the port: `<per-user folder>/cache`), `desiredBackend`,
    `vsync`, `windowWidth/Height`, `emulateXfb` (present a persistent XFB
    texture updated by `GXCopyDisp`, instead of the EFB at end of frame),
    `gxProcessingMode` (worker thread by default), and `mem1Size`/`mem2Size`

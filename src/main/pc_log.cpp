@@ -9,6 +9,7 @@
 // At a normal exit log_finish() drains the pipe; on a crash signal (POSIX) or an unhandled exception / abort
 // (Windows) the handler drains what is still in the pipe before the process dies.
 #include "pc_log.h"
+#include "pc_fs.h"
 
 #include <atomic>
 #include <cerrno>
@@ -161,7 +162,7 @@ void on_fatal(int sig) {
 
 bool open_file(const std::string& path) {
 #ifdef _WIN32
-  g_file = _open(path.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE);
+  g_file = _wopen(ufs::path(path).c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE);
 #else
   g_file = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
 #endif
@@ -218,8 +219,8 @@ std::string log_start(const std::string& path) {
   std::string old = path;
   const auto dot = old.rfind(".log");
   old = dot != std::string::npos && dot + 4 == old.size() ? old.substr(0, dot) + ".1.log" : old + ".1";
-  std::remove(old.c_str());
-  std::rename(path.c_str(), old.c_str());
+  ufs::remove(old);
+  ufs::rename(path, old);
   if (!open_file(path)) {
     std::fprintf(stderr, "[log] cannot write %s: %s (no log file this run)\n", path.c_str(), std::strerror(errno));
     return "";

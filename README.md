@@ -146,7 +146,10 @@ Keyboard, mouse and a gamepad all act as one Wii Remote + Nunchuk. Bindings, the
 testing hotkeys (F5 to F9) and a reference of every option and environment variable:
 [docs/controls.md](docs/controls.md). HOME (Guide, Backspace) or F1 opens the PC settings, F11 or Alt+Enter
 switch to fullscreen:
-[docs/options.md](docs/options.md).
+[docs/options.md](docs/options.md). Saves, the input bindings and the shader caches are in one per-user folder,
+`%APPDATA%\SakuraWarsV` on Windows, `~/.local/share/SakuraWarsV` on Linux (sub-folders `save`, `config`, `cache`,
+`logs`); the settings file `sakurawars5.ini` and the log are next to the program: docs/options.md, "Where the game
+keeps things".
 
 Where the port deliberately differs from the Wii release (internal resolution, soft glow edges, input devices,
 undub support, no HOME menu, the PC settings with volumes and the choice of game version) and how to get the original behaviour: [docs/deviations/README.md](docs/deviations/README.md).

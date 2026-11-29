@@ -90,10 +90,20 @@ def default_dest():
     return str(Path.home() / "Games" / "SakuraWarsV")
 
 
-def save_dir():
+def user_dir():
+    """The game's one per-user folder (docs/options.md, "Where the game keeps things"): save/, config/, cache/,
+    logs/ in it. As the game finds it: SWV_USER_DIR, else %APPDATA%\\SakuraWarsV or $XDG_DATA_HOME/SakuraWarsV
+    (~/.local/share/SakuraWarsV)."""
+    if os.environ.get("SWV_USER_DIR"):
+        return os.environ["SWV_USER_DIR"]
     if eng.WINDOWS:
         return str(Path(os.environ.get("APPDATA") or Path.home()) / "SakuraWarsV")
     return str(Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "SakuraWarsV")
+
+
+def save_dir():
+    """Where the game's saves are (SWV_SAVE_DIR, else the save sub-folder of the per-user folder)."""
+    return os.environ.get("SWV_SAVE_DIR") or str(Path(user_dir()) / "save")
 
 
 HINTS = {
@@ -1046,8 +1056,8 @@ class App(tk.Tk):
         self.text(f"An installation of the port is one folder, {t}: the game, its data and the settings file are all in "
                   "it. Uninstalling is deleting that folder. Nothing else was installed, except the start-menu entry "
                   "if you asked for one (it is removed as well).")
-        self.text(f"Your save games are not in the folder and stay: {save_dir()} (and the window and controller "
-                  "settings of the game's graphics layer, next to it). Delete those yourself if you want them gone.")
+        self.text(f"Your save games are not in the folder and stay: {save_dir()} (in {user_dir()}, with the "
+                  "controller bindings and the shader caches). Delete that folder yourself if you want them gone.")
         self.text("You can also just delete the folder yourself.", "Grey.TLabel")
 
     def leave_summary(self, go):
@@ -1251,7 +1261,8 @@ class App(tk.Tk):
         if (t / "README.txt").is_file():
             ttk.Button(row, text="Read the README", command=lambda: eng.open_folder(t / "README.txt")).pack(side="left")
         lines = [
-            f"Saves: {save_dir()} (the same save works with both game versions).",
+            f"Saves: {save_dir()} (the same save works with both game versions). Controller bindings and shader "
+            f"caches are next to it, in {user_dir()}.",
             f"Settings: {t / 'sakurawars5.ini'}. In the game, F1 (or Backspace, or the gamepad's Guide button) opens "
             "the PC settings: display, sound, and \"Game version\" (US release / undub) when both are installed.",
             "Controls: keyboard and mouse, or a gamepad, act as the Wii Remote and Nunchuk. Space or the left mouse "

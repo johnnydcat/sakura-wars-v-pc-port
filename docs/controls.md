@@ -155,14 +155,15 @@ asked for. Sources: `src/main/main.cpp` (options, hotkeys), `src/main/dev_cheats
 | Option | Effect |
 |---|---|
 | `--data DIR` | data root: the disc's `files` directory (the one that contains `DISK1`). Order: `--data`, `SWV_DATA`, `data=` in `sakurawars5.ini` (working directory, then next to the executable), the build's default |
-| `--save DIR` | save folder (default: `%APPDATA%\SakuraWarsV` on Windows; `$XDG_DATA_HOME/SakuraWarsV`, else `~/.local/share/SakuraWarsV` on Linux) |
+| `--save DIR` | save folder, the one that holds `savefile.dat` (default: `save` in the per-user folder, see `--user-dir`) |
+| `--user-dir DIR` | the per-user folder with the sub-folders `save`, `config` (`input.json`), `cache` (shader caches) and `logs` (default: `%APPDATA%\SakuraWarsV` on Windows; `$XDG_DATA_HOME/SakuraWarsV`, else `~/.local/share/SakuraWarsV` on Linux). [options.md](options.md), "Where the game keeps things" |
 | `--config FILE` | settings file to read and write instead of `sakurawars5.ini` |
 | `--window WxH` | window size for this run (default: the size it had last time; at the first start the largest 4:3 size in 160x120 steps that fits 90 % of the desktop's usable area, [options.md](options.md) "Window"); the 4:3 picture is letterboxed / pillarboxed |
 | `--fullscreen`, `--windowed` | display mode for this run |
 | `--game-version us\|undub` | which installed game version to use for this run ([options.md](options.md)); ignored with a log line if that version is not installed |
 | `--set KEY=VALUE` | any setting of `sakurawars5.ini` for this run (keys: [options.md](options.md), "Where the settings are kept"); repeatable. Like the three options above it does not change the file |
 | `--lang N` | system language the game is told (the Wii's setting; default 1 = English) |
-| `--log FILE\|off` | the log file (default `sakurawars5.log` next to `sakurawars5.ini`, else in the save folder; the previous run's is kept as `sakurawars5.1.log`). `off`: none. [options.md](options.md), "Log file" |
+| `--log FILE\|off` | the log file (default `sakurawars5.log` next to `sakurawars5.ini`, else in `logs` of the per-user folder; the previous run's is kept as `sakurawars5.1.log`). `off`: none. [options.md](options.md), "Log file" |
 | `--text-test PNG` | also save the start-up check's text test card (Original / Sharp / Outline) as PNG ([options.md](options.md), "Start-up check of the text edges") |
 | `-h`, `--help` | print the option summary |
 | `--null` | dev: Dawn's Null backend, nothing is drawn (a window system is still needed; no hotkeys, no screenshots) |
@@ -217,6 +218,7 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 |---|---|
 | `SWV_DATA=DIR` | data root (see `--data`) |
 | `SWV_SAVE_DIR=DIR` | save folder (see `--save`) |
+| `SWV_USER_DIR=DIR` | per-user folder (see `--user-dir`) |
 | `SWV_BACKEND=auto\|vulkan\|d3d12\|d3d11\|null` | graphics backend for this run (as `--set backend=`; the setting is `backend=` in `sakurawars5.ini` and the PC settings row "Graphics backend"). Default: Windows Vulkan, else Direct3D 12, else Direct3D 11; Linux Vulkan. A named backend is tried first, the others follow. [options.md](options.md), "Graphics backend" |
 | `SWV_BACKEND_TEST_FAIL=vulkan,d3d12` | test: those backends are refused as if they had no usable adapter (the next one of the order is tried) |
 | `SWV_BACKEND_TEST_LOST=F` | test: Dawn loses the device at frame F (the path of a driver reset: `backend_auto_avoid=`, message, exit status 4) |

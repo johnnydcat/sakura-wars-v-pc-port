@@ -22,10 +22,14 @@
 //   --fullscreen, --windowed, --window WxH, --game-version us|undub, --set KEY=VALUE
 //                         override a setting of the file for this run (KEY: the file's keys, docs/options.md);
 //                         not written back unless the value is then changed in the settings screen
-//   --save DIR            save folder (as SWV_SAVE_DIR)
+//   --save DIR            save folder, the one that holds savefile.dat (as SWV_SAVE_DIR; default <user>/save)
+//   --user-dir DIR        the per-user folder (as SWV_USER_DIR; default %APPDATA%\SakuraWarsV on Windows,
+//                         $XDG_DATA_HOME/SakuraWarsV or ~/.local/share/SakuraWarsV on Linux) with save/, config/
+//                         (aurora's input.json), cache/ (shader caches) and logs/ (docs/options.md, "Where the game
+//                         keeps things")
 //   --lang N              system language the game is told (Wii SC code; default 1 = English, as SWV_LANGUAGE)
-//   --log FILE|off        the log file (default sakurawars5.log next to the settings file, else in the save
-//                         folder; as SWV_LOG). Everything written to stderr also goes there; the previous run's
+//   --log FILE|off        the log file (default sakurawars5.log next to the settings file, else in <user>/logs;
+//                         as SWV_LOG). Everything written to stderr also goes there; the previous run's
 //                         file is kept as sakurawars5.1.log
 //   --text-test PNG       write the start-up check's text test card (Original / Sharp / Outline) to PNG (as
 //                         SWV_TEXT_TEST; SWV_TEXT_TEST=off skips the check)
@@ -82,7 +86,7 @@
 // Environment: SWV_DATA (data root), SWV_TRACE (comma list of trace channels: gx, input, audio, pso, or all; read in
 // platform/gfx and platform/snd), SWV_BACKEND (auto|vulkan|d3d12|d3d11|null, as --set backend=; tests:
 // SWV_BACKEND_TEST_FAIL=vulkan,d3d12 refuses those, SWV_BACKEND_TEST_LOST=F loses the device at frame F),
-// SWV_SAVE_DIR (save folder, as --save), SWV_NO_DIALOG (Windows: no error dialog). The platform layers read more (SWV_RENDER_SCALE, SWV_SOFT_ADDITIVE,
+// SWV_SAVE_DIR (save folder, as --save), SWV_USER_DIR (as --user-dir), SWV_NO_DIALOG (Windows: no error dialog). The platform layers read more (SWV_RENDER_SCALE, SWV_SOFT_ADDITIVE,
 // SWV_TEXT_EDGES, SWV_WPAD_DEVICE, SWV_LANGUAGE, logging and dump switches): the full table is in docs/controls.md.
 // DEV: SWV_SCRIPT_LOG=1 prints the game's own script log (ADV / SLG event script instructions with arguments and
 // result; seen to print the call text only for the outermost script level, nested calls show the result only).
@@ -108,6 +112,7 @@
 #include "swv/rvl.h"
 #include "swv/snd.h"
 
+#include "pc_fs.h"
 #include "pc_log.h"
 #include "pc_backend.h"
 #include "pc_options.h"
@@ -129,7 +134,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>  // CommandLineToArgvW
 #include <process.h>  // _exit
+#pragma comment(lib, "shell32.lib")
 #ifndef S_ISDIR
 #define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
 #endif
@@ -219,22 +226,21 @@ bool g_null = false;
 unsigned g_windowW = 640, g_windowH = 480;  // DEV --window WxH: initial window size
 std::atomic<bool> g_shuttingDown{false};
 
-bool is_dir(const std::string& p) {
-  struct stat st;
-  return !p.empty() && stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
-}
+bool is_dir(const std::string& p) { return swvpc::ufs::is_dir(p); }
 
+// The folder of the program, UTF-8.
 std::string exe_dir() {
-  char buf[4096];
 #ifdef _WIN32
-  const DWORD n = GetModuleFileNameA(nullptr, buf, sizeof buf);
-  if (n == 0 || n >= sizeof buf) {
+  std::wstring w(32768, L'\0');
+  const DWORD n = GetModuleFileNameW(nullptr, w.data(), static_cast<DWORD>(w.size()));
+  if (n == 0 || n >= w.size()) {
     return ".";
   }
-  buf[n] = 0;
-  std::string s = buf;
+  w.resize(n);
+  const std::string s = swvpc::ufs::str(std::filesystem::path(w));
   const auto slash = s.find_last_of("/\\");
 #else
+  char buf[4096];
   const ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
   if (n <= 0) {
     return ".";
@@ -685,13 +691,11 @@ bool SDLCALL on_sdl_event(void*, SDL_Event* e) {
 
 // ---- log file (docs/options.md, "Log file")
 // --log FILE / SWV_LOG=FILE; "off" for none. Default: sakurawars5.log in the folder of the settings file (an
-// installed game: next to the program), or in the save folder when that one cannot be written.
+// installed game: next to the program), or in <user>/logs when that one cannot be written.
 void start_log_file(const std::string& opt, const std::string& iniPath) {
   std::string want = opt;
   if (want.empty()) {
-    if (const char* e = std::getenv("SWV_LOG")) {
-      want = e;
-    }
+    want = swvpc::ufs::env("SWV_LOG");
   }
   if (want == "off" || want == "0") {
     return;
@@ -702,28 +706,24 @@ void start_log_file(const std::string& opt, const std::string& iniPath) {
   }
   const auto slash = iniPath.find_last_of("/\\");
   std::string dir = slash == std::string::npos ? std::string(".") : iniPath.substr(0, slash);
-  char abs[4096];
-#ifdef _WIN32
-  if (_fullpath(abs, dir.c_str(), sizeof abs)) {
-    dir = abs;
+  {
+    std::error_code ec;
+    const auto abs = std::filesystem::weakly_canonical(swvpc::ufs::path(dir), ec);
+    if (!ec && !abs.empty()) {
+      dir = swvpc::ufs::str(abs);
+    }
   }
+#ifdef _WIN32
   const char* sep = "\\";
 #else
-  if (realpath(dir.c_str(), abs)) {
-    dir = abs;
-  }
   const char* sep = "/";
 #endif
   if (!swvpc::log_start(dir + sep + "sakurawars5.log").empty()) {
     return;
   }
-  const std::string user = swv_nand_root();
-#ifdef _WIN32
-  CreateDirectoryA(user.c_str(), nullptr);
-#else
-  mkdir(user.c_str(), 0755);
-#endif
-  swvpc::log_start(user + sep + "sakurawars5.log");
+  char logs[4096];
+  swv_user_subdir("logs", logs, sizeof logs);
+  swvpc::log_start(std::string(logs) + sep + "sakurawars5.log");
 }
 
 // ---- window placement (docs/options.md, "Window")
@@ -889,7 +889,7 @@ void log_display_summary(const char* when) {
 void usage() {
   std::fprintf(stderr,
                "usage: sakurawars5 [--data DIR] [--config FILE] [--fullscreen | --windowed] [--window WxH] [--game-version us|undub] [--set KEY=VALUE]... [--frames N] [--screenshot F:PATH]... [--screenshot-every N:DIR[:FROM]]\n"
-               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--autobattle] [--autobattle-until F] [--autobattle-quiet F:N] [--autobattle-until-myturn] [--autostart [HZ]] [--sequence N] [--god] [--attack MULT] [--win-battle [TURN]] [--window WxH] [--null] [--fast] [--fast-from F[:HZ]] [--lang N] [--save DIR] [-h|--help]\n"
+               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--autobattle] [--autobattle-until F] [--autobattle-quiet F:N] [--autobattle-until-myturn] [--autostart [HZ]] [--sequence N] [--god] [--attack MULT] [--win-battle [TURN]] [--window WxH] [--null] [--fast] [--fast-from F[:HZ]] [--lang N] [--save DIR] [--user-dir DIR] [-h|--help]\n"
                "  DIR is the disc's files/ directory (the one that contains DISK1/).\n"
                "  What each option does: docs/controls.md (CONTROLS.md in a package), section \"Testing aids\".\n");
 }
@@ -897,6 +897,24 @@ void usage() {
 
 int main(int argc, char** argv) {
 #ifdef _WIN32
+  // The arguments as UTF-8 (the narrow argv is in the ANSI code page): file names are UTF-8 throughout (pc_fs.h).
+  static std::vector<std::string> u8args;
+  static std::vector<char*> u8argv;
+  {
+    int wn = 0;
+    if (LPWSTR* wa = CommandLineToArgvW(GetCommandLineW(), &wn)) {
+      for (int i = 0; i < wn; ++i) {
+        u8args.push_back(swvpc::ufs::str(std::filesystem::path(wa[i])));
+      }
+      LocalFree(wa);
+      for (std::string& a : u8args) {
+        u8argv.push_back(a.data());
+      }
+      u8argv.push_back(nullptr);
+      argc = wn;
+      argv = u8argv.data();
+    }
+  }
   // No system dialog for a missing DLL or drive (Dawn loads vulkan-1.dll, d3d12.dll, ... at run time and reports a
   // missing one as an error; the port then tries the next backend: docs/options.md, "Graphics backend").
   SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
@@ -1094,6 +1112,8 @@ int main(int argc, char** argv) {
       swv_sc_set_language(std::atoi(next().c_str()));
     } else if (a == "--save") {
       swv_nand_set_root(next().c_str());
+    } else if (a == "--user-dir") {
+      swv_user_set_dir(next().c_str());
     } else if (a == "--log") {
       logPath = next();
     } else if (a == "--text-test") {
@@ -1149,9 +1169,7 @@ int main(int argc, char** argv) {
 
   // 4. data root
   if (data.empty()) {
-    if (const char* e = std::getenv("SWV_DATA")) {
-      data = e;
-    }
+    data = swvpc::ufs::env("SWV_DATA");
   }
   if (data.empty()) {
     data = config_value("data");
@@ -1206,6 +1224,14 @@ int main(int argc, char** argv) {
   // 5. aurora
   AuroraConfig cfg{};
   cfg.appName = "Sakura Wars V";
+  // aurora's own files go to sub-folders of the per-user folder (docs/options.md, "Where the game keeps things"):
+  // config/ input.json (no imgui.ini: pc_options.cpp turns it off), cache/ pipeline_cache.db and dawn_cache*.db.
+  // aurora copies both strings; it does not create the folders (SDL_GetPrefPath, its default, would).
+  char userPath[4096], cachePath[4096];
+  swv_user_subdir("config", userPath, sizeof userPath);
+  swv_user_subdir("cache", cachePath, sizeof cachePath);
+  cfg.userPath = userPath;
+  cfg.cachePath = cachePath;
   // The graphics backend (docs/options.md, "Graphics backend"): backend= / --set backend= / SWV_BACKEND; Windows:
   // Vulkan, else Direct3D 12, else Direct3D 11; Linux: Vulkan. --null: Dawn's Null backend.
   swvpc::backend_prepare(cfg, g_null, iniPath);
@@ -1264,6 +1290,7 @@ int main(int argc, char** argv) {
   }
   swvpc::apply_runtime();  // volumes, internal resolution, glow edges
   std::fprintf(stderr, "[boot] settings: %s\n", iniPath.c_str());
+  std::fprintf(stderr, "[boot] per-user folder: %s (saves: %s)\n", swv_user_dir(), swv_nand_root());
 
   // 8. the game, on the Wii main thread, with a Wii-like argv
   static char arg0[] = "main.dol";

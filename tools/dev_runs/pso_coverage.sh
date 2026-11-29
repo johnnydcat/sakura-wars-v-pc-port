@@ -1,10 +1,11 @@
 #!/bin/bash
 # pso_coverage.sh [NAME...]: the coverage runs for the pipeline pre-warm list (docs/release.md, "Pipeline pre-warm
-# list"; docs/gfx_bridge.md, "Pipelines and caches"). Each run starts the game from empty caches with its own home
-# and XDG folders (aurora writes the configurations it uses to $SWV_RUN_DIR/pso/NAME/data/Sakura Wars V/
-# pipeline_cache.db), its own settings file and save folder, on a headless display, autoplay and win cheat on.
+# list"; docs/gfx_bridge.md, "Pipelines and caches"). Each run starts the game from empty caches with its own home,
+# XDG folders and per-user folder (--user-dir: aurora writes the configurations it uses to
+# $SWV_RUN_DIR/pso/NAME/user/cache/pipeline_cache.db), its own settings file, on a headless display, autoplay and
+# win cheat on.
 # Then:
-#   tools/pso_list.py collect platform/gfx/pso_list.txt "$SWV_RUN_DIR"/pso/*/data/"Sakura Wars V"/pipeline_cache.db \
+#   tools/pso_list.py collect platform/gfx/pso_list.txt "$SWV_RUN_DIR"/pso/*/user/cache/pipeline_cache.db \
 #       --stamp-file build-g/pso_stamp.txt
 # Environment: SWV_BUILD_DIR (default build-g), SWV_RUN_DIR (default /tmp/swv_runs), SWV_DATA (the game's files/
 # directory; needed), SWV_HEADLESS_DISPLAY (an X display :N, else a headless weston is started and stopped again),
@@ -47,7 +48,7 @@ fi
 one() {
   local name=$1 scale=$2 env=$3; shift 3
   local W=$S/$name
-  rm -rf "$W"; mkdir -p "$W/data" "$W/cache" "$W/config" "$W/save"
+  rm -rf "$W"; mkdir -p "$W/data" "$W/cache" "$W/config" "$W/user"
   printf 'data=%s\nrender_scale=%s\nvsync=0\nfullscreen=0\nwindow=640x480\n' "$SWV_DATA" "$scale" > "$W/sakurawars5.ini"
   # a link or copy in the run folder: the program's folder must not hold an initial_pipeline_cache.db (the bundled
   # list would be merged into the run's cache and come back into the new list)
@@ -56,11 +57,11 @@ one() {
   [ "$env" != - ] && extra=("$env")
   ( cd "$W" && env HOME="$W" XDG_DATA_HOME="$W/data" XDG_CACHE_HOME="$W/cache" XDG_CONFIG_HOME="$W/config" \
       MESA_SHADER_CACHE_DIR="$W/cache/mesa" DISPLAY="$D" SDL_AUDIODRIVER=dummy "${extra[@]}" \
-      ./sakurawars5 --config "$W/sakurawars5.ini" --save "$W/save" --log "$W/game.log" --frames "$FRAMES" "$@" \
+      ./sakurawars5 --config "$W/sakurawars5.ini" --user-dir "$W/user" --log "$W/game.log" --frames "$FRAMES" "$@" \
       > "$W/out.log" 2>&1 )
   echo "$name: rc=$? $(grep -c . "$W/game.log") log lines"
   # only the configurations are needed: drop the compiled-shader caches (Dawn's and the driver's), tens of MB a run
-  rm -rf "$W/sakurawars5" "$W/cache" "$W/data/Sakura Wars V"/dawn_cache.db*
+  rm -rf "$W/sakurawars5" "$W/cache" "$W/user/cache"/dawn_cache.db*
 }
 
 want=("$@")
@@ -76,4 +77,4 @@ for r in "${RUNS[@]}"; do
 done
 for p in "${pids[@]}"; do wait "$p"; done
 [ -n "$WPID" ] && kill "$WPID"
-ls "$S"/*/data/"Sakura Wars V"/pipeline_cache.db
+ls "$S"/*/user/cache/pipeline_cache.db

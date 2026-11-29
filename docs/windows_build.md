@@ -83,7 +83,7 @@ Time and size: configure about 60 s the first time (Dawn fetch), a full build ab
 | `tools/ldscript_aliases.py` | the generated thunk asm starts with `.att_syntax`: clang-cl parses file-scope asm as Intel syntax by default |
 | `platform/snd/src/snd_file.cpp` | `#ifdef _WIN32`: `std::filesystem` directory scan instead of `opendir/readdir`, `_stricmp`, `_fseeki64`, `S_ISDIR` |
 | `platform/snd/src/snd_nw4r.cpp` | `#ifdef _WIN32`: `std::this_thread::sleep_for` instead of `nanosleep` |
-| `src/main/main.cpp` | `#ifdef _WIN32`: `<windows.h>`/`<process.h>` instead of `<unistd.h>`, `GetModuleFileNameA` instead of `readlink("/proc/self/exe")`, `S_ISDIR`; new env `SWV_BACKEND=d3d11\|d3d12\|vulkan\|null` (portable) |
+| `src/main/main.cpp` | `#ifdef _WIN32`: `<windows.h>`/`<process.h>` instead of `<unistd.h>`, `GetModuleFileNameA` instead of `readlink("/proc/self/exe")` (session 24: `GetModuleFileNameW`, UTF-8), `S_ISDIR`; new env `SWV_BACKEND=d3d11\|d3d12\|vulkan\|null` (portable) |
 | `tools/rvl_test/CMakeLists.txt`, `tools/rvl_test/win32_weak_stubs.c` | `/LARGEADDRESSAWARE`; a no-op `GnkDeleteArray` (ELF weak reference, COFF has none) |
 
 Everything else (`swv_rvl`'s `VirtualAlloc`, Win32 threads/timers in `os_sched.cpp`, `%APPDATA%\SakuraWarsV`
@@ -125,7 +125,7 @@ export WINEPREFIX=$PWD/wineprefix          # any fresh prefix
 # available"). A wine virtual desktop avoids that:
 wine reg add 'HKCU\Software\Wine\Explorer' /v Desktop /d Default /f
 wine reg add 'HKCU\Software\Wine\Explorer\Desktops' /v Default /d 1280x960 /f
-export SWV_SAVE_DIR='Z:\path\to\save'      # else %APPDATA%\SakuraWarsV in the prefix
+export SWV_USER_DIR='Z:\path\to\user'     # else %APPDATA%\SakuraWarsV in the prefix (SWV_SAVE_DIR: the saves only)
 cd build-win32
 script -qec "wine ./sakurawars5.exe --data /path/to/SakuraWarsVWii/DATA/files --frames 4200" /dev/null
 ```
@@ -166,7 +166,7 @@ script -qec "wine ./sakurawars5.exe --data /path/to/files --frames 9000 --screen
 | battle + story rendering | 9000 frames, exit 0; contact sheet shows the same scenes as the Linux run (logos, title, New Game, Liberty Island intro, message windows with portraits, cockpit event CGs, LIPS choice, battle tutorial with HUD) |
 | screenshots (`--screenshot`, `--screenshot-every`) | work (new portable implementation, below); frame 150/200 is byte-for-byte the Linux picture |
 | audio init | with the real driver: `[snd] audio: Speakers (PulseAudio Output), device 48000 Hz 2 ch, buffer 480 frames (driver wasapi)`. Only device open + 240 silent frames were run with it; the long run used SDL's dummy driver |
-| save data | `%APPDATA%\SakuraWarsV\savefile.dat` + `banner.bin` created (in the prefix: `drive_c/users/NAME/AppData/Roaming/SakuraWarsV`) |
+| save data | `%APPDATA%\SakuraWarsV\savefile.dat` + `banner.bin` created (in the prefix: `drive_c/users/NAME/AppData/Roaming/SakuraWarsV`; since session 24 in its `save` sub-folder) |
 | data root | `--data /unix/path`, `sakurawars5.ini` next to the exe with `data=Z:\...` while started from another directory, and the "not found" path (exit 1; dialog suppressed with `SWV_NO_DIALOG=1`) |
 | `backend=vulkan` in `sakurawars5.ini` | goes straight to Vulkan, no D3D12 attempt |
 | gamepad code path | SDL's joystick subsystem starts and the bridge reports `[input] startup: gamepads: none`; no controller was attached |
@@ -196,14 +196,19 @@ after. The `import` path was removed.
 | What | Where | Override |
 |---|---|---|
 | game data (read only) | nowhere by default in a release build (`-DSWV_DEFAULT_DATA_ROOT=`) | `--data DIR`, `SWV_DATA`, `data=DIR` in `sakurawars5.ini` (working directory, then next to the exe) |
-| save data (the Wii's NAND save: `savefile.dat`, `banner.bin`, `tmp/`) | `%APPDATA%\SakuraWarsV` (roaming profile; `platform/rvl/src/nand.cpp`) | `--save DIR`, `SWV_SAVE_DIR` |
-| aurora settings and caches (`input.json`, `imgui.ini`, `pipeline_cache.db`, `dawn_cache.db`) | `%APPDATA%\Sakura Wars V` (`SDL_GetPrefPath`) | none |
+| per-user folder (session 24: one folder, with sub-folders) | `%APPDATA%\SakuraWarsV` (roaming profile; `platform/rvl/src/nand.cpp`, `swv_user_dir`) | `--user-dir DIR`, `SWV_USER_DIR` |
+| save data (the Wii's NAND save: `savefile.dat`, `banner.bin`, `tmp/`) | `%APPDATA%\SakuraWarsV\save` | `--save DIR`, `SWV_SAVE_DIR` (the folder with `savefile.dat`) |
+| aurora's settings (`input.json`; aurora's `userPath`) | `%APPDATA%\SakuraWarsV\config` | with the per-user folder |
+| shader caches (`pipeline_cache.db`, `dawn_cache.db`, `dawn_cache_d3d12.db`, `dawn_cache_d3d11.db`; aurora's `cachePath`) | `%APPDATA%\SakuraWarsV\cache` | with the per-user folder |
 | shipped pipeline pre-warm list `initial_pipeline_cache.db` | next to the exe (aurora: `SDL_GetBasePath`) | none (`docs/gfx_bridge.md`, "Pipelines and caches") |
 | F8 screenshots | working directory (`sakurawars5_NNN.png`, never overwrites) | |
-| log file `sakurawars5.log` (and the previous run's `sakurawars5.1.log`): everything the program prints | next to `sakurawars5.ini` (an installed game: the installation folder), else `%APPDATA%\SakuraWarsV` | `--log FILE\|off`, `SWV_LOG` |
+| log file `sakurawars5.log` (and the previous run's `sakurawars5.1.log`): everything the program prints | next to `sakurawars5.ini` (an installed game: the installation folder), else `%APPDATA%\SakuraWarsV\logs` | `--log FILE\|off`, `SWV_LOG` |
+| the Windows installer's unpacked copy | `%LOCALAPPDATA%\SakuraWarsV-installer` | `--setup-clean` deletes it |
 
-Linux: `$XDG_DATA_HOME/SakuraWarsV` or `~/.local/share/SakuraWarsV` for saves, `~/.local/share/Sakura Wars V`
-for aurora's files.
+Linux: the same sub-folders in `$XDG_DATA_HOME/SakuraWarsV`, else `~/.local/share/SakuraWarsV` (caches included,
+not in `$XDG_CACHE_HOME`). The full table: `docs/options.md`, "Where the game keeps things". Before session 24
+aurora's files were in a second folder, `%APPDATA%\Sakura Wars V` (`SDL_GetPrefPath`), and the saves directly in
+`%APPDATA%\SakuraWarsV`.
 
 With no data root, the Windows exe shows a message box that says how to write `sakurawars5.ini` (started from
 Explorer, the console closes before the log line can be read).
@@ -372,8 +377,13 @@ Everything above ran under wine on Linux. Only real Windows can confirm:
    been seen there yet.
 7. **Timing**: `VIWaitForRetrace` pacing with the Windows timer resolution (`sleep_for` of 1-15 ms granularity),
    Win32 thread scheduling of the emulated Wii threads (`os_sched.cpp`), frame pacing with a compositor.
-8. **Files**: `%APPDATA%` with non-ASCII user names (paths go through the ANSI code page: `fopen`,
-   `GetModuleFileNameA`), data on other drives / long paths / read-only media, the case-insensitive directory
+8. **Files**: `%APPDATA%` with non-ASCII user names: session 24 made the per-user folder, the program's folder
+   (`sakurawars5.ini`, the log), the command line and `SWV_DATA` / `SWV_USER_DIR` / `SWV_SAVE_DIR` / `SWV_LOG`
+   UTF-8 with the wide Windows functions, checked under Wine with the profile `C:\users\Jörg桜` and folders named
+   `spiel_桜ü`, `sv_é桜`. Still in the ANSI code page: the movie and sound readers (`cri_core.cpp`,
+   `snd_nw4r.cpp` open the data files with `fopen`), so a **data folder** outside the code page is not
+   expected to work yet (the installer's default `%LOCALAPPDATA%\SakuraWarsV\DATA` contains the user name).
+   Also open: data on other drives / long paths / read-only media, the case-insensitive directory
    scan in `snd_file.cpp`, antivirus slowing the many small reads.
 9. **A clean machine**: that no DLL beyond Windows' own is needed. The import tables say so (checked by the
    packaging script), but only a Windows install without developer tools proves it.

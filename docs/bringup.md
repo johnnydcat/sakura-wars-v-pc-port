@@ -59,6 +59,7 @@ something, the later section is right. The current state of the whole game is th
 - [Session 21 — win2](#session-21--win2): the first run on real Windows: text broken with Sharp (a float -> `s8` conversion in the decomp's palette code, vectorised with saturation by the Windows compiler; not Direct3D), the window at the top left with its title bar off-screen (position 0,0 given to aurora); window placement and restore, log file `sakurawars5.log`, start-up check of the text edges, `[display]` summary lines
 - [Session 22 — pso](#session-22--pso): "black for a few seconds" on the first 3D scene on Direct3D 12: aurora skipped draws whose render pipeline was still compiling; draws now wait (per render pass, budget per frame), four compile threads, a shipped pre-warm list (`platform/gfx/pso_list.txt`, 688 configurations) compiled in the background from start-up, the pipeline-cache stamp
 - [Session 23 — vk](#session-23--vk): Vulkan the Windows default (owner's decision), then Direct3D 12, then Direct3D 11, chosen by the port (aurora-0007: the port's order, no Null fallback, adapter filter, set-up errors fail the attempt, one Dawn cache per backend); "Graphics backend" row; reasons in the log; `backend_auto_avoid=` after a device loss / crash / unfinished start; clean message and exit status 4 when nothing works
+- [Session 24 — dirs](#session-24--dirs): one per-user folder instead of two (`SakuraWarsV` with `save`, `config`, `cache`, `logs`), `--user-dir` / `SWV_USER_DIR`; file names UTF-8 with the wide Windows functions (non-ASCII user names)
 
 ## Build and run
 
@@ -3560,3 +3561,77 @@ run did not use once its warm-up is done.
   `[display] start:` line, `[gfx] pipeline warm-up done ...` (Vulkan compile time against the D3D12 numbers of
   session 22), any `[display] the game stops` line, and `backend_auto_avoid=` if it appears in `sakurawars5.ini`.
 - Direct3D 12 / 11 now only run when Vulkan cannot; to compare, `backend=d3d12` (row or ini).
+
+## Session 24 — dirs
+
+Owner's request, verbatim: "I don't want two different directories in the AppData folder (one for save data and
+one for the other game data). Instead make it so they share 1 folder, but have different sub folders to designate
+their contents. Don't worry about migrating current installs, as this isn't public yet." Run dir
+`<scratchpad>/runs_dirs` (own headless weston, a private HOME per run, a private Wine prefix). No decomp change.
+
+### Before
+
+Two per-user folders: the saves in `%APPDATA%\SakuraWarsV` (`$XDG_DATA_HOME/SakuraWarsV`, `~/.local/share/SakuraWarsV`;
+`platform/rvl/src/nand.cpp`), and aurora's `input.json` and caches (`pipeline_cache.db`, `dawn_cache*.db`) in
+`%APPDATA%\Sakura Wars V` (`SDL_GetPrefPath(nullptr, appName)`, aurora's default for `userPath` and `cachePath`).
+The log fell back to the save folder.
+
+### Now
+
+| Sub-folder of `%APPDATA%\SakuraWarsV` / `$XDG_DATA_HOME/SakuraWarsV` / `~/.local/share/SakuraWarsV` | Holds | Override |
+|---|---|---|
+| (the folder itself) | | `--user-dir DIR`, `SWV_USER_DIR` (new) |
+| `save` | `savefile.dat`, `banner.bin`, `tmp` | `--save DIR`, `SWV_SAVE_DIR` (unchanged meaning: the folder with `savefile.dat`) |
+| `config` | `input.json` (aurora's `userPath`; the port turns `imgui.ini` off) | |
+| `cache` | `pipeline_cache.db`, `dawn_cache.db`, `dawn_cache_d3d12.db`, `dawn_cache_d3d11.db` (aurora's `cachePath`) | |
+| `logs` | `sakurawars5.log` when the folder of `sakurawars5.ini` cannot be written | `--log`, `SWV_LOG` |
+
+`sakurawars5.ini`, the log and the `sakurawars5.starting` marker stay with the program, as before (there is no
+fallback for the ini: if the program's folder cannot be written the settings last for the run, as before). Linux
+caches stay in the one folder rather than `$XDG_CACHE_HOME` (the request was one folder). Table for players:
+`docs/options.md`, "Where the game keeps things".
+
+- `platform/rvl`: `swv_user_set_dir`, `swv_user_dir`, `swv_user_subdir` (`swv/rvl.h`, `nand.cpp`); the save root
+  defaults to `<user>/save`. No migration: with the default root, a `savefile.dat` directly in the per-user folder
+  and no `save` folder yet give one line, `[rvl] NAND: saves are read from .../save now; .../savefile.dat (the old
+  place) is not used: move savefile.dat and banner.bin into .../save to keep that save`. Nothing is moved.
+- `src/main/main.cpp`: `cfg.userPath` / `cfg.cachePath` = `<user>/config`, `<user>/cache`, made before
+  `aurora_initialize` (aurora `strdup`s both and joins with `/`; it creates no folder itself); `--user-dir`; log
+  fallback `<user>/logs`; a `[boot] per-user folder: ... (saves: ...)` line.
+- Non-ASCII paths on Windows: the env vars were read with `getenv` (ANSI code page: `C:\users\Jörg桜` became
+  `Jörg?`, an invalid name, so **nothing** was written: no save, no caches). The first try with `_wgetenv` gave the
+  same `?`: in a program with a narrow `main` the CRT builds its wide environment from the ANSI copy. Now
+  `GetEnvironmentVariableW` (`nand.cpp`, `src/main/pc_fs.h`), the command line from `CommandLineToArgvW`, the
+  program's folder from `GetModuleFileNameW`, and the port's file calls on the settings file, the marker and the log
+  (`fopen`/`rename`/`remove`/`_open`/`stat`) through `pc_fs.h`'s wide versions; all paths UTF-8, as in
+  `platform/rvl` and aurora. Still ANSI: the movie and sound readers (`cri_core.cpp`, `snd_nw4r.cpp`, `snd_file.cpp`)
+  on the data folder (`docs/windows_build.md`, "Not verified", item 8).
+- `swv-install`'s test run passes `--user-dir BUILD/verify-user` instead of `--save` (before, aurora's folder of the
+  player was created by it).
+- Text: the installer window (`user_dir()`, `save_dir()`; Done and Uninstall pages), `tools/package_common.sh`
+  (README "Where things are stored", options), `tools/save_unlock.py` (SAVEDIR example `.../SakuraWarsV/save`),
+  `tools/dev_runs/pso_coverage.sh` + `tools/pso_list.py` + `docs/release.md` (coverage runs now `--user-dir RUN/user`,
+  lists collected from `RUN/user/cache/pipeline_cache.db`), README.md, docs/options.md, controls.md, windows_build.md,
+  save_format.md, rvl_platform.md, platform_spec.md, aurora_build.md, gfx_bridge.md, installer.md.
+
+### Verification
+
+| What | Result |
+|---|---|
+| Linux, fresh private HOME, game copied to its own folder, `--autostart --frames 1500` | only `~/.local/share/SakuraWarsV` with `save/{savefile.dat,banner.bin,tmp}`, `config/input.json`, `cache/{pipeline_cache,dawn_cache}.db`; no `Sakura Wars V` folder; ini and log next to the program |
+| Linux, second run | warm-up 0.9 s of compile time (first run 5.6 s), slowest pipeline 3 ms (33 ms): the caches were used |
+| Linux `XDG_DATA_HOME`, `SWV_USER_DIR`, `--user-dir`, `--save`, `SWV_SAVE_DIR` + `SWV_USER_DIR` | each where it says; with `--save` / `SWV_SAVE_DIR` no `save` sub-folder is made |
+| Linux old layout (`savefile.dat` directly in the folder) | the `[rvl] NAND:` line once, a new save made in `save/`, the old file untouched |
+| Linux, program folder read-only | `[log] cannot write ...`, log in `logs/sakurawars5.log`, `[settings] cannot write ...: the settings last for this run only` |
+| `tools/save_unlock.py ~/.local/share/SakuraWarsV/save --show` (private HOME) | reads the new save |
+| Wine 11.22, prefix made with the user `Jörg桜` (`%APPDATA%` = `C:\users\Jörg桜\AppData\Roaming`), Vulkan | `C:\users\Jörg桜\AppData\Roaming\SakuraWarsV` with `save`, `config`, `cache` and the right files; nothing else in the prefix; second run 1.4 s compile time against 4.9 s |
+| Wine, program in `spiel_桜ü`, `SWV_USER_DIR=Z:\...\ud_ß桜`, `--save Z:\...\sv_é桜` | ini and log written in `spiel_桜ü`, config/cache in `ud_ß桜`, save in `sv_é桜` |
+| Wine, read-only program folder + old layout in a non-ASCII `SWV_USER_DIR` | log in `logs`, the `NAND:` line |
+| `installer/tests/selftest.py` | all passed |
+| installer window, Done page (`--selftest`, screenshots) | Linux: `Saves: ~/.local/share/SakuraWarsV/save ... Controller bindings and shader caches are next to it, in ...`; the Windows wording with `APPDATA=C:\Users\Jörg桜\...` shows the name intact |
+
+For the owner's own machine (by hand, nothing migrates): move `savefile.dat` and `banner.bin` from
+`%APPDATA%\SakuraWarsV` into `%APPDATA%\SakuraWarsV\save`, move `input.json` from `%APPDATA%\Sakura Wars V` into
+`%APPDATA%\SakuraWarsV\config` if bindings were changed, and delete `%APPDATA%\Sakura Wars V` (its caches are
+rebuilt; or move its `*.db` files into `%APPDATA%\SakuraWarsV\cache` to keep them). Linux: the same under
+`~/.local/share`.

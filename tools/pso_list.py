@@ -24,8 +24,8 @@ to one aurora version and patch set: the list carries the build's stamp (cmake/a
         proof that it is render state, not game data. Exit 1 on a malformed row or a non-matching stamp
 
 Regenerating the list (needs the game data and a build of the current tree; about 30 min, see docs/release.md):
-    tools/dev_runs/pso_coverage.sh            # runs the sequences into $SWV_RUN_DIR/pso/*/pipeline_cache.db
-    tools/pso_list.py collect platform/gfx/pso_list.txt $SWV_RUN_DIR/pso/*/data/"Sakura Wars V"/pipeline_cache.db \\
+    tools/dev_runs/pso_coverage.sh            # runs the sequences into $SWV_RUN_DIR/pso/*/user/cache/pipeline_cache.db
+    tools/pso_list.py collect platform/gfx/pso_list.txt $SWV_RUN_DIR/pso/*/user/cache/pipeline_cache.db \\
         --stamp-file build-g/pso_stamp.txt
 """
 import argparse

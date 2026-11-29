@@ -202,8 +202,14 @@ and on non-Wii threads both are no-ops. DVD synchronous reads and DVD cancel wai
 
 ## NAND, SC, HBM
 
-- NAND root: `swv_nand_set_root()` (the game's `--save DIR`), else `$SWV_SAVE_DIR`, else `$XDG_DATA_HOME/SakuraWarsV`
-  (`~/.local/share/SakuraWarsV`), `%APPDATA%\SakuraWarsV` on Windows. The title home dir
+- Per-user folder (`swv_user_dir()`, session 24): `swv_user_set_dir()` (the game's `--user-dir DIR`), else
+  `$SWV_USER_DIR`, else `$XDG_DATA_HOME/SakuraWarsV` (`~/.local/share/SakuraWarsV`), `%APPDATA%\SakuraWarsV` on
+  Windows (read with `GetEnvironmentVariableW`, kept as UTF-8). `swv_user_subdir("config" | "cache" | "logs")`
+  makes and returns a sub-folder of it (aurora's `userPath`, `cachePath`, the log fallback; `src/main/main.cpp`).
+- NAND root: `swv_nand_set_root()` (the game's `--save DIR`), else `$SWV_SAVE_DIR`, else `<per-user folder>/save`.
+  Only with the default root: if `save` does not exist yet and `savefile.dat` sits directly in the per-user folder
+  (the layout before session 24), one `[rvl] NAND:` line says that this file is not used and where to move it;
+  nothing is moved. The title home dir
   `/title/00010000/53414b45/data` is the root itself, so the game's `savefile.dat` and `banner.bin`
   keep their names; `/tmp` is `<root>/tmp` (emptied by `NANDInit`, as the Wii does at boot); other
   absolute paths go to `<root>/nand/...`.
