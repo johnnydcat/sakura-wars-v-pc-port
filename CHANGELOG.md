@@ -5,7 +5,7 @@ Release notes for players. Each release is published at
 the release text repeats the section below with the two SHA-256 values. Developer details are in
 [docs/bringup.md](docs/bringup.md) and the commit history.
 
-## Unreleased: first release
+## 1.0 (2026-11-29): first release
 
 The first public release of the PC port of *Sakura Wars: So Long, My Love* (Wii, US release). It contains nothing
 of the game: the installer builds the game on your computer from your own disc image, and asks for the Wii common
