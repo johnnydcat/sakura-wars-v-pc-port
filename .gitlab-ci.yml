@@ -1,7 +1,8 @@
-# The port's pipeline: cheap checks on every push; the two installer packages on a release's tag (published as a
+# The port's pipeline. An ordinary push runs NOTHING (the owner's choice): jobs run only for a tag or a pipeline started
+# by hand ("Run pipeline" on the web, or the API). Cheap checks; the two installer packages on a release's tag (published as a
 # GitLab release) or on a "Run pipeline" from the web (kept as job artifacts). docs/release.md says how to use it.
 #
-#   every push / merge request   checks: the Python and shell tools parse, the Wii common key is nowhere in the tree
+#   a tag, or a manual pipeline  checks: the Python and shell tools parse, the Wii common key is nowhere in the tree
 #                                (installer/keyscan.py), the installer's own tests (installer/tests/selftest.py)
 #   a release's tag              linux + windows: build the platform part from source and package it
 #                                (tools/ci_build.sh); sums: SHA256SUMS; upload: the files to the project's generic
@@ -66,12 +67,12 @@ variables:
     - pacman -Syyuu --noconfirm --needed $ARCH_PACKAGES
     - git config --global --add safe.directory '*'
 
-# ── every push: no Dawn, a few minutes ───────────────────────────────────────────────────────────────────────
+# ── a tag or a manual pipeline: no Dawn, a few minutes ───────────────────────────────────────────────────────────────────────
 checks:
   extends: .arch
   stage: check
   rules:
-    - if: $CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api" || $CI_COMMIT_TAG
+    - if: $CI_COMMIT_TAG || $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"   # never for a plain branch push
   variables:
     ARCH_PACKAGES: git clang lld llvm python zstd
   script:

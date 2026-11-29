@@ -17,6 +17,8 @@ file of the game anywhere. The same steps run on a developer's machine with `too
    `installer/pins.py` (`DECOMP_COMMIT_FULL` on the decomp's `pc-port`, `UNDUB_COMMIT_FULL` on the undub's `main`).
    When the port needs a newer decomp or undub, push that first, then change the pin in `installer/pins.py` (one line
    each) and commit that with the port.
+An ordinary push to a branch starts no pipeline at all: jobs run only for a tag or for a pipeline started by hand.
+
 2. Try it: CI/CD > Pipelines > Run pipeline (on `main`). The jobs `linux`, `windows` and `sums` build both packages
    and keep them as artifacts for 30 days (version `0.0.0+<commit>`); nothing is published.
 3. Tag: `git tag v0.1.0 && git push origin v0.1.0` (or Code > Tags > New tag). A tag that looks like a version
