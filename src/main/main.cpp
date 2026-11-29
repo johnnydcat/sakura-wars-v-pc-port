@@ -23,6 +23,11 @@
 //                         not written back unless the value is then changed in the settings screen
 //   --save DIR            save folder (as SWV_SAVE_DIR)
 //   --lang N              system language the game is told (Wii SC code; default 1 = English, as SWV_LANGUAGE)
+//   --log FILE|off        the log file (default sakurawars5.log next to the settings file, else in the save
+//                         folder; as SWV_LOG). Everything written to stderr also goes there; the previous run's
+//                         file is kept as sakurawars5.1.log
+//   --text-test PNG       write the start-up check's text test card (Original / Sharp / Outline) to PNG (as
+//                         SWV_TEXT_TEST; SWV_TEXT_TEST=off skips the check)
 //   -h, --help            print the option summary
 // Options for automated runs:
 //   --frames N            exit after N presented frames
@@ -51,7 +56,8 @@
 //                         does it (src/main/dev_cheats.cpp); with TURN, only once the stage's global turn counter
 //                         has reached TURN, so bosses and gimmicks act first. F9 arms / disarms it while playing
 //   --sequence N          DEV: New Game starts game sequence N (e.g. 2001 = first SLG battle) instead of 1010
-//   --window WxH          DEV: initial window size (default 640x480); the 4:3 picture is letterboxed/pillarboxed
+//   --window WxH          initial window size (default: from the display, see docs/options.md "Window"); the 4:3
+//                         picture is letterboxed/pillarboxed
 //   --mouse F:X,Y[:down|up|click]  DEV: mouse event at window position X,Y at frame F (default: move only)
 //   --resize F:WxH        DEV: resize the window at frame F
 //   --save-test pause|exit[:N]  DEV: open the PC settings while the game writes its N-th save of the run (default
@@ -89,6 +95,7 @@
 // DEV (not Windows): SIGUSR1 dumps the GX state of the next two presented frames (as SWV_DUMP_PRIMS does).
 #include <aurora/aurora.h>
 #include <SDL3/SDL_events.h>
+#include <SDL3/SDL_init.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_video.h>
@@ -99,9 +106,11 @@
 #include "swv/rvl.h"
 #include "swv/snd.h"
 
+#include "pc_log.h"
 #include "pc_options.h"
 #include "pc_settings.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -275,12 +284,14 @@ void shutdown_platform() {
   swvpc::save();  // the window size, and anything changed with a hotkey
   swv_cri_server_stop();
   swv_audio_shutdown();
+  std::fprintf(stderr, "[boot] exit\n");
 }
 
 [[noreturn]] void exit_now(int code) {
   shutdown_platform();
   std::fflush(stdout);
   std::fflush(stderr);
+  swvpc::log_finish();
   // No aurora_shutdown / static destructors: other Wii threads may still be parked in the scheduler and the
   // game never returns from main on the Wii. _exit avoids running destructors under their feet.
   _exit(code);
@@ -407,8 +418,12 @@ extern "C" void swv_dev_key(int scancode, int down) {
   SDL_PushEvent(&e);
 }
 namespace {
+void log_display_summary(const char* when);
 void on_present(unsigned frame) {
   dev_script_log();
+  if (frame == 120) {
+    log_display_summary("frame 120");
+  }
 #ifndef _WIN32
   if (g_dumpSignal) {
     g_dumpSignal = 0;
@@ -663,6 +678,208 @@ bool SDLCALL on_sdl_event(void*, SDL_Event* e) {
   return true;
 }
 
+// ---- log file (docs/options.md, "Log file")
+// --log FILE / SWV_LOG=FILE; "off" for none. Default: sakurawars5.log in the folder of the settings file (an
+// installed game: next to the program), or in the save folder when that one cannot be written.
+void start_log_file(const std::string& opt, const std::string& iniPath) {
+  std::string want = opt;
+  if (want.empty()) {
+    if (const char* e = std::getenv("SWV_LOG")) {
+      want = e;
+    }
+  }
+  if (want == "off" || want == "0") {
+    return;
+  }
+  if (!want.empty()) {
+    swvpc::log_start(want);
+    return;
+  }
+  const auto slash = iniPath.find_last_of("/\\");
+  std::string dir = slash == std::string::npos ? std::string(".") : iniPath.substr(0, slash);
+  char abs[4096];
+#ifdef _WIN32
+  if (_fullpath(abs, dir.c_str(), sizeof abs)) {
+    dir = abs;
+  }
+  const char* sep = "\\";
+#else
+  if (realpath(dir.c_str(), abs)) {
+    dir = abs;
+  }
+  const char* sep = "/";
+#endif
+  if (!swvpc::log_start(dir + sep + "sakurawars5.log").empty()) {
+    return;
+  }
+  const std::string user = swv_nand_root();
+#ifdef _WIN32
+  CreateDirectoryA(user.c_str(), nullptr);
+#else
+  mkdir(user.c_str(), 0755);
+#endif
+  swvpc::log_start(user + sep + "sakurawars5.log");
+}
+
+// ---- window placement (docs/options.md, "Window")
+// First start (no window= in the settings): the largest 4:3 size in steps of 160x120 that fits in 90 % of the
+// primary display's usable area (the area without task bar / panels), at least 640x480 -- 1120x840 on a
+// 1920x1080 desktop. Position: where the window was at the end of the last run (window_pos=), moved onto the
+// usable area of the display it is closest to so that the title bar is visible; else centred in the primary
+// display's usable area. Wayland does not let a program place its window: the compositor does.
+struct WindowPlan {
+  int w = 640, h = 480;
+  bool placed = false;  // x / y hold a position (else the system places the window)
+  int x = 0, y = 0;
+};
+
+WindowPlan plan_window() {
+  swvpc::Settings& s = swvpc::get();
+  WindowPlan p;
+  const bool sizeSet = s.windowW > 0 && s.windowH > 0;
+  if (sizeSet) {
+    p.w = s.windowW;
+    p.h = s.windowH;
+  }
+  // The video subsystem is started here so the displays can be asked; aurora starts it again (counted).
+  if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+    std::fprintf(stderr, "[boot] window: no display information (%s): %dx%d, placed by the system\n", SDL_GetError(),
+                 p.w, p.h);
+    s.windowW = p.w;
+    s.windowH = p.h;
+    return p;
+  }
+  const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+  SDL_Rect pub{0, 0, 0, 0};
+  if (primary == 0 || !SDL_GetDisplayUsableBounds(primary, &pub) || pub.w < 320 || pub.h < 240) {
+    if (primary == 0 || !SDL_GetDisplayBounds(primary, &pub)) {
+      pub = SDL_Rect{0, 0, 1280, 960};
+    }
+  }
+  if (!sizeSet) {
+    const int k = std::max(4, std::min(pub.w * 9 / 10 / 160, pub.h * 9 / 10 / 120));
+    p.w = 160 * k;
+    p.h = 120 * k;
+  }
+  const char* driver = SDL_GetCurrentVideoDriver();
+  const bool canPlace = driver == nullptr || std::strcmp(driver, "wayland") != 0;
+  // Room above the client area for the title bar (SDL positions are those of the client area).
+  auto title = [](SDL_DisplayID d) {
+    const float sc = d != 0 ? SDL_GetDisplayContentScale(d) : 1.f;
+    return static_cast<int>(40.f * (sc > 0.f ? sc : 1.f));
+  };
+  const char* how = "centred on the primary display";
+  SDL_Rect ub = pub;
+  SDL_DisplayID disp = primary;
+  if (canPlace && s.windowPosSet) {
+    const SDL_Rect r{s.windowX, s.windowY, p.w, p.h};
+    const SDL_DisplayID d = SDL_GetDisplayForRect(&r);  // the display holding most of it, else the closest one
+    SDL_Rect b{0, 0, 0, 0};
+    if (d != 0 && SDL_GetDisplayUsableBounds(d, &b) && b.w >= 320 && b.h >= 240) {
+      ub = b;
+      disp = d;
+      p.x = s.windowX;
+      p.y = s.windowY;
+      p.placed = true;
+      how = "where it was last";
+    }
+  }
+  const int t = title(disp);
+  // never larger than the usable area (a window remembered from a bigger display)
+  if (p.w > ub.w || p.h + t > ub.h) {
+    const int k = std::max(4, std::min(ub.w / 160, (ub.h - t) / 120));
+    p.w = std::min(p.w, std::max(640, 160 * k));
+    p.h = std::min(p.h, std::max(480, 120 * k));
+  }
+  if (p.placed) {
+    const int x0 = p.x, y0 = p.y;
+    p.x = std::max(ub.x, std::min(p.x, ub.x + ub.w - p.w));
+    p.y = std::max(ub.y + t, std::min(p.y, ub.y + ub.h - p.h));
+    if (p.x != x0 || p.y != y0) {
+      how = "where it was last, moved onto the usable area";
+    }
+  } else if (canPlace) {
+    p.x = ub.x + (ub.w - p.w) / 2;
+    p.y = ub.y + t + std::max(0, (ub.h - t - p.h) / 2);
+    p.placed = true;
+  } else {
+    how = "placed by the compositor (Wayland)";
+  }
+  std::fprintf(stderr,
+               "[boot] window: %dx%d%s, %s (%d,%d); display %u usable area %dx%d at %d,%d, scale %.2f; video driver %s\n",
+               p.w, p.h, sizeSet ? "" : " (first start: chosen from the display)", how, p.x, p.y,
+               static_cast<unsigned>(disp), ub.w, ub.h, ub.x, ub.y, disp != 0 ? SDL_GetDisplayContentScale(disp) : 0.f,
+               driver ? driver : "?");
+  // the size the window is created with is the running value (written to the file at exit like a resize)
+  s.windowW = p.w;
+  s.windowH = p.h;
+  return p;
+}
+
+// aurora's log lines, as aurora prints them, plus what the start-up summary needs from them
+std::string g_adapterName;
+void on_aurora_log(AuroraLogLevel level, const char* module, const char* message, unsigned int len) {
+  static const char* const names[] = {"debug", "info", "warning", "error", "fatal"};
+  const int li = static_cast<int>(level);
+  std::fprintf(stderr, "[%s] [%s] %.*s\n", li >= 0 && li < 5 ? names[li] : "unknown", module ? module : "",
+               static_cast<int>(len), message);
+  const std::string m(message, len);
+  if (m.rfind("Graphics adapter information", 0) == 0) {
+    const auto d = m.find("Device: ");
+    if (d != std::string::npos) {
+      g_adapterName = m.substr(d + 8, m.find('\n', d) == std::string::npos ? std::string::npos : m.find('\n', d) - d - 8);
+    }
+  }
+}
+
+const char* backend_name(AuroraBackend b) {
+  switch (b) {
+  case BACKEND_D3D11: return "Direct3D 11";
+  case BACKEND_D3D12: return "Direct3D 12";
+  case BACKEND_METAL: return "Metal";
+  case BACKEND_VULKAN: return "Vulkan";
+  case BACKEND_OPENGL: return "OpenGL";
+  case BACKEND_OPENGLES: return "OpenGL ES";
+  case BACKEND_WEBGPU: return "WebGPU";
+  case BACKEND_NULL: return "Null";
+  default: return "?";
+  }
+}
+
+AuroraBackend g_backend = BACKEND_AUTO;
+// One line with what a report about the picture needs (also at frame 120, when the window has settled and the
+// render scale has been applied, and after each change of the window's size or display mode).
+void log_display_summary(const char* when) {
+  SDL_Window* w = aurora_get_window();
+  int ww = 0, wh = 0, pw = 0, ph = 0, x = 0, y = 0;
+  float scale = 0.f;
+  bool fs = false;
+  if (w) {
+    SDL_GetWindowSize(w, &ww, &wh);
+    SDL_GetWindowSizeInPixels(w, &pw, &ph);
+    SDL_GetWindowPosition(w, &x, &y);
+    scale = SDL_GetWindowDisplayScale(w);
+    fs = (SDL_GetWindowFlags(w) & SDL_WINDOW_FULLSCREEN) != 0;
+  }
+  const AuroraWindowSize as = aurora_get_window_size();
+  const swvpc::Settings& s = swvpc::get();
+  std::fprintf(stderr,
+               "[display] %s: backend %s, adapter %s; window %dx%d (%dx%d pixels, display scale %.2f) at %d,%d, %s; "
+               "render %ux%u (setting %s), text edges %s (check: %s)\n",
+               when, backend_name(g_backend), g_adapterName.empty() ? "?" : g_adapterName.c_str(), ww, wh, pw, ph,
+               scale, x, y, fs ? "fullscreen" : "windowed", as.fb_width, as.fb_height,
+               s.renderScale < 0 ? "automatic" : (s.renderScale == 0 ? "window" : std::to_string(s.renderScale).c_str()),
+               s.textEdges ? "sharp" : "original",
+               [] {
+                 switch (swv_gfx_text_edges_check()) {
+                 case 1: return "passed";
+                 case -1: return "FAILED, drawn as original";
+                 case 2: return "skipped";
+                 default: return "pending";
+                 }
+               }());
+}
+
 void usage() {
   std::fprintf(stderr,
                "usage: sakurawars5 [--data DIR] [--config FILE] [--fullscreen | --windowed] [--window WxH] [--game-version us|undub] [--set KEY=VALUE]... [--frames N] [--screenshot F:PATH]... [--screenshot-every N:DIR[:FROM]]\n"
@@ -681,7 +898,7 @@ int main(int argc, char** argv) {
   // 2. OS: this thread becomes the Wii main thread
   swv_os_init();
 
-  std::string data, configPath;
+  std::string data, configPath, logPath;
   std::vector<std::pair<std::string, std::string>> overrides;  // settings named on the command line
   bool fast = false;
   for (int i = 1; i < argc; ++i) {
@@ -866,6 +1083,14 @@ int main(int argc, char** argv) {
       swv_sc_set_language(std::atoi(next().c_str()));
     } else if (a == "--save") {
       swv_nand_set_root(next().c_str());
+    } else if (a == "--log") {
+      logPath = next();
+    } else if (a == "--text-test") {
+#ifdef _WIN32
+      _putenv_s("SWV_TEXT_TEST", next().c_str());
+#else
+      setenv("SWV_TEXT_TEST", next().c_str(), 1);
+#endif
     } else if (a == "-h" || a == "--help") {
       usage();
       return 0;
@@ -878,6 +1103,7 @@ int main(int argc, char** argv) {
 
   // 3. settings file, then what the command line and the environment override for this run
   const std::string iniPath = swvpc::load(configPath, exe_dir());
+  start_log_file(logPath, iniPath);
   if (const char* e = std::getenv("SWV_RENDER_SCALE")) {
     swvpc::override_value("render_scale", e);
   }
@@ -901,8 +1127,9 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
-  g_windowW = static_cast<unsigned>(swvpc::get().windowW);
-  g_windowH = static_cast<unsigned>(swvpc::get().windowH);
+  const WindowPlan wplan = plan_window();
+  g_windowW = static_cast<unsigned>(wplan.w);
+  g_windowH = static_cast<unsigned>(wplan.h);
 
   // 4. data root
   if (data.empty()) {
@@ -984,6 +1211,11 @@ int main(int argc, char** argv) {
   cfg.emulateXfb = true;  // the game clears the EFB with a GXCopyTex right after GXCopyDisp
   cfg.windowWidth = g_windowW;
   cfg.windowHeight = g_windowH;
+  // aurora takes a position only when both coordinates are >= 0 (else the system places the window): a window
+  // restored onto a display left of or above the primary one is moved there right after it is created
+  cfg.windowPosX = wplan.placed && wplan.x >= 0 && wplan.y >= 0 ? wplan.x : -1;
+  cfg.windowPosY = wplan.placed && wplan.x >= 0 && wplan.y >= 0 ? wplan.y : -1;
+  cfg.logCallback = on_aurora_log;
   cfg.logLevel = LOG_INFO;
   cfg.gxProcessingMode = GX_PROCESSING_THREAD;
   cfg.mem1Size = 0;  // MEM1/MEM2 are ours, at the Wii addresses
@@ -994,7 +1226,12 @@ int main(int argc, char** argv) {
                info.windowSize.height);
   if (info.window) {
     SDL_SetWindowTitle(info.window, "Sakura Wars V: So Long, My Love");
+    if (wplan.placed && (wplan.x < 0 || wplan.y < 0)) {
+      SDL_SetWindowPosition(info.window, wplan.x, wplan.y);
+    }
   }
+  g_backend = info.backend;
+  log_display_summary("start");
 
   if (info.window) {
     SDL_AddEventWatch(on_sdl_event, nullptr);

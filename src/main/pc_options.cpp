@@ -25,6 +25,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 extern "C" int gGnkSequenceId;  // the game's current sequence (title and menus are below 1000)
@@ -82,7 +83,8 @@ const Row kRows[R_COUNT] = {
      "thin outline around some glows."},
     {nullptr, "Text edges", CHOICE, R_TEXT,
      "Above 1x. Sharp: the game's text and its outline keep crisp edges at any resolution. Original: the font is "
-     "magnified with the soft edges of the Wii's filtering."},
+     "magnified with the soft edges of the Wii's filtering. Sharp is checked at every start; if the check fails, "
+     "the text is drawn as Original (see sakurawars5.log)."},
     {nullptr, "VSync", CHOICE, R_VSYNC,
      "Off: the game paces itself at 59.94 frames per second. On: frames are also synchronised with the display."},
     {"Volume", "Master", SLIDER, R_MASTER, "Everything. 100 % is the game's original level."},
@@ -158,6 +160,21 @@ void track_window_size() {
         touch(F_WINDOW);
       }
     }
+    // where the window is, for the next start (docs/options.md, "Window"). Wayland does not tell a window its
+    // position (SDL reports 0,0 there), so nothing is recorded there.
+    static const bool positions = [] {
+      const char* d = SDL_GetCurrentVideoDriver();
+      return d == nullptr || std::strcmp(d, "wayland") != 0;
+    }();
+    int x = 0, y = 0;
+    if (positions && SDL_GetWindowPosition(w, &x, &y) && (!s.windowPosSet || x != s.windowX || y != s.windowY)) {
+      s.windowX = x;
+      s.windowY = y;
+      s.windowPosSet = true;
+      if (!overridden(F_WINDOW_POS)) {
+        touch(F_WINDOW_POS);
+      }
+    }
   }
 }
 
@@ -208,7 +225,8 @@ std::string choice_text(int id) {
     std::snprintf(b, sizeof b, "%dx  (%dx%d)", s.renderScale, 640 * s.renderScale, 480 * s.renderScale);
     return b;
   case R_GLOW: return s.softGlow ? "Soft" : "As on the Wii";
-  case R_TEXT: return s.textEdges ? "Sharp" : "Original";
+  case R_TEXT:  // the start-up check (docs/options.md) failed: the text is drawn as Original whatever the setting
+    return s.textEdges ? (swv_gfx_text_edges_check() < 0 ? "Sharp (failed check: Original)" : "Sharp") : "Original";
   case R_VSYNC: return s.vsync ? "On" : "Off";
   case R_MAPWALK: return s.mapWalkFree ? "Free (360\xc2\xb0)" : "Original (Wii)";
   case R_VERSION:
@@ -782,6 +800,9 @@ int ui_frame() {
   }
   ImGuiContext* ctx = ImGui::GetCurrentContext();
   if (!g_enabled || ctx == nullptr || !ctx->WithinFrameScope) {
+    if (!g_open) {
+      track_window_size();  // the window is remembered also without the screen (Null backend)
+    }
     g_reqToggle = false;
     g_reqClose = false;
     return g_open ? 1 : 0;

@@ -63,6 +63,11 @@ void swv_gfx_set_text_edges(int on);
 void swv_gfx_glyph_texture(const void *data, unsigned int bytes);
 int swv_gfx_text_edges_active(void);
 void swv_gfx_text_outline(int outline);
+/* The start-up check of the sharp text edges (text_test.cpp, docs/gfx_bridge.md): a test card drawn through the
+ * same shader path inside the game's first GXInit and read back a few frames later. 1 = passed, 0 = pending or not
+ * run, -1 = failed (text is drawn as Original for this run, whatever the setting), 2 = skipped (SWV_TEXT_TEST=off).
+ * SWV_TEXT_TEST=PATH.png writes the card (Original / Sharp / Outline at 4.5x and 1.5x). */
+int swv_gfx_text_edges_check(void);
 
 /* Input for the host's UI. swv_input_poll: reads the emulated Wii Remote of channel 0 the way the game does
  * (keyboard, mouse, gamepad and injected input merged) and returns its held buttons (WPAD_BUTTON_* bits); the

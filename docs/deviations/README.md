@@ -253,6 +253,12 @@ changed (identical frames). Implemented in `platform/gfx/src/gx_texobj.cpp`, aur
 Sharp / Original", `text_edges=` in `sakurawars5.ini`); the environment variable wins over the file.
 Details: `docs/gfx_bridge.md`, "Textures: text edges".
 
+Since session 21 the sharp edge is checked at every start with a test card drawn through the same shader; if the
+check fails, or if the font's palette would make sharp text vanish, the text is drawn as Original for that run
+and the log says why ([options.md](../options.md), "Start-up check of the text edges"). The same session fixed the
+Windows build's font palette (its alpha stopped at half: the text was faint with Original and broken with Sharp),
+which was a compiler difference in the port, not a deviation.
+
 ## 12. Free walking on the maps (`SWV_MAP_WALK`)
 
 **Original:** on the free-movement maps (the theatre, the city, "The Free & Easy Day in N.Y.") the host walks

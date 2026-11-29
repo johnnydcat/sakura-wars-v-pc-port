@@ -157,11 +157,13 @@ asked for. Sources: `src/main/main.cpp` (options, hotkeys), `src/main/dev_cheats
 | `--data DIR` | data root: the disc's `files` directory (the one that contains `DISK1`). Order: `--data`, `SWV_DATA`, `data=` in `sakurawars5.ini` (working directory, then next to the executable), the build's default |
 | `--save DIR` | save folder (default: `%APPDATA%\SakuraWarsV` on Windows; `$XDG_DATA_HOME/SakuraWarsV`, else `~/.local/share/SakuraWarsV` on Linux) |
 | `--config FILE` | settings file to read and write instead of `sakurawars5.ini` |
-| `--window WxH` | window size for this run (default: the size it had last time, at first 640x480); the 4:3 picture is letterboxed / pillarboxed |
+| `--window WxH` | window size for this run (default: the size it had last time; at the first start the largest 4:3 size in 160x120 steps that fits 90 % of the desktop's usable area, [options.md](options.md) "Window"); the 4:3 picture is letterboxed / pillarboxed |
 | `--fullscreen`, `--windowed` | display mode for this run |
 | `--game-version us\|undub` | which installed game version to use for this run ([options.md](options.md)); ignored with a log line if that version is not installed |
 | `--set KEY=VALUE` | any setting of `sakurawars5.ini` for this run (keys: [options.md](options.md), "Where the settings are kept"); repeatable. Like the three options above it does not change the file |
 | `--lang N` | system language the game is told (the Wii's setting; default 1 = English) |
+| `--log FILE\|off` | the log file (default `sakurawars5.log` next to `sakurawars5.ini`, else in the save folder; the previous run's is kept as `sakurawars5.1.log`). `off`: none. [options.md](options.md), "Log file" |
+| `--text-test PNG` | also save the start-up check's text test card (Original / Sharp / Outline) as PNG ([options.md](options.md), "Start-up check of the text edges") |
 | `-h`, `--help` | print the option summary |
 | `--null` | dev: Dawn's Null backend, nothing is drawn (a window system is still needed; no hotkeys, no screenshots) |
 | `--fast` | dev: no frame limiter |
@@ -189,7 +191,8 @@ asked for. Sources: `src/main/main.cpp` (options, hotkeys), `src/main/dev_cheats
 `sakurawars5.ini` (working directory, then next to the executable; `--config FILE` names another): `data=DIR`,
 `backend=d3d11|d3d12|vulkan`, the lines the installer writes about the installed data (`data_version=`,
 `overlay=`), and the PC settings (`fullscreen`, `window`, `render_scale`, `soft_glow`, `text_edges`, `vsync`,
-`volume_master`, `volume_voice`, `volume_music`, `volume_sfx`, `volume_movie`, `stick_deadzone`, `map_walk`, `game_version`), which the
+`volume_master`, `volume_voice`, `volume_music`, `volume_sfx`, `volume_movie`, `stick_deadzone`, `map_walk`, `game_version`,
+`window_pos`), which the
 game writes itself when they are changed in the PC settings screen. Keys, values and precedence: [options.md](options.md).
 
 ### Hotkeys
@@ -225,6 +228,9 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 | `SWV_WPAD_DEVICE=core\|nunchuk\|classic` | force the emulated device (default: Wii Remote + Nunchuk) |
 | `SWV_LANGUAGE=N` | system language the game is told (default 1 = English); `--lang N` is the same |
 | `SWV_SOUND_MODE=N` | system sound setting the game is told (0 mono, 1 stereo, 2 surround; default 1) |
+| `SWV_LOG=FILE\|off` | as `--log` |
+| `SWV_TEXT_TEST=PNG\|off` | as `--text-test`; `off` skips the start-up check of the sharp text edges (Sharp is then used unchecked) |
+| `AURORA_DUMP_WGSL=DIR` | dev: every shader aurora generates is written to `DIR/gx_HASH.wgsl` (`gx_HASH_edgesN.wgsl` for text-edge shaders), for offline translation with Tint (`docs/gfx_bridge.md`) |
 | `SWV_NO_DIALOG=1` | Windows: no message box when the game data is not found (scripted runs) |
 | `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` | SDL's own: gamepad input also while the window has no focus |
 | `SWV_TRACE=gx,input,audio` | dev: trace channels on the terminal (`all` = every channel): `gx` a draw summary every 120 frames, every build / refresh of stitched picture tiles, every piece of a picture drawn without a stitched copy (`stitch fallback`) and the sprite-edge counts (with the check that no stitched copy is drawn in 3D), `input` every change of the emulated remote, `audio` the output peak level per second |

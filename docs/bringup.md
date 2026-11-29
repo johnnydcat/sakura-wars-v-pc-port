@@ -56,6 +56,7 @@ something, the later section is right. The current state of the whole game is th
 - [Session 18 — gui](#session-18--gui): the installer's window (tkinter wizard around `swv-install --porcelain`), the undub made from the PS2 discs into the overlay (= the image's overlay, file for file), added later or removed; Python bundled per platform
 - [Session 19 — walk](#session-19--walk): "free movement is locked to 8 directions": the Wii walks the same way (the game's own per-axis dead zone), no port bug; Dolphin and PC tables, the walk probe; then (owner's decision) the "Map walking: Free" setting, default on (deviation 12), and a round Standard stick dead zone
 - [Session 20 — release](#session-20--release): the Windows installer as one program (own self-extracting launcher), the release pipeline (`.gitlab-ci.yml`, `tools/ci_build.sh`), packaging from a clean clone without any game file (placeholder asset includes), static SDL 3 on Linux, version stamps
+- [Session 21 — win2](#session-21--win2): the first run on real Windows: text broken with Sharp (a float -> `s8` conversion in the decomp's palette code, vectorised with saturation by the Windows compiler; not Direct3D), the window at the top left with its title bar off-screen (position 0,0 given to aurora); window placement and restore, log file `sakurawars5.log`, start-up check of the text edges, `[display]` summary lines
 
 ## Build and run
 
@@ -3299,3 +3300,99 @@ and "make it so that the installer will build in the repo on a pipeline to creat
   shell the program believes it has a console of its own and asks for Enter at the end of a command-line run.
 - Not exercised: a GitLab runner (images, caches, job token, upload, release), xwin's licence step, real Windows
   (SmartScreen, antivirus, the console when double-clicked), a non-ASCII user profile folder, another distribution.
+
+## Session 21 — win2
+
+Two reports from the owner's first run on real Windows (installer package of session 20): "it has some issues with
+sharp text" (two screenshots: message window and movie subtitle as faint broken fragments), and "the window is
+stuck in the top left, and I can't move the window (can't even see the taskbar). The window being in the top left
+is also something in Linux". Answers to the lead's questions: "Text edges: Original" fixes the text; display
+scaling 100 %, 1920x1080; no title bar, the black area is only the 640x480 picture. Later request: a log file on
+Linux too. Run dir `<scratchpad>/runs_win2` (own headless weston for Linux runs, a second weston with `--debug` for
+screenshots of a Wine virtual desktop, Xvfb + IceWM for window placement, a private Wine prefix). Decomp: one
+change under `TARGET_PC`, `main.dol` SHA-1 unchanged (`bcac2ab2…`).
+
+### A. The text: a compiler difference, not the shader
+
+- **Not reproduced on Linux at first** (3x, 6x, 2x, a 640x480 window at 6x): fine. So the D3D path was suspected
+  (the lead's candidate 1). Dawn's `tint` was built from the Dawn tree of the build (scratch dir, target `tint`),
+  aurora got a dev dump of its generated shaders (`AURORA_DUMP_WGSL`, aurora-0005), and the two text shaders were
+  translated to FXC-HLSL, DXC-HLSL and SPIR-V: all valid, derivatives at the top level, nothing suspicious. The
+  shader was nevertheless rewritten to take no derivative of a sampled value (the alpha and its gradient from the
+  four texels of the bilinear footprint, only the texture coordinate differentiated): same output on Vulkan
+  (6x / 3x crops of a subtitle and a message line, at most a few levels on edge pixels), and a start-up check was
+  added (below).
+- **Reproduced under Wine with the Windows build on Vulkan**: at 2x (1280x960 window) and at 6x the message text
+  was exactly the owner's picture, and "Original" was visibly lighter than on Linux. So: not Direct3D, but the
+  Windows build. The shaders dumped under Wine were byte-identical to Linux's; the font texture
+  (`SWV_DUMP_TEX`) was identical; the alpha TLUT (`SWV_DUMP_PRIMS`) was not: Linux `00ff 0fff ... 75ff 87ff 97ff
+  ... edff ffff`, Windows `... 75ff 7fff 7fff ...`. The palette source (`gHyFontPalettes`, printed from both builds)
+  was identical. A print in decomp `HyPaletteUnit_SetColors` showed the loop itself producing 0x7F: it converts
+  the PS2 alpha (0x80 = opaque) with `(s8)(255 * a / 128)`, undefined in C for 128..255. The Linux build (and the
+  Wii: `fctiwz` + `stb`) keep the low byte; clang-cl vectorised the loop with `cvttps2dq` / `packssdw` /
+  `packsswb`, which saturate to 127. The font's alpha thus reached only 0.5: Original drew the text at half
+  strength, and Sharp, which puts the edge at alpha 0.5, drew only the few spots above it.
+- **Fix**: decomp `src/auto/text_8036C1D8.cpp`, `TARGET_PC`: `(u8)(s32)(...)`. Under Wine at 6x the message line
+  is then as dark and as crisp as on Linux with Sharp, and Original matches Linux's Original
+  (`wine/f6s_msg.png`, `wine/f6o_msg.png`). A scan of all Windows game objects for vectorised float -> 8/16-bit
+  conversions found eight other functions, all exact for in-range values (list in `docs/gfx_bridge.md`).
+- **Guards**: (1) the start-up check (`platform/gfx/src/text_test.cpp`): a test card drawn offscreen inside the
+  game's first `GXInit` through the same shader, read back and compared; failure or no result: Original for the run.
+  Verified to fail and fall back with a deliberately broken shader (checkerboard holes: `sharp wrong 9499`), and to
+  pass on Linux and under Wine. It tests the shader, not the game's palette, so it would not have caught this bug;
+  (2) the palette guard in `gx_texobj.cpp`: a glyph texture whose IA8 palette does not reach alpha 0xC0 is drawn
+  without the edge. Verified with the unfixed decomp under Wine: `the font palette in TLUT 1 reaches alpha 0x7f
+  only: drawn as Original`, text faint but whole. (3) The PC settings row shows "Sharp (failed check: Original)"
+  after a failed check.
+
+### B. The window
+
+- **Cause** (proved): `main.cpp` built `AuroraConfig cfg{}` and never set `windowPosX/Y`, so aurora created the
+  window at 0,0 (it treats only negative values as "let the system place it"). SDL positions are those of the client
+  area: on Windows the title bar was above the screen and the window could not be grabbed; on X11 the window manager
+  honoured the program position (IceWM, `place/old.png`: the frame's title bar off the top). The default size was
+  640x480.
+- **Fix** (`src/main/main.cpp` `plan_window`, `pc_settings.*`, `pc_options.cpp`): SDL's video subsystem is started
+  before aurora so the displays can be asked; first start: the largest 4:3 size in 160x120 steps within 90 % of the
+  primary display's usable area, centred there; later starts: `window=` and the new `window_pos=` (recorded each
+  frame while windowed and not maximised; not on Wayland), moved onto the usable area of the nearest display so that
+  the title bar is visible and nothing is under the task bar, shrunk if larger than that area. Negative positions
+  (a display left of the primary) are applied right after creation. Log line `[boot] window: ...`.
+- **Tests**: Xvfb 1920x1080 + IceWM (task bar 37 px; `--null`): first start 1120x840 centred at 400,121 with
+  title bar, task bar visible; second start restored at the same place; `window_pos=-500,2000` moved to 0,203;
+  `window=3000x2000` shrunk to 1280x960. Weston (whose X window manager places windows itself): 1280x960, placed by
+  weston. Wine virtual desktop 1920x1080, Windows build, Vulkan: first start 1280x960 centred at 320,80 with its
+  caption, restored at the next start; at 150 % (`LogPixels` 144) the display scale is reported 1.50, the window
+  is 1280x960 pixels with a larger caption and the picture fills it (`wine/w5_a_small.png`, `wine/w6_a_small.png`,
+  final build `wine/fin_desk_small.png`).
+
+### Logs
+
+- `sakurawars5.log` (`src/main/pc_log.cpp`): stdout and stderr through one pipe into the original stream and the
+  file, in order; the previous run's as `sakurawars5.1.log`; 64 MB cap; crash signals / unhandled exceptions drain
+  the pipe first (`kill -SEGV`: the file ends with `[log] fatal signal 11`). Next to `sakurawars5.ini`, else in the
+  save folder; `--log FILE|off`, `SWV_LOG`. On Windows stdout and stderr are made unbuffered (the CRT buffers both
+  fully when they are not a console: the first Windows test had 117 game lines before the first stderr line).
+- `[display]` lines at start and at frame 120: backend, adapter (from aurora's log, now routed through a log callback
+  that prints the same lines), window size in window units and pixels, display scale, position, fullscreen, render
+  size and setting, text edges and the check's result.
+
+### Verification
+
+- 640x480 unchanged: frames 3000 and 5650 at 1x, Sharp and Original, pixel-identical to the build before (a second
+  run of the old build differs in the same movie frame by the same few levels; the star icon animates).
+- Sharp / Original at 6x against the build before: text identical within edge levels (Sharp) and identical
+  (Original); only the rotating star differs.
+- Three game instances started at once from this session's run script lost their screenshots and parts of their
+  logs (files empty or cut, exit status 0); the build from before the session does the same in that test, and one
+  instance at a time never did. Not investigated further (the run script / display, not the port); the comparison
+  runs above were made one at a time.
+
+### Open / for the owner
+
+- Which backend real Windows picks (D3D12 first, then D3D11 / Vulkan) and whether the Direct3D path draws the text
+  edge right: the start-up check answers this in the log (`start-up check passed` / `FAILED`) and `--text-test
+  card.png` saves the card.
+- `sakurawars5.exe` is still a console program (a console window opens when started from the start menu).
+- New decomp pin needed in `installer/pins.py` for the palette fix to reach installed games.
+

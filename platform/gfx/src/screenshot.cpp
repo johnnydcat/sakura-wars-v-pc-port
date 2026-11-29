@@ -78,6 +78,17 @@ void write_png_async(std::vector<std::string> paths, std::unique_ptr<u8[]> rgba,
 }
 } // namespace
 
+// An RGBA8 picture as an RGB PNG, written now (the start-up text check's card, text_test.cpp).
+bool shot_write_png(const char* path, const u8* rgba, u32 w, u32 h) {
+  std::vector<u8> rgb(static_cast<size_t>(w) * h * 3);
+  for (size_t i = 0, n = static_cast<size_t>(w) * h; i < n; ++i) {
+    rgb[i * 3 + 0] = rgba[i * 4 + 0];
+    rgb[i * 3 + 1] = rgba[i * 4 + 1];
+    rgb[i * 3 + 2] = rgba[i * 4 + 2];
+  }
+  return stbi_write_png(path, static_cast<int>(w), static_cast<int>(h), 3, rgb.data(), static_cast<int>(w * 3)) != 0;
+}
+
 // GXCopyDisp (and VISetBlack's black frame): the EFB now holds the picture that will be presented.
 void shot_capture() {
   if (s_requests.empty() && !s_capturedThisFrame) {

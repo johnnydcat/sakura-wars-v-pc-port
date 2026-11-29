@@ -55,6 +55,15 @@ extern "C" void swv_gfx_get_stats(SwvGfxStats* out) {
 SWV_GAME(GXFifoObj*, GXInit, (void* base, u32 size)) {
   set_gx_thread();
   vtx_init();
+  static bool s_textTestDone = false;
+  if (!s_textTestDone) {
+    // the start-up check of the text-edge shader (text_test.cpp) draws its card between a GXInit and the game's
+    // own: everything it set is back at the GXInit defaults before the game draws
+    s_textTestDone = true;
+    GXInit(base, size);
+    text_test_draw();
+    vtx_init();
+  }
   return GXInit(base, size);
 }
 PASS(void, GXDrawDone, (void), ())

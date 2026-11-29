@@ -27,7 +27,7 @@ bool g_saveFailed = false;
 
 const char* const kKeys[] = {"fullscreen", "window",       "render_scale", "soft_glow",   "vsync",        "volume_master",
                              "volume_voice", "volume_music", "volume_sfx",  "volume_movie", "game_version",
-                             "stick_deadzone", "text_edges",  "map_walk"};
+                             "stick_deadzone", "text_edges",  "map_walk",    "window_pos"};
 
 int clamp_pct(int v) { return v < 0 ? 0 : (v > 100 ? 100 : v); }
 
@@ -71,6 +71,16 @@ int set_field(Settings& s, const std::string& key, const std::string& v) {
     s.windowW = w;
     s.windowH = h;
     return F_WINDOW;
+  }
+  if (key == "window_pos") {
+    int x = 0, y = 0;
+    if (std::sscanf(v.c_str(), "%d,%d", &x, &y) != 2 || x < -32768 || y < -32768 || x > 32767 || y > 32767) {
+      return -1;
+    }
+    s.windowX = x;
+    s.windowY = y;
+    s.windowPosSet = true;
+    return F_WINDOW_POS;
   }
   if (key == "render_scale") {
     if (v == "auto") {
@@ -135,7 +145,16 @@ std::string field_text(const Settings& s, Field f) {
   switch (f) {
   case F_FULLSCREEN: return s.fullscreen ? "1" : "0";
   case F_WINDOW:
+    if (s.windowW <= 0 || s.windowH <= 0) {
+      return "";
+    }
     std::snprintf(b, sizeof b, "%dx%d", s.windowW, s.windowH);
+    return b;
+  case F_WINDOW_POS:
+    if (!s.windowPosSet) {
+      return "";
+    }
+    std::snprintf(b, sizeof b, "%d,%d", s.windowX, s.windowY);
     return b;
   case F_RENDER_SCALE:
     if (s.renderScale < 0) {
@@ -332,6 +351,10 @@ bool save() {
       set_field(out, k, field_text(g_file, static_cast<Field>(f)));
       if (f == F_GAME_VERSION) {
         out.gameVersion = g_file.gameVersion;
+      }
+      if (f == F_WINDOW) {  // the file may have had none (its text is then empty and set_field did nothing)
+        out.windowW = g_file.windowW;
+        out.windowH = g_file.windowH;
       }
     }
   }

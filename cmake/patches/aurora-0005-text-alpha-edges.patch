@@ -115,10 +115,19 @@ index 257f127..32e3cea 100644
    std::array<TevSwap, MaxTevSwap> tevSwapTable;
    std::array<TevStage, MaxTevStages> tevStages;
 diff --git a/lib/gx/shader.cpp b/lib/gx/shader.cpp
-index 2d10095..9799a1c 100644
+index 2d10095..26fd21b 100644
 --- a/lib/gx/shader.cpp
 +++ b/lib/gx/shader.cpp
-@@ -1485,9 +1485,40 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
+@@ -10,6 +10,8 @@
+ #include <dolphin/gx/GXEnum.h>
+ 
+ #include <absl/container/flat_hash_set.h>
++#include <cstdio>
++#include <cstdlib>
+ #include <mutex>
+ #include <string_view>
+ #include <utility>
+@@ -1485,9 +1487,69 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
        // No indirect texturing
        uvIn = fmt::format("tex{0}_uv", underlying(stage.texCoordId));
      }
@@ -139,24 +148,71 @@ index 2d10095..9799a1c 100644
 +    if (edgeMode == 0) {
 +      continue;
 +    }
-+    if (edgeMode == 2) {
-+      // outline copies: the shape widened by half a texel, the maximum of eight samples round the point
-+      fragmentFnPre += fmt::format(
-+          "\n    for (var ae_k = 0; ae_k < 8; ae_k++) {{"
-+          "\n        let ae_r = f32(ae_k) * 0.7853982;"
-+          "\n        sampled{0}.a = max(sampled{0}.a, textureSampleLevel(tex{1}, tex{1}_samp, {2} + 0.5 * "
-+          "vec2f(cos(ae_r), sin(ae_r)) / ubuf.tex{1}_size_bias.xy, 0.0).a);"
-+          "\n    }}",
-+          i, sampledMap, uvIn);
-+    }
-+    // the filtered alpha is a coverage ramp: its crossing of 0.5 becomes an edge one output pixel wide (the length
-+    // of the alpha's screen-space gradient), so a magnified edge stays sharp
++    // The filtered alpha is a coverage ramp: its crossing of 0.5 becomes an edge one output pixel wide, so a
++    // magnified edge stays sharp: a = clamp((a - 0.5) / |grad a| + 0.5, 0, 1) with the screen-space gradient of the
++    // alpha. The alpha and its gradient are computed here from the four texels of the bilinear footprint (exact
++    // bilinear and its derivative in texel space), and only the texture coordinate is differentiated in screen space
++    // (an interpolated input, at the top level: no derivative of a sampled value, no dependence on how a backend
++    // treats helper invocations or fine derivatives of texture results). Mode 2 (outline copies) first widens the
++    // shape by half a texel: the largest of the alpha at the point and at eight points round it, with that point's
++    // gradient.
++    const auto bilinear = [&](std::string_view v, std::string_view at) {
++      return fmt::format(
++          "\n        let {0}_q = {1} - 0.5;"
++          "\n        let {0}_i = floor({0}_q);"
++          "\n        let {0}_f = {0}_q - {0}_i;"
++          "\n        let {0}_c = ({0}_i + 0.5) / ae_sz;"
++          "\n        let {0}_00 = textureSampleLevel(tex{2}, tex{2}_samp, {0}_c, 0.0).a;"
++          "\n        let {0}_10 = textureSampleLevel(tex{2}, tex{2}_samp, {0}_c + vec2f(1.0 / ae_sz.x, 0.0), 0.0).a;"
++          "\n        let {0}_01 = textureSampleLevel(tex{2}, tex{2}_samp, {0}_c + vec2f(0.0, 1.0 / ae_sz.y), 0.0).a;"
++          "\n        let {0}_11 = textureSampleLevel(tex{2}, tex{2}_samp, {0}_c + 1.0 / ae_sz, 0.0).a;"
++          "\n        let {0}_t = mix({0}_00, {0}_10, {0}_f.x);"
++          "\n        let {0}_b = mix({0}_01, {0}_11, {0}_f.x);"
++          "\n        let {0} = vec3f(mix({0}_t, {0}_b, {0}_f.y), mix({0}_10 - {0}_00, {0}_11 - {0}_01, {0}_f.y), "
++          "{0}_b - {0}_t);",
++          v, at, sampledMap);
++    };
 +    fragmentFnPre += fmt::format(
 +        "\n    {{"
-+        "\n        let ae_g = length(vec2f(dpdxFine(sampled{0}.a), dpdyFine(sampled{0}.a)));"
-+        "\n        sampled{0}.a = clamp((sampled{0}.a - 0.5) / max(ae_g, 1e-4) + 0.5, 0.0, 1.0);"
++        "\n        let ae_sz = ubuf.tex{1}_size_bias.xy;"
++        "\n        let ae_p = {2} * ae_sz;"
++        "\n        let ae_dx = dpdx(ae_p);"
++        "\n        let ae_dy = dpdy(ae_p);",
++        i, sampledMap, uvIn);
++    if (edgeMode == 2) {
++      fragmentFnPre += "\n        var ae_v: vec3f;";
++      fragmentFnPre += "\n        {" + bilinear("ae_m", "ae_p") + "\n        ae_v = ae_m;\n        }";
++      fragmentFnPre += "\n        for (var ae_k = 0; ae_k < 8; ae_k++) {"
++                       "\n        let ae_r = f32(ae_k) * 0.7853982;" +
++                       bilinear("ae_s", "ae_p + 0.5 * vec2f(cos(ae_r), sin(ae_r))") +
++                       "\n        if (ae_s.x > ae_v.x) { ae_v = ae_s; }"
++                       "\n        }";
++    } else {
++      fragmentFnPre += bilinear("ae_v", "ae_p");
++    }
++    fragmentFnPre += fmt::format(
++        "\n        let ae_g = length(vec2f(dot(ae_v.yz, ae_dx), dot(ae_v.yz, ae_dy)));"
++        "\n        sampled{0}.a = clamp((ae_v.x - 0.5) / max(ae_g, 1e-4) + 0.5, 0.0, 1.0);"
 +        "\n    }}",
 +        i);
    }
    if (info.usesPTTexMtx.any()) {
      uniBufAttrs += fmt::format("\n    postmtx: array<mat3x4f, {}>,", MaxPTTexMtx);
+@@ -2014,6 +2076,17 @@ fn fs_main(in: VertexOutput) -> {10} {{{6}{5}{11}
+   if (EnableDebugPrints) {
+     Log.info("Generated shader (hash {:x}): {}", hash, shaderSource);
+   }
++  // AURORA_DUMP_WGSL=DIR (port addition, dev): every generated shader as DIR/gx_HASH.wgsl, those with a text-edge
++  // treatment (GX_AURORA_SET_TEX_ALPHA_EDGES) as DIR/gx_HASH_edgesN.wgsl, for offline translation (tint)
++  if (const char* dir = std::getenv("AURORA_DUMP_WGSL"); dir != nullptr && *dir != 0) {
++    const auto path = config.texAlphaEdgeMode != 0
++                          ? fmt::format("{}/gx_{:016x}_edges{}.wgsl", dir, hash, unsigned{config.texAlphaEdgeMode})
++                          : fmt::format("{}/gx_{:016x}.wgsl", dir, hash);
++    if (FILE* f = std::fopen(path.c_str(), "wb")) {
++      std::fwrite(shaderSource.data(), 1, shaderSource.size(), f);
++      std::fclose(f);
++    }
++  }
+ 
+   return shaderSource;
+ }

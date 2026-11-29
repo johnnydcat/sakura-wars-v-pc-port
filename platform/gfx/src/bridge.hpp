@@ -93,6 +93,12 @@ void clamp_audit_prim(u8 prim, u32 n, bool inDL, bool indexed);  // SWV_TRACE=gx
 // screenshot.cpp
 void shot_capture();             // the EFB holds the frame about to be presented (GXCopyDisp): serve requests
 void shot_frame_presented();     // once per presented frame: collect finished readbacks, write the PNGs
+bool shot_write_png(const char* path, const u8* rgba, u32 w, u32 h);  // RGBA8 -> RGB PNG, synchronous
+
+// text_test.cpp: start-up check of the text-edge shader (docs/gfx_bridge.md, "Textures: text edges")
+void text_test_draw();           // inside the game's GXInit (frame open): draws the test card offscreen
+void text_test_poll();           // once per presented frame: evaluates the readback when it arrives
+bool text_test_blocks_sharp();   // true while the check is pending, or when it failed: draw text as Original
 
 // vi.cpp
 bool on_gx_thread();

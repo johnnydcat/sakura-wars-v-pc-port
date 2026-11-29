@@ -73,6 +73,7 @@ add_library(swv_gfx STATIC
   src/mtx.cpp
   src/input.cpp
   src/screenshot.cpp
+  src/text_test.cpp
   src/stitch.cpp
   src/sprite_clamp.cpp
   "${_names_h}")

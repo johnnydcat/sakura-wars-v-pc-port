@@ -319,10 +319,17 @@ the font textures gets a sharp edge:
 * **The shader.** aurora copies the mask, restricted to the maps the TEV stages of the draw use, into the shader
   configuration (`ShaderConfig::texAlphaEdgeMask` / `texAlphaEdgeMode`, two former padding fields: every other
   configuration, and so every other shader and pipeline, is as before). For a flagged map, after the
-  ordinary filtered sample, `a = clamp((a - 0.5) / |grad a| + 0.5, 0, 1)` with the screen-space gradient
-  (`dpdxFine`, `dpdyFine`): the 0.5 crossing of the bilinear ramp becomes an edge one output pixel wide, wherever
-  the ramp is. Colour channels are untouched, and an alpha that is flat (the TLUT-0 sample, whose alpha is 1, the
-  inside of a glyph) stays what it was.
+  ordinary filtered sample, `a = clamp((a - 0.5) / |grad a| + 0.5, 0, 1)` with the screen-space gradient of the
+  filtered alpha: the 0.5 crossing of the bilinear ramp becomes an edge one output pixel wide, wherever the ramp is.
+  Colour channels are untouched, and an alpha that is flat (the TLUT-0 sample, whose alpha is 1, the inside of a
+  glyph) stays what it was. Since session 21 the alpha and its gradient are computed from the four texels of the
+  bilinear footprint (`textureSampleLevel` at their centres: the exact bilinear value and its derivative in texel
+  space), and only the texture coordinate is differentiated in screen space (`dpdx` / `dpdy` of `uv * size`, at the
+  top level of the shader). Until then the shader took `dpdxFine` / `dpdyFine` of the sampled alpha itself; that
+  depends on how a backend runs helper invocations and fine derivatives of texture results, which could not be
+  checked on Direct3D. The output on Vulkan is the same (6x and 3x crops of a subtitle and a message line: at most a
+  few levels on edge pixels). It was not the cause of the broken text on Windows (below), only made robust while
+  looking for it.
 * **Outline copies.** With hard edges the eight copies of an outline no longer blur into one band: strokes are
   about 1.5 texels wide and the copies 2.67 texels apart, so the background shows between them in stripes. The
   game's text draw therefore marks its quads (decomp `TARGET_PC`, only while `swv_gfx_text_edges_active()`): it
@@ -337,6 +344,40 @@ the font textures gets a sharp edge:
   "Session 18 — font": only the 512x128 CI4 font texture). At 640x480 no command is ever sent and the list nodes
   are not made.
 * `SWV_TEXT_EDGES=point` (dev) draws the flagged maps with point sampling instead, for comparisons (mode 3).
+* **Start-up check** (session 21, `platform/gfx/src/text_test.cpp`). Inside the game's first `GXInit` the bridge
+  draws a test card into an offscreen target (`GXCreateFrameBuffer`), with draws blocking until their pipelines
+  are compiled: a 32x32 CI4 texture with an IA8 palette of the font's four alpha levels (a ring, strokes 1.5 texels
+  wide like the font's, a diagonal, a dot), magnified 4.5x and 1.5x, once in mode 0, 1 and 2, grey = alpha. It is
+  read back with `AuroraReadbackCaptureColor` a few frames later and compared: where the mode-0 alpha is above 0.75
+  the mode-1 copy must be above 0.75, where it is below 0.25 the copy must be below 0.25, the mode-2 copy must cover
+  the inside; at most 2 % may disagree, and the sharp copy must have fewer soft pixels than the filtered one.
+  Pass: `text edges: start-up check passed (...)`. Anything else (wrong pixels, a card that did not render, no
+  readback) logs `FAILED` and `text_edges_mode()` returns 0 for the run. While the result is pending (the logos)
+  text is drawn as Original too. A second `GXInit` follows, so the game starts from the GXInit state as before.
+  `--text-test PNG` / `SWV_TEXT_TEST=PNG` writes the card, `SWV_TEXT_TEST=off` skips the check.
+* **Palette guard** (session 21). A glyph texture gets the treatment only if the IA8 palette in its TLUT slot
+  reaches alpha 0xC0; otherwise the edge at 0.5 would make the text vanish (log line `the font palette in TLUT N
+  reaches alpha 0x.. only: drawn as Original`). This is what the first run on real Windows showed: see below.
+* **The Windows text bug (session 21).** On Windows the game's text was faint with Original and broken into
+  fragments with Sharp. Cause: decomp `HyPaletteUnit_SetColors` converts the PS2 alpha (0x80 = opaque) with
+  `(s8)(255 * a / 128)`; for 128..255 a float -> `s8` conversion is undefined in C. The Wii (fctiwz + stb) keeps the
+  low byte; the Linux build does the same (scalar `cvttss2si`); the Windows build (clang-cl) vectorised the loop with
+  `packssdw` / `packsswb`, which saturate: the font's alpha ramp stopped at 0x7F, so the text had half its alpha
+  (faint) and its filtered alpha hardly crossed 0.5 (Sharp: only fragments). Fixed in the decomp (`TARGET_PC`:
+  `(u8)(s32)(...)`). Found under Wine with the Windows build on Vulkan (it is not Direct3D-specific): the TLUT dump
+  (`SWV_DUMP_PRIMS`) showed `... 75ff 7fff 7fff ...` against `... 75ff 87ff 97ff ... ffff` on Linux. A scan of the
+  Windows game objects for vectorised float -> 8/16-bit conversions (`cvttps2dq` followed by `packss*` /
+  `packus*`) found these others, all exact for values in range (colours 0..255, sticks): `MrsPalette_Apply`,
+  `IzGxSetCopyClear`, `IzGlare_DrawQuad`, `IzGlare_DrawTexQuad`, `IzGxSetMatColor` (u8 colours from 0..1 floats:
+  saturate instead of wrapping only outside 0..255), `IzPadServer_MapSticks` / `CheckDevice` (s16), `HyLoadLights`,
+  `IzTexConv_ConvertClut` / `ConvertImage` (masked, exact).
+* **Shader dumps (dev).** `AURORA_DUMP_WGSL=DIR` writes every generated shader (`gx_HASH.wgsl`, text-edge shaders
+  `gx_HASH_edgesN.wgsl`; aurora-0005). Dawn's `tint` translates them offline: configure Dawn's source tree
+  (`build-*/_deps/dawn-src`) in a scratch directory with `-DTINT_BUILD_CMD_TOOLS=ON -DTINT_BUILD_HLSL_WRITER=ON
+  -DTINT_BUILD_SPV_WRITER=ON -DDAWN_ENABLE_VULKAN=OFF -DDAWN_USE_GLFW=OFF -DDAWN_FETCH_DEPENDENCIES=OFF
+  -DTINT_BUILD_TESTS=OFF -DDAWN_BUILD_SAMPLES=OFF` and build the target `tint` (about 760 steps); then
+  `tint --format hlsl-fxc|hlsl|spirv -ep fs_main FILE.wgsl` shows what Direct3D (FXC, DXC) and Vulkan get. All text
+  shaders of the game pass all three.
 
 Candidates that were compared (session 18): point sampling (blocky texel squares), a one-time 4x upscale of the
 glyph textures (bicubic, edge squeezed; modelled offline: the same shapes as the shader edge, but needs replacement

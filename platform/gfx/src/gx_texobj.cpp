@@ -363,13 +363,45 @@ int text_edges_mode() {
     return std::strcmp(v, "point") == 0 ? 3 : 1;
   }();
   const int set = s_textEdgesSetting.load(std::memory_order_relaxed);
-  if (set == 0 || (set < 0 && env == 0)) {
+  if (set == 0 || (set < 0 && env == 0) || text_test_blocks_sharp()) {  // the start-up check (text_test.cpp)
     return 0;
   }
   return env > 0 ? env : 1;  // the dev comparison replaces "sharp"
 }
 
 bool s_edgeOutline = false;  // GX thread: the draws now are outline copies
+
+// The TLUTs loaded into each slot (GX thread), for the palette check below.
+struct TlutSlot {
+  const u8* data;
+  u16 n;
+  u8 fmt;
+};
+TlutSlot s_tlutSlot[16] = {};
+
+// A glyph texture is given the sharp edge only if the alpha of its palette reaches 3/4: the edge is drawn where the
+// filtered alpha crosses 1/2, so a palette whose alpha stays below that would make the text vanish, where the Wii's
+// filtering still shows it faintly. That is what happened on Windows before decomp HyPaletteUnit_SetColors was fixed
+// (its alpha ramp stopped at 0x7F); the check stays as a guard. IA8 palettes only (the font's); others pass.
+bool glyph_palette_ok(u32 tlutName) {
+  if (tlutName >= 16) {
+    return true;
+  }
+  const TlutSlot& t = s_tlutSlot[tlutName];
+  if (t.data == nullptr || t.fmt != GX_TL_IA8 || t.n == 0) {
+    return true;
+  }
+  u8 maxA = 0;
+  for (u32 i = 0; i < t.n && i < 256; ++i) {
+    maxA = std::max(maxA, t.data[2 * i]);  // big-endian IA8 entry: alpha, then intensity
+  }
+  if (maxA >= 0xC0) {
+    return true;
+  }
+  SWV_LOG_LIMITED(4, "text edges: the font palette in TLUT %u reaches alpha %#x only: drawn as Original", tlutName,
+                  maxA);
+  return false;
+}
 
 void text_edges_send(u8 mask, u8 base) {
   u8 mode = mask != 0 ? base : 0;
@@ -566,7 +598,7 @@ SWV_GAME(void, GXLoadTexObj, (void* obj, GXTexMapID id)) {
                        static_cast<u8>(bits(g.mode0, 0, 2)), static_cast<u8>(bits(g.mode0, 2, 2)), bits(g.mode0, 4, 1) != 0,
                        static_cast<u8>(g.fmt), g.tlutName);
   }
-  const bool glyph = !s_glyphBufs.empty() && glyph_texture_locked(e.snap.image3);
+  const bool glyph = !s_glyphBufs.empty() && glyph_texture_locked(e.snap.image3) && glyph_palette_ok(e.snap.tlutName);
   lk.unlock();
   text_edges_load(id, glyph);
   GXLoadTexObj(&copy, id);
@@ -598,6 +630,10 @@ SWV_GAME(void, GXLoadTlut, (const void* obj, u32 idx)) {
     e.epoch = s_epoch;
   }
   GXTlutObj copy = e.obj;
+  if (idx < 16) {
+    s_tlutSlot[idx] = {reinterpret_cast<const u8*>(static_cast<uintptr_t>(e.snap.loadTlut0)), e.snap.numEntries,
+                       static_cast<u8>(bits(e.snap.tlut, 10, 2))};
+  }
   clamp_note_tlut(idx, reinterpret_cast<const void*>(static_cast<uintptr_t>(e.snap.loadTlut0)),
                   static_cast<u8>(bits(e.snap.tlut, 10, 2)), e.snap.numEntries);
   if (dump_prims_now()) [[unlikely]] {

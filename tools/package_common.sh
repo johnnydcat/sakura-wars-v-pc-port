@@ -116,8 +116,9 @@ a command prompt to pass options. Needs 32-bit capable Windows 10 or 11 and a GP
 Direct3D 11 or Vulkan drivers. Keep webgpu_dawn.dll (and any other .dll in this folder) next to the exe.
 No Visual C++ redistributable is needed.
 
-Note: the Windows build has so far only been run under Wine on Linux, never on a real Windows PC. If it does
-not start or draw there, please report it with the console output.
+Everything the program prints is also written to sakurawars5.log in this folder (the previous run's is kept as
+sakurawars5.1.log). If something goes wrong, please report it with that file: it names the graphics backend and
+adapter, the window and display sizes, and the result of the start-up check of the text edges.
 
 If the picture is wrong or the program stops at start-up with a graphics error, try another graphics backend:
 add a line to sakurawars5.ini
@@ -151,6 +152,8 @@ Settings/cache: $cfg
 PC settings:    sakurawars5.ini (the file with the data= line): display mode, window size, volumes, game version.
                 The game writes it when you change something in its PC settings screen.
 Screenshots:    F8 writes sakurawars5_NNN.png into the folder the program was started from.
+Log:            sakurawars5.log next to sakurawars5.ini (else in the save folder); the previous run's is
+                sakurawars5.1.log. "--log FILE" or "--log off" to change that.
 Nothing is written into the data folder.
 
 5. Controls (summary; CONTROLS.md has everything)

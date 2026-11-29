@@ -251,6 +251,7 @@ extern "C" void swv_frame_present(void) {
     s_frameOpen = false;
     ++g_stats.frames;
     shot_frame_presented();
+    text_test_poll();
     if (s_presentHook) {
       s_presentHook(g_stats.frames);
     }

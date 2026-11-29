@@ -10,7 +10,13 @@ first battle's story scenes (message windows, portraits, event CGs, LIPS choice)
 (3D mechs, HUD) in 9000 frames, the same scenes as the Linux build in a like-for-like run; the screenshots of
 static screens are pixel-identical to the Linux build's (ImageMagick `compare -metric RMSE`: 0).
 
-**It has never been run on real Windows.** See "Not verified without a real Windows machine" at the end.
+**First run on real Windows (owner, session 21):** it installs, starts and plays. Two problems were reported
+and fixed in session 21 (`docs/bringup.md`, "Session 21 — win2"): the window opened at the top left corner with its
+title bar above the screen (aurora was given the position 0,0) and could not be moved; and the game's text was
+broken with "Text edges: Sharp" and faint with "Original" (a float -> `s8` conversion in the decomp that the
+Windows compiler vectorised with saturation; `docs/gfx_bridge.md`, "Textures: text edges"). Which backend Windows
+picked there is not known yet: the log file (below) now says it. See "Not verified without a real Windows machine"
+at the end.
 
 ## Cross build from Linux (the working steps)
 
@@ -193,12 +199,20 @@ after. The `import` path was removed.
 | save data (the Wii's NAND save: `savefile.dat`, `banner.bin`, `tmp/`) | `%APPDATA%\SakuraWarsV` (roaming profile; `platform/rvl/src/nand.cpp`) | `--save DIR`, `SWV_SAVE_DIR` |
 | aurora settings and caches (`input.json`, `imgui.ini`, `pipeline_cache.db`, `dawn_cache.db`) | `%APPDATA%\Sakura Wars V` (`SDL_GetPrefPath`) | none |
 | F8 screenshots | working directory (`sakurawars5_NNN.png`, never overwrites) | |
+| log file `sakurawars5.log` (and the previous run's `sakurawars5.1.log`): everything the program prints | next to `sakurawars5.ini` (an installed game: the installation folder), else `%APPDATA%\SakuraWarsV` | `--log FILE\|off`, `SWV_LOG` |
 
 Linux: `$XDG_DATA_HOME/SakuraWarsV` or `~/.local/share/SakuraWarsV` for saves, `~/.local/share/Sakura Wars V`
 for aurora's files.
 
 With no data root, the Windows exe shows a message box that says how to write `sakurawars5.ini` (started from
 Explorer, the console closes before the log line can be read).
+
+`sakurawars5.exe` is a console program: started from Explorer or the start menu, a console window opens next to the
+game window and closes with it; started by the installer's "Start the game" it has none (`DETACHED_PROCESS`, the
+output goes nowhere). Since session 21 everything it prints also goes to `sakurawars5.log` (`src/main/pc_log.cpp`:
+stdout and stderr through one pipe, copied to the original stream and to the file by a thread; stdout and stderr
+are made unbuffered, because the Windows CRT buffers both fully when they are not a console; an unhandled exception
+or `abort()` drains the pipe into the file first), so a run without a console leaves its log behind.
 
 ## Packaging
 
@@ -228,7 +242,7 @@ The packaged Windows folder was run under wine from its own directory with only 
 ## CI (`.gitlab-ci.yml`)
 
 Session 20 replaced the earlier pipeline (platform layers only, no packages) with the release pipeline described in
-[release.md](release.md): `checks` on every push; on a protected `v*` tag or a web pipeline the jobs `linux` and
+[release.md](release.md): nothing on an ordinary push; `checks` on any tag or manual pipeline; on a protected `v*` tag or a web pipeline the jobs `linux` and
 `windows` run `tools/ci_build.sh`, which builds the release configuration from a clean checkout with placeholder
 asset includes (no disc) and packages it; the Windows job is the developers' cross build (clang-cl, xwin), and it
 refuses to fetch Microsoft's CRT/SDK unless the owner has set `ACCEPT_MICROSOFT_LICENCE=yes`. The Windows package
@@ -297,7 +311,11 @@ Everything above ran under wine on Linux. Only real Windows can confirm:
    mouse pointer mapping with Windows DPI scaling, IME / keyboard layouts. No device was attached under wine.
 6. **Window behaviour**: high-DPI displays (aurora's framebuffer size against the window size and the integer
    render scale), resizing, fullscreen, minimise / restore (surface loss), focus loss, multiple monitors,
-   closing the window (routes to the game's power callback).
+   closing the window (routes to the game's power callback). Session 21 checked under Wine (virtual desktop,
+   100 % and 150 % via `LogPixels`): first start centred with its title bar, 1280x960 on the 1920x1080 desktop,
+   restored size and position on the next start, the picture filling the window at both scales. On real Windows
+   the owner's first run (100 %, 1920x1080) showed the top-left bug that session 21 fixed; the fix itself has not
+   been seen there yet.
 7. **Timing**: `VIWaitForRetrace` pacing with the Windows timer resolution (`sleep_for` of 1-15 ms granularity),
    Win32 thread scheduling of the emulated Wii threads (`os_sched.cpp`), frame pacing with a compositor.
 8. **Files**: `%APPDATA%` with non-ASCII user names (paths go through the ANSI code page: `fopen`,

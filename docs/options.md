@@ -45,7 +45,7 @@ keyboard, right mouse button), HOME, Esc, F1, L3 + R3, the "Close" button or a c
 | Display mode | Windowed / Fullscreen | Windowed | Fullscreen is a borderless window of the desktop's size; the desktop's resolution is not changed and the picture keeps its 4:3 shape (bars at the sides). **F11** and **Alt+Enter** (either Alt key, either Enter key) switch at any time; that Enter does not reach the game. The window's size is remembered |
 | Internal resolution | Automatic, 1x … 6x | Automatic | the resolution the game is rendered at before it is scaled to the window, in multiples of 640x480. Automatic: the smallest multiple that covers the picture. 1x is the Wii's ([deviation 2](deviations/README.md)) |
 | Glow edges | Soft / As on the Wii | Soft | [deviation 1](deviations/README.md) |
-| Text edges | Sharp / Original | Sharp | above 1x only: Sharp draws the game's text with crisp edges and a joined outline, Original magnifies the font with the Wii's soft filtering. 1x is the same either way ([deviation 11](deviations/README.md)) |
+| Text edges | Sharp / Original | Sharp | above 1x only: Sharp draws the game's text with crisp edges and a joined outline, Original magnifies the font with the Wii's soft filtering. 1x is the same either way ([deviation 11](deviations/README.md)). Sharp is checked at every start (below, "Start-up check of the text edges"); if the check fails the text is drawn as Original for that run |
 | VSync | Off / On | Off | off: the game paces itself at 59.94 frames per second, as before |
 | Master | 0–100 % | 100 % | everything |
 | Voices | 0–100 % | 100 % | what the game plays on its two voice players: the spoken lines of story scenes and battles |
@@ -61,6 +61,54 @@ keyboard, right mouse button), HOME, Esc, F1, L3 + R3, the "Close" button or a c
 
 100 % is exactly the game's own level: at the defaults the sound output is sample for sample what it was
 before these settings existed. The volumes only turn down.
+
+### Window
+
+- **First start** (no `window=` in the settings file): a normal window with a title bar, resizable and movable,
+  centred in the usable area of the primary display (the desktop without the task bar or panels). Its size is the
+  largest 4:3 size in steps of 160x120 that fits in 90 % of that area, at least 640x480: 1120x840 on a 1920x1080
+  desktop with a task bar, 1280x960 without one, 1600x1200 on 2560x1440. The picture always fills the window, with
+  bars where the window is not 4:3.
+- **Later starts:** the size and the position the window had at the end of the last run (`window=`,
+  `window_pos=`). A position that is no longer on a display, or that would put the title bar above the top of the
+  usable area or the window under the task bar, is moved onto the usable area of the nearest display; a window
+  larger than that area is made smaller. Wayland does not let a program place its window: there the compositor
+  places it, and no position is recorded.
+- **Fullscreen** only when it was chosen (the row above, F11, Alt+Enter, `fullscreen=1`, `--fullscreen`). Leaving
+  it gives back the window's size and place.
+- Display scaling (125 %, 150 %, 200 % on Windows; HiDPI on Linux) changes nothing of this: the sizes are those
+  the system reports for the window, and the picture fills it.
+
+Until session 21 the window was created at the top left corner of the desktop (aurora was given the position
+0,0, which also puts the title bar above the screen on Windows, so the window could not be moved) and 640x480 by
+default. See `docs/bringup.md`, "Session 21 — win2".
+
+### Log file
+
+Everything the program prints (the port's lines, aurora's, the game's) is also written to **`sakurawars5.log`**,
+next to the settings file `sakurawars5.ini`, i.e. in the installation folder of an installed game (the folder
+with `sakurawars5.exe` / `sakurawars5`). If that folder cannot be written, the file goes to the save folder
+(`%APPDATA%\SakuraWarsV` on Windows, `~/.local/share/SakuraWarsV` on Linux). The previous run's log is kept as
+`sakurawars5.1.log`; a log stops growing at 64 MB. The first line names the file. `--log FILE` (or `SWV_LOG=FILE`)
+writes it elsewhere, `--log off` writes none.
+
+When reporting a problem, send `sakurawars5.log` (and `sakurawars5.1.log` if the problem was in the run before).
+Its `[display]` lines (at start and at frame 120) say which graphics backend and adapter were used, the window's
+size in window units and in pixels, the display scale, the window's position, fullscreen or not, the internal
+render size, the text-edge setting and the result of the start-up check; the `[boot] window:` line says how the
+window was sized and placed and what the display's usable area was.
+
+### Start-up check of the text edges
+
+At every start, before the game draws, the port draws a small test card through the same shader as the game's
+text (a palette texture like the font's, magnified 4.5x and 1.5x, filtered as on the Wii, with the sharp edge, and
+as an outline copy) into an offscreen picture, reads it back and compares: where the filtered shape is clearly
+inside or outside, the sharp copy must agree. The log says `text edges: start-up check passed` or `FAILED`; on a
+failure the text is drawn as Original for the whole run, whatever the setting says. The text is also drawn as
+Original when the game's font palette would make sharp text vanish (its alpha does not reach 3/4; log line
+`the font palette ... reaches alpha ... only`). `--text-test FILE.png` (or `SWV_TEXT_TEST=FILE.png`) also saves
+the card: three columns Original / Sharp / Outline, the 4.5x row above the 1.5x row, white on black;
+`SWV_TEXT_TEST=off` skips the check.
 
 ### Controller: stick deadzone
 
@@ -132,7 +180,8 @@ written the settings last for the run, and the log says so.
 | Key | Values | Meaning |
 |---|---|---|
 | `fullscreen` | `0`, `1` | display mode |
-| `window` | `WxH` | size of the window when not fullscreen |
+| `window` | `WxH` | size of the window when not fullscreen (absent: chosen from the display, see "Window") |
+| `window_pos` | `X,Y` | where the window was at the end of the last run (the top left corner of its inside, in desktop coordinates); not written on Wayland |
 | `render_scale` | `auto`, `1`…`8`, `0` | internal resolution; `0` = the window's own size (not offered in the screen) |
 | `soft_glow` | `0`, `1` | glow edges |
 | `text_edges` | `sharp`, `original` (also `1`, `0`) | text edges |
@@ -144,7 +193,8 @@ written the settings last for the run, and the log says so.
 | `data`, `data_version`, `overlay`, `installed_with` | | written by the installer: the data folder, which version it holds (`us`, `undub`), the folder with the other version's files, and the installer release that wrote them. Not settings. `data_version` and `overlay` are used only while the data folder in use is the one `data=` names: with another folder (`--data`, `SWV_DATA`) that folder is read as it is |
 
 A key that is absent has its default. For one run, a value can be overridden without changing the file:
-`--fullscreen`, `--windowed`, `--window WxH`, `--game-version us|undub`, or `--set KEY=VALUE` for any key above;
+`--fullscreen`, `--windowed`, `--window WxH`, `--game-version us|undub`, or `--set KEY=VALUE` for any key above
+(`--set window_pos=X,Y` too);
 the environment variables `SWV_RENDER_SCALE`, `SWV_SOFT_ADDITIVE`, `SWV_TEXT_EDGES`, `SWV_MAP_WALK` and
 `SWV_GAME_VERSION` do the same. An
 overridden value is shown in the screen and is written to the file only if it is then changed there.
@@ -374,7 +424,9 @@ by git). Started with another data root (`--data`, `SWV_DATA`, or a copy of the 
 - Switching to fullscreen while the game runs was tested on a headless display only, whose window manager does
   not resize the window (the picture is then stretched by that compositor). Starting in fullscreen and resizing
   the window at run time both keep the 4:3 picture there; a real desktop has not been looked at.
-- The Windows build has the same code; it was built, not run.
+- The Windows build has the same code. It was first run on real Windows by the owner in session 21 (window at
+  the top left, text broken with Sharp: both fixed there); Direct3D has still not been seen to draw by anyone but
+  the owner.
 - Real Japanese-language text (from the Japanese PlayStation 2 release) is not wanted (owner) and not
   supported.
 

@@ -9,7 +9,9 @@ namespace swvpc {
 
 struct Settings {
   bool fullscreen = false;        // borderless desktop fullscreen
-  int windowW = 640, windowH = 480;  // size of the window when not fullscreen
+  int windowW = 0, windowH = 0;   // size of the window when not fullscreen; 0 = chosen from the display at start-up
+  bool windowPosSet = false;      // windowX/Y hold where the window was last (client area, desktop coordinates)
+  int windowX = 0, windowY = 0;
   int renderScale = -1;           // internal resolution: -1 automatic, N = N x 640x480, 0 = the window's own size
   bool softGlow = true;           // soft edges on additive glows (deviation 1); false = as on the Wii
   bool textEdges = true;          // sharp edges of the game's text above 640x480 (deviation 11); false = original
@@ -33,7 +35,7 @@ struct DataInfo {
 // Field ids for the override / touched bookkeeping.
 enum Field {
   F_FULLSCREEN, F_WINDOW, F_RENDER_SCALE, F_SOFT_GLOW, F_VSYNC, F_VOL_MASTER, F_VOL_VOICE, F_VOL_MUSIC, F_VOL_SFX,
-  F_VOL_MOVIE, F_GAME_VERSION, F_STICK_DEADZONE, F_TEXT_EDGES, F_MAP_WALK, F_COUNT
+  F_VOL_MOVIE, F_GAME_VERSION, F_STICK_DEADZONE, F_TEXT_EDGES, F_MAP_WALK, F_WINDOW_POS, F_COUNT
 };
 
 // Reads the ini (path "" = sakurawars5.ini in the working directory, then next to the executable). Unknown
