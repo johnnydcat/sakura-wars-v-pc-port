@@ -1026,7 +1026,10 @@ def build_identity():
         if os.environ.get(v):
             users.add(os.environ[v])
     pats = []
-    for h in sorted(h.rstrip("/") for h in homes if h and h.rstrip("/")):
+    # A system account's home (a pipeline's container runs as root: /root) names no person, and "/root" is also a
+    # plain part of other paths (the official clang.exe holds ".../devtoolset-9/root/usr"): not looked for.
+    impersonal = {"/root", "/nonexistent", "/var/empty", "/home/gitlab-runner", "/builds"}
+    for h in sorted(h.rstrip("/") for h in homes if h and h.rstrip("/") and h.rstrip("/") not in impersonal):
         for enc, tag in (("utf-8", ""), ("utf-16-le", " (UTF-16)")):
             alts = {h.encode(enc), h.replace("/", "\\").encode(enc)}
             pats.append((f"the home directory{tag}", re.compile(b"|".join(re.escape(x) for x in sorted(alts)))))
