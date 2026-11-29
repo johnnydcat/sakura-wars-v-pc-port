@@ -26,11 +26,12 @@
 #   --dry-run        print the changes, write nothing
 #   --show           print what the save holds (system flags, slots, read marks per script) and exit
 #   --marks          as --show, and list which messages of each script are marked as read
-#   --tables-from P  where to take the game's save scrambling tables from (they are game data and not in this
-#                    repository): the game executable (sakurawars5, sakurawars5.exe), the Wii main.dol, or the
-#                    decompilation's src/auto/text_8000D868.cpp. Default: $SWV_DECOMP_DIR or the decompilation
-#                    checkout next to the port, then sakurawars5[.exe] in the port's build-g, then next to this
-#                    script and in the current directory.
+#   --tables-from P  where to take the game's save scrambling tables and the event picture lists from (they are
+#                    game data and not in this repository): the game program (sakurawars5 on Linux, swvgame.dll or
+#                    a single sakurawars5.exe on Windows), the Wii main.dol, or the decompilation's
+#                    src/auto/text_8000D868.cpp (the lists then come from text_800E57D4.cpp next to it). Default:
+#                    $SWV_DECOMP_DIR or the decompilation checkout next to the port, then sakurawars5[.exe] /
+#                    swvgame.dll in the port's build-g, then next to this script and in the current directory.
 #
 # Before anything is written, savefile.dat is copied to savefile.dat.bak-YYYYMMDD-HHMMSS in the same folder;
 # without that copy nothing is changed. To revert, copy it back. The file is replaced in one step (written
@@ -100,7 +101,7 @@ def load_tables(explicit):
         decomp = os.environ.get('SWV_DECOMP_DIR') or os.path.join(here, '..', '..', 'sakura-wars-so-long-my-love-sakens')
         cands = [os.path.join(decomp, 'src', 'auto', 'text_8000D868.cpp')]
         for d in (os.path.join(here, '..', 'build-g'), here, os.path.join(here, '..'), os.getcwd()):
-            cands += [os.path.join(d, 'sakurawars5'), os.path.join(d, 'sakurawars5.exe')]
+            cands += [os.path.join(d, 'sakurawars5'), os.path.join(d, 'sakurawars5.exe'), os.path.join(d, 'swvgame.dll')]
     for p in cands:
         if os.path.isdir(p):
             p = os.path.join(p, 'src', 'auto', 'text_8000D868.cpp')
@@ -117,8 +118,143 @@ def load_tables(explicit):
             return enc, os.path.normpath(p)
         if explicit:
             raise SaveError('no scrambling tables found in %s' % p)
-    raise SaveError('the game\'s save scrambling tables were not found; name the game executable, main.dol or '
+    raise SaveError('the game\'s save scrambling tables were not found; name the game program, main.dol or '
                     'the decompilation with --tables-from')
+
+
+# ---------------------------------------------------------------- event picture lists (game data, read at run time)
+
+def _image_map(data):
+    """(byte order, address -> file offset) of a main.dol, a 32-bit ELF or a 32-bit PE file; None otherwise."""
+    secs = []
+    if data[:4] == b'\x7fELF' and data[4] == 1:
+        E = '<' if data[5] == 1 else '>'
+        phoff, = struct.unpack_from(E + 'I', data, 0x1C)
+        phentsize, phnum = struct.unpack_from(E + 'HH', data, 0x2A)
+        for i in range(phnum):
+            ptype, off, vaddr, _pa, filesz = struct.unpack_from(E + '5I', data, phoff + i * phentsize)
+            if ptype == 1:
+                secs.append((vaddr, filesz, off))
+    elif data[:2] == b'MZ' and len(data) > 0x40:
+        E = '<'
+        pe, = struct.unpack_from('<I', data, 0x3C)
+        if data[pe:pe + 4] != b'PE\0\0':
+            return None
+        nsec, = struct.unpack_from('<H', data, pe + 6)
+        optsize, = struct.unpack_from('<H', data, pe + 20)
+        opt = pe + 24
+        if struct.unpack_from('<H', data, opt)[0] != 0x10B:     # PE32
+            return None
+        base, = struct.unpack_from('<I', data, opt + 28)
+        for i in range(nsec):
+            vsize, rva, rawsize, rawptr = struct.unpack_from('<4I', data, opt + optsize + 40 * i + 8)
+            secs.append((base + rva, min(vsize, rawsize) or rawsize, rawptr))
+    elif len(data) >= 0x100:
+        E = '>'
+        h = struct.unpack_from('>54I', data, 0)
+        for off, addr, size in zip(h[0:18], h[18:36], h[36:54]):
+            if size and off + size <= len(data) and 0x80000000 <= addr < 0x81800000:
+                secs.append((addr, size, off))
+        if not secs:
+            return None
+    else:
+        return None
+
+    def va2off(va, n=1):
+        for addr, size, off in secs:
+            if addr <= va and va + n <= addr + size:
+                return off + va - addr
+        return None
+
+    def off2va(o):
+        for addr, size, off in secs:
+            if off <= o < off + size:
+                return addr + o - off
+        return None
+    return E, va2off, off2va
+
+
+def _ebg_from_image(data):
+    m = _image_map(data)
+    if not m:
+        return None
+    E, va2off, off2va = m
+    for hit in re.finditer(re.escape(b'LD_EBG_OTHER.BF1\0'), data):
+        found = _ebg_table(data, E, va2off, off2va(hit.start()))
+        if found:
+            return found
+    return None
+
+
+def _ebg_table(data, E, va2off, name_va):
+    """Finds the table {name, list, count} x 7 by the pointer to the first file name; returns {category: [ids]}."""
+    if name_va is None:
+        return None
+    for hit in re.finditer(re.escape(struct.pack(E + 'I', name_va)), data):
+        t = hit.start() - 12                               # entry 0 is {.., 0, 0}; entry 1 starts with the name
+        if t < 0:
+            continue
+        words = struct.unpack_from(E + '24I', data, t) if t + 96 <= len(data) else None
+        if not words or words[1] or words[2]:
+            continue
+        out = {}
+        for k in range(1, 8):
+            name_p, list_p, count = words[3 * k:3 * k + 3]
+            no, lo = va2off(name_p, 4), va2off(list_p, 14 * max(count, 1))
+            if no is None or lo is None or not 0 < count < 256:
+                out = None
+                break
+            name = data[no:data.index(b'\0', no)].decode('ascii', 'replace')
+            cat = EBG_FILES.get(name[len('LD_EBG_'):].split('.')[0]) if name.startswith('LD_EBG_') else None
+            if not cat:
+                out = None
+                break
+            ids = [struct.unpack_from(E + 'h', data, lo + 14 * i)[0] for i in range(count)]
+            if not all(3000 <= x < 5000 for x in ids):
+                out = None
+                break
+            out[cat] = ids
+        if out and len(out) == 7:
+            return out
+    return None
+
+
+def _ebg_from_source(text):
+    """The same lists from the decompilation's text_800E57D4.cpp (the C initialisers of the table and its lists)."""
+    m = re.search(r'lbl_803BB5B8\[24\]\s*=\s*\{(.*?)\};', text, re.S)
+    if not m:
+        return None
+    entries = re.findall(r'&(\w+),\s*&(\w+),\s*\(void \*\)(0x[0-9A-Fa-f]+)', m.group(1))
+    out = {}
+    for name_l, list_l, count in entries:
+        n = re.search(re.escape(name_l) + r'\[\d+\]\s*=\s*"LD_EBG_(\w+)\.BF1"', text)
+        w = re.search(re.escape(list_l) + r'\[\d+\]\s*=\s*\{(.*?)\};', text, re.S)
+        if not n or not w or n.group(1) not in EBG_FILES:
+            return None
+        words = [int(x, 0) for x in re.findall(r'EW\((0x[0-9A-Fa-f]+|\d+)\)', w.group(1))]
+        raw = b''.join(struct.pack('>I', x) for x in words)
+        count = int(count, 16)
+        if len(raw) < 14 * count:
+            return None
+        out[EBG_FILES[n.group(1)]] = [struct.unpack_from('>h', raw, 14 * i)[0] for i in range(count)]
+    return out if len(out) == 7 else None
+
+
+def load_ebg(src):
+    """The event picture lists from the file the scrambling tables came from (load_tables)."""
+    if src.endswith(('.c', '.cpp')):
+        p = os.path.join(os.path.dirname(src), 'text_800E57D4.cpp')
+        if os.path.isfile(p):
+            with open(p, 'rb') as f:
+                got = _ebg_from_source(f.read().decode('utf-8', 'replace'))
+            if got:
+                return got
+        raise SaveError('the event picture lists were not found in %s' % p)
+    with open(src, 'rb') as f:
+        got = _ebg_from_image(f.read())
+    if not got:
+        raise SaveError('the event picture lists were not found in %s' % src)
+    return got
 
 
 def unscramble(buf, enc):
@@ -278,25 +414,12 @@ ROUTES = [  # name, bit of system flag 17, what s0803.msX records it for
 ]
 ENDINGS_MASK = 0x3F
 
-# Event pictures: the "seen" ids the seven gallery lists test (decomp text_800E57D4.cpp, lbl_803BB5B8).
-# Picture id N (3000..4999) is bit (N-3000)%32 of system flag 192 + (N-3000)/32.
-EBG_IDS = {
-    'other': [3001, 3002, 3003, 3020, 3022, 3051, 3054, 3059, 3329, 3073, 3081, 3082, 4040, 3084, 4046, 4048, 3113,
-              3141, 3140, 3149, 3173, 3176, 3179, 3189, 4127, 4127, 3198, 3198, 3198, 3206, 3207, 3279, 3280, 3281,
-              3282, 3283, 3284, 3285, 3299, 3300, 3328, 3306, 3074, 3308, 3272, 3268, 3269, 3271, 3246, 3247],
-    'gemini': [3005, 3007, 3012, 3095, 3098, 3100, 3101, 3311, 3104, 3105, 3106, 3108, 3109, 3110, 3116, 4051, 3118,
-               3160, 3317, 3167, 3200, 3209, 3210, 3008, 3295, 3297, 3250, 3305, 3249, 3248],
-    'cheiron': [3006, 3023, 3027, 3028, 3032, 3033, 3034, 3040, 3041, 3038, 3039, 3119, 3120, 3121, 3161, 3318, 3168,
-                3201, 3211, 3212, 3294, 3253, 3307, 3254, 3252],
-    'rosita': [3042, 3043, 3045, 3046, 3047, 3048, 3049, 3052, 3053, 3058, 3122, 3123, 3124, 3162, 3319, 3169, 3202,
-               3213, 3214, 3255, 3304, 3256, 3257],
-    'diana': [3010, 3060, 3061, 3301, 3064, 3066, 3067, 3072, 3068, 3070, 3125, 3126, 3127, 3163, 3320, 3170, 3203,
-              3215, 3216, 3259, 3076, 3260, 3258],
-    'subaru': [3326, 3011, 3078, 3080, 3086, 3089, 3091, 3092, 3093, 3094, 4114, 3128, 3129, 3130, 3164, 3321, 3171,
-               3204, 3217, 3218, 3263, 3296, 3261, 3262],
-    'ratchet': [3004, 3014, 3015, 3016, 3017, 3309, 3310, 3131, 3132, 3133, 3165, 3172, 3181, 3182, 3205, 3219, 3220,
-                3327, 3264, 3265, 3075, 3266],
-}
+# Event pictures: the "seen" ids the seven gallery lists test (decomp text_800E57D4.cpp: the table lbl_803BB5B8 of
+# {file name, list, count}, each list entry 14 bytes starting with the s16 picture id). Picture id N (3000..4999) is
+# bit (N-3000)%32 of system flag 192 + (N-3000)/32. The lists are game data: load_ebg() reads them at run time from
+# the same place as the scrambling tables.
+EBG_FILES = {'OTHER': 'other', 'GEMINI': 'gemini', 'SAGITTA': 'cheiron', 'RIKA': 'rosita', 'DIANA': 'diana',
+             'SUBARU': 'subaru', 'RATCHET': 'ratchet'}
 
 
 def plan(save, opts):
@@ -331,7 +454,7 @@ def plan(save, opts):
         if (save.sys.get(17) | route_bits) & ENDINGS_MASK == ENDINGS_MASK:
             at_least(19, 1, 'all six endings seen')
     if opts['cg']:
-        for cat, ids in EBG_IDS.items():
+        for cat, ids in opts['ebg'].items():
             for i in ids:
                 bits(192 + (i - 3000) // 32, 1 << ((i - 3000) % 32), 'event pictures')
     if opts['bromides']:
@@ -360,7 +483,7 @@ def plan(save, opts):
     return out
 
 
-def show(save, verbose=False):
+def show(save, ebg, verbose=False):
     print('byte order: %s' % ('little-endian (PC)' if save.E == '<' else 'big-endian (Wii)'))
     for i, ep, part, secs in save.slots():
         print('slot %2d: episode %d, play time %d:%02d:%02d' % (i + 1, ep, secs // 3600, secs // 60 % 60, secs % 60))
@@ -369,7 +492,7 @@ def show(save, verbose=False):
     print('game cleared: %s; recorded: %s' % ('yes' if save.sys.get(16) else 'no',
           ', '.join(n for n, b, _ in ROUTES if v17 >> b & 1) or 'nothing'))
     total = have = 0
-    for cat, ids in EBG_IDS.items():
+    for cat, ids in ebg.items():
         for i in ids:
             total += 1
             have += save.sys.get(192 + (i - 3000) // 32) >> ((i - 3000) % 32) & 1
@@ -434,8 +557,10 @@ def main():
         with open(path, 'rb') as f:
             raw = f.read()
         save = Save(raw, enc)
+        if a.show or a.marks or opts['cg']:
+            opts['ebg'] = load_ebg(src)
         if a.show or a.marks:
-            show(save, a.marks)
+            show(save, opts['ebg'], a.marks)
             return
         if not (routes or opts['cg'] or opts['movies'] or opts['bromides'] or opts['extras']):
             sys.exit('save_unlock: nothing to do (see --all, --routes, --cg, --movies, --bromides, --extras, --show)')

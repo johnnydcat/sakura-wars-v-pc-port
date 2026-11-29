@@ -28,20 +28,20 @@ The port has three parts:
 | Part | What | In the installer? |
 |---|---|---|
 | (a) platform | our platform layers (`platform/`, `src/main`), aurora, Dawn, SDL, ... (our code and open source) | **shipped prebuilt** (objects on Linux, a linked host exe + DLL on Windows) |
-| (b) game code | the decomp's `src/auto`, `src/auto_data`, `src/Izumi` compiled for i686: 634 TUs (523 decomp sources as they are, 108 rewritten by `tools/pc_xform.py`, the generated thunks, two layout checks of the port). `payload/tus.txt` has 635 lines because its first line is a comment | **compiled on the user's machine** from shipped *source* (see the policy question below) |
+| (b) game code | the decomp's `src/auto`, `src/auto_data`, `src/Izumi` compiled for i686: 635 TUs (523 decomp sources as they are, 108 rewritten by `tools/pc_xform.py`, the generated thunks, two layout checks of the port and `swv_snd_tables.c`, which holds the sound envelope table of an asset include). `payload/tus.txt` has 636 lines because its first line is a comment | **compiled on the user's machine** from shipped *source* (see the policy question below) |
 | (c) game data | the disc's `files/` tree (5.9 GB) | **extracted from the user's disc** |
-| (d) dol-derived build inputs | 9 asset includes (`assets/*.inc`: seven loading-screen TPLs and two more TPLs, 58,656 bytes of the dol's `.data`) that two game TUs `#include` | **generated from the user's `main.dol`** at install time |
+| (d) dol-derived build inputs | 10 asset includes (`assets/*.inc`: seven loading-screen TPLs and two more TPLs, 58,656 bytes of the dol's `.data`, and the 512-byte envelope attack table of the sound library from `.rodata`) that three game TUs `#include` | **generated from the user's `main.dol`** at install time |
 
 What the PC game build takes from the original executable was established from the build's own dependency
 records (`ninja -t deps` of the `swv_game` target, and again by `package.py` with the preprocessor): the
-decomp's game sources and headers, the port's compat headers, clang's `stddef.h`, and exactly **9 files under
-`build/SAKENS/include/assets/`**. Nothing from `orig/`, no data objects, no other dtk output. Those 9 files are byte ranges of `main.dol` (address and size
-of 9 symbols, listed in the decomp's `config/SAKENS/config.yml` `extract:` section and `symbols.txt`), written
+decomp's game sources and headers, the port's compat headers, clang's `stddef.h`, and exactly **10 files under
+`build/SAKENS/include/assets/`**. Nothing from `orig/`, no data objects, no other dtk output. Those 10 files are byte ranges of `main.dol` (address and size
+of 10 symbols, listed in the decomp's `config/SAKENS/config.yml` `extract:` section and `symbols.txt`), written
 as comma-separated hex. The installer reproduces them itself from the dol (no dtk needed); the output was
 compared byte for byte with dtk's.
 
 Install steps: identify the disc → check free space and the toolchain → extract `main.dol`, verify its SHA-1 →
-extract `files/` to `DEST/data/files` → write the 9 asset includes → compile the game TUs → link → write
+extract `files/` to `DEST/data/files` → write the 10 asset includes → compile the game TUs → link → write
 `sakurawars5.ini` → verify (boot the result headless, with `--user-dir` in the build directory so that the test run
 leaves the player's per-user folder alone) → remove the build directory.
 
@@ -65,7 +65,7 @@ Reported, not decided here:
 - The source is a reconstruction (matching decompilation) that the user already publishes; it is not a copy of
   bytes of the original. But it is functionally the game's program, and it carries data that exists verbatim in
   the dol as C initialisers: **about 240 kB of initialised data objects** in the compiled game (292,647 bytes
-  in 9,923 symbols, minus the 58,656 bytes that come from the asset includes), plus ~16 kB of string literals
+  in 9,923 symbols, minus the 59,168 bytes that come from the asset includes), plus ~16 kB of string literals
   (debug/log text, file names, a few UI strings) and compiler constant pools. The largest source-embedded
   objects are tables, not media: `GnkMsSoundBankTable` (4.6 kB), `lbl_803D2EC8` (4.1 kB), `lbl_803C3628`
   (3.6 kB), `AmvPlacePosTable` (2.5 kB), script command tables (pointers + names). Only 17 objects that are
@@ -108,12 +108,13 @@ How the split works:
 - The installer ships `sakurawars5.lib`, the **import library of our own exe** (generated from our `.def`),
   and the user-side link is `lld-link /dll /noentry /nodefaultlib` of the game objects against it. No CRT, no
   SDK library.
-- The host needs ~30 symbols of the game (`swv_game_main`, and what the dev options poke at). It imports them
+- The host needs about 35 symbols of the game (`swv_game_main`, what the dev options poke at, and the sound envelope
+  table `swv_snd_attack_table_be`, `docs/sound.md`). It imports them
   from `swvgame.dll` through an import library made from a `.def` at packaging time (circular imports between
   an exe and a DLL are normal on Windows).
 - **Data and function addresses across the boundary** go through the import address table without touching
   any source in the tree: a generated force-included header defines `#define gSlgWork (*_imp__gSlgWork)` for
-  each of the 31 symbols the host takes from the game, so `extern T gSlgWork;` declares the IAT slot
+  each of the symbols the host takes from the game (36 in the first release), so `extern T gSlgWork;` declares the IAT slot
   (`__imp__gSlgWork`) and every use dereferences it. Functions are treated the same way, so that the function
   pointer comparisons of the autoplay (`state == &SysMainMenu_State3`) see the real address and not an import
   thunk. For that to be a declaration, a function prototype needs the `extern` keyword
@@ -212,7 +213,10 @@ artifacts, of the logs or of the test scripts: not as bytes, not as text, not in
   the tracked and untracked-not-ignored files, `keyscan.py history` every object of the git object store and
   names the commits, `keyscan.py paths ...` any files. Each run first tests the scanner on a random 16-byte
   value in 15 spellings. `package.py` runs the scan over the staged tree and the packed archive and refuses
-  to finish on a hit.
+  to finish on a hit. The same scanner runs twice more with the fingerprints of the sound envelope table of
+  `main.dol` (`SND_TABLE_SHA256_16`: its first 16 bytes big-endian and little-endian), the one dol table the
+  port's code uses outside the game objects (`docs/sound.md`, "Envelope tables"); with real asset includes
+  `package.py` first checks that the fingerprints belong to the include.
 
 ### Which discs are accepted
 
@@ -224,7 +228,7 @@ artifacts, of the logs or of the test scripts: not as bytes, not as text, not in
 - **Modified data, original dol**: accepted. The file list is compared with the retail one (a SHA-1 over
   path + size of all 3,384 files); a difference is reported as a note and the data is used as it is.
 - **Modified dol**: accepted *with a prominent warning* if the dol has the original size and the byte ranges
-  the build takes from it (the 9 asset includes, SHA-1 over them in `manifest.txt`: `assets_sha1`) are the
+  the build takes from it (the 10 asset includes, SHA-1 over them in `manifest.txt`: `assets_sha1`) are the
   original bytes. Then the build is bit-for-bit the one from a retail image, and the warning says that the
   mod's code changes are not part of the PC game. Otherwise (other revision, shifted layout, bad dump): refused.
   `allow_modified_dol=0` in `payload/manifest.txt` turns this into a refusal.
@@ -388,7 +392,7 @@ with what to do next; a Licences button; nothing of the game shipped; re-running
 download per platform with its own Python; an optional add-on (there the English, here the undub) that can be
 installed with the game or later into an installed game, from several sets of the player's own discs.
 
-What is different here: the work is not Python. Disc reading, decryption, extraction, compiling 634 TUs and
+What is different here: the work is not Python. Disc reading, decryption, extraction, compiling 635 TUs and
 linking stay in `swv-install` (plain C), which keeps working on its own. The GUI is a front end that runs it.
 
 ### Options considered
@@ -880,7 +884,7 @@ gaps that such a test would close:
   symbols carry no versions, so this cannot be measured here). Linking SDL 3 statically into the platform
   object, as on Windows, would remove it; not done (SDL's Linux backends want the X11 / Wayland / audio
   development files at build time, and a static SDL loads them at run time);
-- the user's clang must compile the 634 game TUs: only clang 23 was tried.
+- the user's clang must compile the 635 game TUs: only clang 23 was tried.
 
 The options for a real guarantee, for the project to choose: build the platform part in a container or chroot of
 the oldest distribution to be supported (the standard answer; needs podman / docker or a chroot, not installed

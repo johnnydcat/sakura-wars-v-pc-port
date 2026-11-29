@@ -81,8 +81,8 @@ afterwards.
 
 ### No disc: placeholder asset includes
 
-Two of the game's translation units `#include` nine byte ranges of the original `main.dol` (seven loading-screen
-pictures and two more, 58,656 bytes), which the decomp's own build writes from the player's dol to
+Three of the game's translation units `#include` ten byte ranges of the original `main.dol` (seven loading-screen
+pictures and two more, 58,656 bytes, and the sound library's 512-byte envelope attack table), which the decomp's own build writes from the player's dol to
 `build/SAKENS/include/assets/*.inc`. A clean checkout has none, so neither the port's build nor `package.py`'s
 reference compile could run. `installer/placeholder_assets.py DECOMP` writes files of the same names and sizes that
 hold zeros (sizes and names from the decomp's public `config/SAKENS/config.yml` and `symbols.txt`; nothing of the
@@ -92,15 +92,16 @@ What that changes, and what it does not:
 
 - The platform part (what ships prebuilt), the game's sources and lists (what the player compiles), the content
   checks: the same as with real includes. The game objects built with placeholders are only the packager's
-  reference (they are never shipped; a game built with them would show black loading screens).
+  reference (they are never shipped; a game built with them stops at start, because the sound player checks the envelope
+  table, `docs/sound.md`).
 - `assets_sha1` in the payload's `manifest.txt` (the SHA-1 of the real byte ranges, which lets `swv-install` accept
   a modified dol whose build inputs are the original bytes) is a constant in `package.py` (`ASSETS_SHA1`); a build
   with real includes computes it and fails if it differs. A hash of the player's data, not the data.
 - The object hash of the Windows installer (`objects_sha256`: "the compiled game code is bit-identical to the tested
   build") now leaves out the translation units that include the asset data (`objects_sha256_skip`, found by the
-  dependency scan: 2 of 634); the dol bytes they are built from are checked by `assets_sha1` instead. So the check
+  dependency scan: 3 of 635); the dol bytes they are built from are checked by `assets_sha1` instead. So the check
   stays meaningful (632 units, bit for bit) and is the same whether the packager had the dol or not. The trade-off:
-  a compiler difference that shows only in those two units would not be seen by the hash (the test run would).
+  a compiler difference that shows only in those three units would not be seen by the hash (the test run would).
 - Nothing else of the reference compile is committed: the boundary symbols it finds are computed again in every
   packaging run from the placeholder build (they are names, the same with any include content).
 

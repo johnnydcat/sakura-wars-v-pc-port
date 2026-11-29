@@ -251,8 +251,9 @@ flags, so `save_unlock.py` leaves the album as it is.
 
 A testing aid: it was written to reach the gallery viewers of the Free & Easy Day (which open only after the
 game has been finished) to test the port's movie and picture viewers. It edits your own save file, keeps a
-backup, and contains nothing of the game: the scrambling tables are read at run time from your game executable,
-`main.dol` or the decompilation (section 1).
+backup, and contains nothing of the game: the scrambling tables and the event picture lists of the seven galleries
+(the table `lbl_803BB5B8` of `text_800E57D4.cpp`, 197 picture ids) are read at run time from your game program
+(`sakurawars5`, `swvgame.dll`), `main.dol` or the decompilation (section 1).
 
 ```
 tools/save_unlock.py SAVEDIR --show                      what the save holds (flags, slots, read marks per script)

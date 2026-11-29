@@ -1023,7 +1023,7 @@ class App(tk.Tk):
         if m == "new":
             does += [f"Into {self.target()}:",
                      "the game data is extracted from the disc image (6.2 GB)",
-                     "the game's program is compiled on this computer from the port's source and linked (634 parts; "
+                     "the game's program is compiled on this computer from the port's source and linked (635 parts; "
                      "about a minute on a fast machine, several on a slow one), then test-started for a few seconds"]
         if m in ("new", "add"):
             src = self.undub_src.get()

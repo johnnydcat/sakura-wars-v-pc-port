@@ -184,7 +184,8 @@ shut down: the handle is set to 0 and the sound is removed from its player. Then
   voice with priority ≤ the new one is stolen; released voices drop to priority 1 (nw4r `PRIORITY_RELEASE`).
 - Every **3 ms AX frame** (144 output samples) the mixer advances the AxManager MoveValues (master, main
   out, reset and aux fades; `SetMasterVolume(ms)` counts `(ms + 2) / 3` frames, as nw4r does) and each
-  voice's EnvGenerator (nw4r's ADSR, with the game's attack and sustain tables, Update(3)). It then
+  voice's EnvGenerator (nw4r's ADSR, with the game's attack and sustain tables, Update(3); see "Envelope tables"
+  below). It then
   computes new target gains, which are ramped linearly over the frame, as AX does:
   `gain = initVolume × extVolume × fade × pauseFade × env(dB→ratio) × master × resetVolume × mainOut ×
   clamp(1 + mainSend)`, times the pan ratio.
@@ -199,6 +200,35 @@ shut down: the handle is set to 0 and the sound is removed from its player. Then
 - Not implemented, because the archive and the game don't use them: aux effects (every fx send is 0; the
   game only calls `ClearEffect`, which runs the AxManager fade state), LPF/biquad, the remote speaker,
   Sound3D, sequences and streams (`START_ERR_INVALID_SOUNDID` for non-WAVE types), and player heaps.
+
+### Envelope tables
+
+nw4r's EnvGenerator uses two 128-entry tables of the game's program (main.dol `.rodata`, decomp
+`src/auto/text_8029B7C0.c`, one of the 12 nw4r::snd units the port replaces). Neither is in this repository:
+
+- **Sustain** (s16, tenths of a dB, 0x803D5310): computed by `snd_engine.cpp` at start-up. The sustain level is
+  an amplitude i/127 and the table its square in dB, `round(400 × log10(i / 127))` for i = 2..127; for i = 0 and 1
+  (where that would be −∞ and −84.1 dB) the table holds −723 and −722. This reproduces all 128 values of the dol (checked
+  against the retail `main.dol`; every value is at least 0.003 away from a rounding boundary, so the C library's
+  `log10` cannot change a result).
+- **Attack** (f32, a factor per millisecond, 0x803D5410): not a formula over the whole range. Entries 0..108 are
+  `((255 − i) / 256)^(1/5)` to within one float step (37 of them differ in the last bit from that formula in
+  float), and entries 109..126 follow a tuned curve, so the table is taken from the player's disc: it is the tenth asset include (`assets/lbl_803D5410.inc`, the decomp's `config.yml` `extract:` list),
+  which dtk writes in a developer checkout and `swv-install` writes from the player's `main.dol`
+  (`docs/installer.md`). `platform/compat/src/swv_snd_tables.c`, a unit of the game objects, defines it as
+  `swv_snd_attack_table_be` (512 bytes as in the dol); `src/main/main.cpp` passes it to
+  `swv_snd_set_attack_table()` before anything else starts. That function converts the big-endian floats and
+  checks the shape (0 < factor < 1 and falling for 0..126, 0 at 127). A build made with placeholder asset
+  includes (zeros) fails that check and stops at start with a message; a sound started without the table stops
+  the program (`FATAL: the envelope attack table was not set`). On Windows the host takes the symbol from
+  `swvgame.dll` through the import table like the other game symbols it uses (`docs/installer.md`).
+  `snd_test api` and `snd_test play` read the table from the dol named by `SWV_MAIN_DOL`.
+
+The prebuilt platform part (Linux `swv_platform.o`, Windows `sakurawars5.exe`) therefore holds neither table;
+`installer/package.py` scans every artifact for the attack table in both byte orders (SHA-256 fingerprints of its
+first 16 bytes, `SND_TABLE_SHA256_16`). Checked in session 26 ("tables", `docs/bringup.md`): the engine's
+envelope values equal the old built-in literals in all 256 entries, and `snd_test api` writes byte-identical
+files before and after the change.
 
 ### 4.4 AX / AI / MIX
 
@@ -266,8 +296,8 @@ Commands (`R` is the directory that contains `DISK1`; `OUT` is a scratch directo
 snd_test info   R                 # summary and survey
 snd_test list   R [first [count]] # sound table
 snd_test decode R OUT 1500        # 1500 evenly spaced sounds, or a comma-separated id list
-snd_test api    R OUT             # nw4r API sequence, writes OUT/api_*.wav
-snd_test play   R 11 3151 14      # plays on the default device
+snd_test api    R OUT             # nw4r API sequence, writes OUT/api_*.wav (needs SWV_MAIN_DOL)
+snd_test play   R 11 3151 14      # plays on the default device (needs SWV_MAIN_DOL)
 ```
 
 ## 7. Open problems

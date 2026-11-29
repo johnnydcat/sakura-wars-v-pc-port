@@ -92,7 +92,7 @@ add_custom_command(OUTPUT "${SWV_THUNKS_C}"
   COMMENT "ldscript_aliases: mwcc thunks" VERBATIM)
 
 add_library(swv_game STATIC ${_swv_srcs} "${SWV_COMPAT_DIR}/src/swv_layout_check.c"
-  "${SWV_COMPAT_DIR}/src/swv_cxx_layout_check.cpp" "${SWV_THUNKS_C}")
+  "${SWV_COMPAT_DIR}/src/swv_cxx_layout_check.cpp" "${SWV_COMPAT_DIR}/src/swv_snd_tables.c" "${SWV_THUNKS_C}")
 target_compile_options(swv_game PRIVATE ${SWV_GAME_ABI_FLAGS} ${SWV_GAME_SEMANTIC_FLAGS})
 # Dev/diagnostic builds only (e.g. "-fsanitize=address;-fsanitize-recover=address" for a sanitizer pass over the
 # game TUs; the executable then also needs SWV_EXE_EXTRA_LINK_FLAGS). Empty by default.

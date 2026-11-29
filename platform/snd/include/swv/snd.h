@@ -18,6 +18,13 @@ extern "C" {
  * Called by the SDL3 backend (swv_audio_init) or by tests. Thread-safe. Returns frames. */
 int swv_snd_mix(int16_t *out, int frames);
 
+/* The attack table of nw4r's EnvGenerator: 128 big-endian floats as in main.dol at 0x803D5410 (the game objects
+ * define it as swv_snd_attack_table_be, platform/compat/src/swv_snd_tables.c; tests read it from a main.dol). It is
+ * game data and not part of this library; it must be set before the first sound starts (a sound started without
+ * it stops the program with a message). Returns 0, or -1 (and keeps nothing) when the bytes are not such a table,
+ * e.g. the zeros of a build with placeholder asset includes. docs/sound.md, "Envelope tables". */
+int swv_snd_set_attack_table(const unsigned char *be);
+
 /* Host volumes (the port's volume settings, docs/options.md), linear, default 1.0, ramped over 20 ms when
  * changed; at 1.0 the output is exactly what it is without them. swv_snd_set_gain: the nw4r sounds (everything
  * the game plays from its sound archive). swv_audio_set_master_gain: the whole output of the SDL stream, the

@@ -6,10 +6,9 @@ A native Windows and Linux port of the Wii release of *Sakura Wars: So Long, My 
 [aurora](https://github.com/encounter/aurora) for graphics, input and windowing. It is not an emulator: the game's
 own code, compiled for the PC, runs on a replacement of the Wii's system libraries and middleware.
 
-**Status: playable, not yet played through by a person.** Every part of the game from the title to the credits
-has been run on Linux, most battles by an automatic player with testing cheats. Played by hand: episode 1 from
-start to finish, parts of episode 2 and the gallery of the Free & Easy Day. Linux has been tested on one machine
-(Arch Linux), Windows on one PC and under Wine. See [Status](#status) and [Known issues](#known-issues).
+**Status: playable.** Every part of the game from the title to the credits has been run on Linux, most battles by
+an automatic player with testing cheats. Linux has been tested on one machine (Arch Linux), Windows on one PC and
+under Wine. See [Status](#status) and [Known issues](#known-issues).
 
 This is a fan project. It is not affiliated with or endorsed by SEGA, Red Entertainment, NIS America or Nintendo.
 
@@ -24,9 +23,11 @@ game on your computer from **your own** disc image. You need:
 - the Wii common key, which every Wii console has built in. It is not included anywhere; the installer asks for it,
   checks it, uses it to read your image and never stores it.
 
-One small exception in the code: `platform/snd/src/snd_tables.inc` holds two 128-entry volume-envelope tables of the
-Wii's sound library (nw4r), with the values the game's program has; the port's sound player needs them to sound
-the same.
+What the installer takes from your disc image: the game's data files (`files/`, about 6 GB, copied as they are)
+and, from the game's program `main.dol`, ten byte ranges that the build compiles into the game: nine pictures
+(the loading screens and two more) and one 512-byte volume-envelope table of the Wii's sound library. Each is
+checked against a hash in the installer before it is used (the hash, not the data, is in the package). The
+second envelope table the sound player needs is computed from its formula.
 
 The one game picture in the repository is a cropped, brightness-boosted screenshot in
 [docs/deviations/](docs/deviations/README.md) that documents a deliberate difference from the Wii; packages do
@@ -56,9 +57,8 @@ Where the port deliberately differs from the Wii release, and how to get the ori
 ## Status
 
 - **Game coverage.** Every game sequence from the title to the credits has been run on Linux, the battles mostly
-  by an automatic player with the win cheat, and every battle has been won at least once. Played by a person:
-  episode 1 from start to finish, parts of episode 2, and the gallery of "The Free & Easy Day in N.Y." Most later
-  scenes have not been compared with the Wii side by side. The coverage table is in
+  by an automatic player with the win cheat, and every battle has been won at least once. Most later scenes have
+  not been compared with the Wii side by side. The coverage table is in
   [docs/bringup.md](docs/bringup.md) ("Session 10 — cov").
 - **Linux** (a 32-bit x86 game on 64-bit x86 Linux): developed and tested on one machine, Arch Linux with an AMD
   GPU (Vulkan through RADV). No other distribution has been tried.
@@ -67,7 +67,7 @@ Where the port deliberately differs from the Wii release, and how to get the ori
   Direct3D 12 ran the game there before later pipeline changes and has not been run since. Not tried on real
   Windows: AMD or Intel GPUs, other Windows installations, a user name with non-ASCII characters (tested under
   Wine only), and the automatic fallback on a machine without a Vulkan driver.
-- **Gamepads**: used by hand with an Xbox controller. Rumble and the Classic Controller mode are untested.
+- **Gamepads**: tested with an Xbox controller. Rumble and the Classic Controller mode are untested.
 
 Details: [docs/PLAN.md](docs/PLAN.md) (status), [docs/windows_build.md](docs/windows_build.md) (what is still open on
 Windows).

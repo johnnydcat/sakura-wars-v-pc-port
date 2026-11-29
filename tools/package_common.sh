@@ -236,8 +236,7 @@ picture).
 9. Status, reporting problems
 -----------------------------
 Work in progress; expect bugs. Every part of the game from the title to the credits has been run on Linux, the
-battles mostly by an automatic player with testing cheats. Played by a person: episode 1 from start to finish,
-parts of episode 2 and the gallery of the Free & Easy Day. Most later scenes have not been compared with the
+battles mostly by an automatic player with testing cheats. Most later scenes have not been compared with the
 Wii. Linux was tested on one machine (Arch Linux); Windows on one PC (Windows, NVIDIA GPU) and under Wine.
 
 Please report problems at https://gitlab.com/johnny-d-cat-group/sakura-wars-v-pc-port/-/issues with:

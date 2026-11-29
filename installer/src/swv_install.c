@@ -1039,7 +1039,7 @@ static void gen_assets(const char* payload, const char* inc_dir) {
     free(out);
     total += (int)size;
   }
-  say("  %d asset includes written from main.dol (%d bytes of the program's data section)", n, total);
+  say("  %d asset includes written from main.dol (%d bytes of the program's data)", n, total);
   free(lines);
   free(text);
 }

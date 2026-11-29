@@ -37,12 +37,12 @@ key, which is not included.
 ### Tested
 
 - Linux: one machine (Arch Linux, AMD GPU). Every part of the game has been run, most battles by an automatic
-  player; episode 1 has been played through by hand, plus parts of episode 2 and the Free & Easy Day's gallery.
+  player.
 - Windows: one PC (NVIDIA Quadro T2000) with Vulkan and Direct3D 11, and under Wine.
 
 ### Known issues
 
-- Not played through by a person; most later scenes have not been compared with the Wii.
+- Most later scenes have not been compared with the Wii.
 - On Windows a console window with the log opens next to the game.
 - The Windows installer is not code-signed: SmartScreen may warn ("More info", then "Run anyway"). Check the
   download against `SHA256SUMS`.

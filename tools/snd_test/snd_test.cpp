@@ -7,7 +7,9 @@
 //   snd_test api    ROOT OUTDIR             drive the nw4r entry points like GnkMsManager does, mix offline
 //   snd_test play   ROOT id [id..]          play sounds on the audio device through SDL3 (swv_audio_init)
 //
-// ROOT is the directory that contains DISK1 (the disc's files/).
+// ROOT is the directory that contains DISK1 (the disc's files/). `api` and `play` start sounds and need the envelope
+// attack table, which is game data: it is read from the main.dol named by SWV_MAIN_DOL (e.g. the decomp's
+// orig/SAKENS/sys/main.dol), docs/sound.md "Envelope tables".
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -961,6 +963,36 @@ static int CmdPlay(const char* root, int argc, char** argv) {
     return ok ? 0 : 1;
 }
 
+// The 512 bytes at 0x803D5410 of the dol (its section table maps the address to a file offset).
+static bool LoadAttackTable() {
+    const char* path = getenv("SWV_MAIN_DOL");
+    if (!path || !*path) {
+        fprintf(stderr, "snd_test: set SWV_MAIN_DOL to a main.dol of the game (the envelope attack table is read from it)\n");
+        return false;
+    }
+    FILE* f = fopen(path, "rb");
+    std::vector<unsigned char> d;
+    if (f) {
+        unsigned char buf[65536];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof buf, f)) > 0) d.insert(d.end(), buf, buf + n);
+        fclose(f);
+    }
+    auto be32 = [&](size_t o) {
+        return o + 4 <= d.size() ? uint32_t(d[o]) << 24 | uint32_t(d[o + 1]) << 16 | uint32_t(d[o + 2]) << 8 | d[o + 3] : 0u;
+    };
+    const uint32_t addr = 0x803D5410, size = 0x200;
+    for (int i = 0; d.size() >= 0x100 && i < 18; i++) {
+        const uint32_t off = be32(i * 4), a = be32(0x48 + i * 4), sz = be32(0x90 + i * 4);
+        if (sz && addr >= a && addr + size <= a + sz && size_t(off) + (addr - a) + size <= d.size()) {
+            if (swv_snd_set_attack_table(&d[off + (addr - a)]) == 0) return true;
+            break;
+        }
+    }
+    fprintf(stderr, "snd_test: %s: no envelope attack table at 0x%08X (not the game's main.dol?)\n", path, addr);
+    return false;
+}
+
 int main(int argc, char** argv) {
     if (argc < 3) {
         fprintf(stderr, "usage: snd_test info|list|decode|api|play ROOT ...\n");
@@ -971,6 +1003,7 @@ int main(int argc, char** argv) {
     if (cmd == "info") return CmdInfo(root);
     if (cmd == "list") return CmdList(root, argc > 3 ? atoi(argv[3]) : 0, argc > 4 ? atoi(argv[4]) : 50);
     if (cmd == "decode" && argc > 4) return CmdDecode(root, argv[3], argv[4]);
+    if ((cmd == "api" || cmd == "play") && !LoadAttackTable()) return 2;
     if (cmd == "api" && argc > 3) return CmdApi(root, argv[3]);
     if (cmd == "play") {
         swv_set_data_root(root);

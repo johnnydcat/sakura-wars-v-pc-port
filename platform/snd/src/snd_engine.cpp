@@ -12,7 +12,28 @@
 
 namespace swvsnd {
 
-#include "snd_tables.inc"
+// nw4r EnvGenerator tables (docs/sound.md, "Envelope tables").
+//
+// Sustain limit in tenths of a dB for sustain level i: the level is an amplitude i/127 and the limit its square in
+// dB, 20*log10((i/127)^2) = 40*log10(i/127), rounded to the nearest tenth of a dB. For i = 0 and 1 (where that would
+// be -inf and -84.1 dB) the table holds -72.3 and -72.2 dB. Computed here; equal to the game's table (main.dol 0x803D5310)
+// in all 128 entries, with at least 0.003 between every value and a rounding boundary.
+//
+// Attack factor per millisecond for attack value i: not a formula over the whole range (the top 19 entries are a
+// tuned curve), so it is not in this repository. The game objects carry it (platform/compat/src/swv_snd_tables.c,
+// an asset include written from the player's main.dol) and the host hands it over with swv_snd_set_attack_table
+// before the audio starts.
+static int16_t kSustainTable[128];
+static float kAttackTable[128];
+static bool g_attackSet = false;
+
+static bool InitSustainTable() {
+    kSustainTable[0] = -723;
+    kSustainTable[1] = -722;
+    for (int i = 2; i < 128; i++) kSustainTable[i] = int16_t(lround(400.0 * log10(double(i) / 127.0)));
+    return true;
+}
+[[maybe_unused]] static const bool g_sustainInit = InitSustainTable();
 
 static void (*g_logFn)(const char*) = nullptr;
 
@@ -46,6 +67,10 @@ int64_t NowNs() {
 // Envelope (nw4r EnvGenerator)
 
 void Envelope::Init() {
+    if (!g_attackSet) {
+        Log("FATAL: the envelope attack table was not set (swv_snd_set_attack_table)");
+        abort();
+    }
     attack = kAttackTable[127];
     hold = 0;
     decay = 65535.0f;
@@ -529,6 +554,26 @@ void InvalidateRange(const uint8_t* b, const uint8_t* e) {
 using namespace swvsnd;
 
 extern "C" {
+
+int swv_snd_set_attack_table(const unsigned char* be) {
+    if (!be) return -1;
+    float t[128];
+    for (int i = 0; i < 128; i++) {
+        const uint32_t w = uint32_t(be[i * 4]) << 24 | uint32_t(be[i * 4 + 1]) << 16 | uint32_t(be[i * 4 + 2]) << 8 |
+                           uint32_t(be[i * 4 + 3]);
+        std::memcpy(&t[i], &w, 4);
+    }
+    // the shape of the table (a zero-filled placeholder or a wrong byte range fails here): factors in (0, 1),
+    // falling with the attack value, and 0 (instant attack) at 127
+    if (!(t[127] == 0.0f)) return -1;
+    for (int i = 0; i < 127; i++) {
+        if (!(t[i] > 0.0f && t[i] < 1.0f) || (i > 0 && !(t[i] < t[i - 1]))) return -1;
+    }
+    std::lock_guard<std::recursive_mutex> lk(E().m);
+    std::memcpy(kAttackTable, t, sizeof t);
+    g_attackSet = true;
+    return 0;
+}
 
 // Host volume of the nw4r sounds (the port's "Sound effects" setting): target and the value reached so far, ramped
 // over 20 ms of output. At exactly 1.0 the samples take the same path as before the setting existed.

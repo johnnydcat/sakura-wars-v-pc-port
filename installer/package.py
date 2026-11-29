@@ -66,7 +66,13 @@ UNDUB_DOL_SHA1 = "5fd99ac89aaa6251d393436af581bdc585397eab"  # sakura-wars-v-wii
 # player's data, not the data: it lets swv-install accept a modified dol whose build inputs are the original bytes.
 # Kept here so that a package can be made without the dol (installer/placeholder_assets.py); with real includes it
 # is computed and must equal this.
-ASSETS_SHA1 = "54238056d2e174e3915e56e825132f5db8ee9cda"
+ASSETS_SHA1 = "b25a631233cf3ccbbd83c81e8d6f74d99d54c329"
+# SHA-256 of the first 16 bytes of the envelope attack table of nw4r's sound library in main.dol (0x803D5410, one of
+# the asset includes; platform/compat/src/swv_snd_tables.c), as the dol stores it (big-endian floats) and as an x86
+# program would (little-endian). Only the game objects built on the player's machine may hold the table; the scan of
+# check_no_common_key looks for these windows in everything that ships, in binary and as text. Hashes, not the data.
+SND_TABLE_SHA256_16 = {"big-endian": "818ebd5c419736da068a1803a9d084188a6c9b5fa08fc3d8cfc1c886fc40d8e8",
+                       "little-endian": "ef526c4c3f3986a7216e22ee3a27f7eeb49917fba18053acd26540a517186637"}
 GAME_TARGET = "swv_game"
 # The Python the GUI runs with: python-build-standalone (https://github.com/astral-sh/python-build-standalone),
 # CPython with Tcl/Tk linked in (Linux) or beside it (Windows), relocatable, needs nothing of the system's. One
@@ -1077,6 +1083,12 @@ def check_no_common_key(paths, work):
         die("the artifact must not contain the Wii common key:\n  " + "\n  ".join(hits))
     log(f"key check: {len(files)} files, {sum(f.stat().st_size for f in files) / 1e6:.1f} MB scanned window by window against the key's "
         f"fingerprint (scanner self test: {forms} forms detected): the Wii common key is not in the artifact")
+    # the same scanner with another fingerprint: the dol's sound envelope table (SND_TABLE_SHA256_16)
+    for order, fp in SND_TABLE_SHA256_16.items():
+        hits = keyscan.scan(exe, files, env={**os.environ, "KEYSCAN_TEST_SHA256": fp})
+        if hits:
+            die(f"the artifact must not contain the game's sound envelope table ({order}):\n  " + "\n  ".join(hits))
+    log("table check: the game's sound envelope table (main.dol 0x803D5410) is not in the artifact, in either byte order")
 
 
 def build_identity():
@@ -1183,6 +1195,12 @@ def checked_assets_sha1(assets_inc, decomp, placeholder):
     if placeholder:
         return ASSETS_SHA1
     got = assets_sha1(assets_inc, assets_table(decomp))
+    inc = assets_inc / "assets/lbl_803D5410.inc"
+    if inc.is_file():   # the fingerprints of the table scan (check_no_common_key) belong to the real table
+        t = bytes(int(x, 16) for x in re.findall(r"0x([0-9A-Fa-f]{2})", inc.read_text()))
+        le = b"".join(t[i:i + 4][::-1] for i in range(0, len(t), 4))
+        if [hashlib.sha256(t[:16]).hexdigest(), hashlib.sha256(le[:16]).hexdigest()] != list(SND_TABLE_SHA256_16.values()):
+            die(f"{inc}: its first 16 bytes do not have the fingerprints SND_TABLE_SHA256_16")
     if got != ASSETS_SHA1:
         die(f"the asset includes' SHA-1 is {got}, not ASSETS_SHA1 {ASSETS_SHA1}: a different dol, or the decomp's extract "
             "list changed (then update ASSETS_SHA1 from a build with the real includes)")

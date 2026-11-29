@@ -145,6 +145,8 @@
 #endif
 
 extern "C" int swv_game_main(int argc, char** argv);
+// game data in the game objects (platform/compat/src/swv_snd_tables.c: an asset include from the player's main.dol)
+extern "C" const unsigned char swv_snd_attack_table_be[0x200];
 extern "C" int swv_gfx_dump_was_frame(unsigned presented);  // platform/gfx/src/gx_vertex.cpp (DEV)
 extern "C" void swv_gfx_dump_request(unsigned n);           // platform/gfx/src/gx_vertex.cpp (DEV)
 extern "C" void swv_input_inject(unsigned hold_mask);  // platform/gfx/src/input.cpp
@@ -1205,6 +1207,23 @@ int main(int argc, char** argv) {
                               "where 'files' is the folder of your own extracted disc that contains DISK1 "
                               "(or start with --data DIR, or set SWV_DATA). See README.txt.";
       MessageBoxW(nullptr, swv::upath::widen(msg).c_str(), L"Sakura Wars V", MB_OK | MB_ICONERROR);
+    }
+#endif
+    return 1;
+  }
+  // The sound player's envelope table comes from the game objects (docs/sound.md, "Envelope tables"); zeros there
+  // mean a build made with placeholder asset includes (installer/placeholder_assets.py), which is not a game to run.
+  if (swv_snd_set_attack_table(swv_snd_attack_table_be) != 0) {
+    std::fprintf(stderr,
+                 "[boot] the sound envelope table in the game objects is not the one of main.dol (built with "
+                 "placeholder asset includes?): this build cannot run. Build the game from your own disc "
+                 "(docs/installer.md).\n");
+#ifdef _WIN32
+    if (!std::getenv("SWV_NO_DIALOG")) {
+      MessageBoxW(nullptr,
+                  L"This build of the game was made without the game's main.dol (placeholder asset includes) and "
+                  L"cannot run. Install the game from your own disc with the installer.",
+                  L"Sakura Wars V", MB_OK | MB_ICONERROR);
     }
 #endif
     return 1;

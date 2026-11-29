@@ -72,6 +72,7 @@ from play-testing and from the project's decisions.
 - [Session 24 — dirs](#session-24--dirs): one per-user folder instead of two (`SakuraWarsV` with `save`, `config`, `cache`, `logs`), `--user-dir` / `SWV_USER_DIR`; file names UTF-8 with the wide Windows functions (non-ASCII user names)
 - [Session 25 — paths](#session-25--paths): every file name UTF-8 inside, UTF-16 at the Windows API (`swv/u8path.h`), long paths with `\\?\`; the game data, the overlay, screenshots and the installation under non-ASCII and long paths; installation folders over 150 characters refused
 - [After session 25 (state at the first release)](#after-session-25-state-at-the-first-release): real Windows (one PC), the pipeline on GitLab's runners
+- [Session 26 — tables](#session-26--tables): the sound envelope tables out of the repository (sustain by formula, attack from the player's dol as a tenth asset include), the save tool's gallery lists read at run time, the inventory of game-derived data; no playthrough statements in the status texts
 
 ## Build and run
 
@@ -3734,3 +3735,106 @@ above where they differ.
   pipeline started by hand, not for an ordinary push (`.gitlab-ci.yml`, `docs/release.md`).
 - **The decompilation repository is public** now, so the port's pipeline fetches it without any job-token
   allowlist (session 20 assumed a private decomp).
+
+## Session 26 — tables
+
+Decisions: (a) the two game-derived tables in `platform/snd/src/snd_tables.inc` (nw4r EnvGenerator, main.dol
+0x803D5310 and 0x803D5410) must not be in the repository or in the prebuilt parts of the packages: "Get the
+tables from the user disc"; the same for any other data copied from the game or its SDK. (b) "Don't include that
+section": no statements about a person's playthrough in the status texts. Run dir `<scratchpad>/runs_tables`,
+test installs in `<scratch>/gui-tests` (deleted afterwards), own headless weston, private Wine prefix, packages
+with `--out` / `--work` in the run dir. Decomp: one change in `config/SAKENS/config.yml` (below); `main.dol`
+SHA-1 unchanged (`bcac2ab2…`) after `ninja`.
+
+### The two tables
+
+- **Sustain** (128 × s16, tenths of a dB): `round(400 × log10(i / 127))` for i = 2..127, −723 and −722 for i = 0
+  and 1, equals the dol in all 128 entries; the closest value is 0.003 from a rounding boundary. Computed in
+  `snd_engine.cpp` at start-up; no data.
+- **Attack** (128 × f32): entries 0..108 are `((255 − i) / 256)^(1/5)` to within one float step (37 differ in the
+  last bit), entries 109..126 a tuned curve (as factors `t / 256` raised to 1/5: t = 143, 137, 132, ...). Not a
+  formula, so it comes from the disc: a tenth asset include, `assets/lbl_803D5410.inc`, added to the decomp's
+  `config.yml` `extract:` list. Every consumer of that list picks it up unchanged: dtk in a developer checkout,
+  `installer/placeholder_assets.py` (zeros), `package.py`'s `assets.txt` and `swv-install`'s writer. A new game unit
+  of the port, `platform/compat/src/swv_snd_tables.c`, includes it as `swv_snd_attack_table_be[512]`;
+  `src/main/main.cpp` hands it to the new `swv_snd_set_attack_table()` before the window opens. That converts
+  the big-endian floats and checks the shape (0 < f < 1 and falling for 0..126, 0 at 127): zeros from placeholder
+  includes are refused, and the program stops with a message (`[boot] the sound envelope table in the game
+  objects is not the one of main.dol ...`; on Windows also a dialog). On Windows the symbol crosses from
+  `swvgame.dll` to the host through the generated import header like the other host -> game symbols (36 now).
+  The old literals were checked first: each equals the dol's float bit for bit.
+- Build flows: developer (`build-g`: dtk writes the include, `cmake/game.cmake` compiles the new unit into
+  `swv_game`); installer (the include is written from the player's dol with the other nine, compiled into the game
+  objects on both platforms; `assets_sha1` now covers 10 ranges, `ASSETS_SHA1` `b25a6312…`;
+  `objects_sha256_skip` finds the new unit by its include: `44,266,633`); placeholders (`ci_build.sh`: the unit
+  compiles from zeros, is left out of the object hash like the two picture units, and the reference links).
+- `package.py` scans every artifact for the table (SHA-256 of its first 16 bytes in both byte orders,
+  `SND_TABLE_SHA256_16`, with the same scanner as the key) and, with real includes, checks that the fingerprints
+  belong to the include. Proven on known files: the BE fingerprint hits `build-g/sakurawars5` (game objects) and
+  the `.inc`, the LE one hits the old `libswv_snd.a` (where the platform part used to carry it); the new
+  `libswv_snd.a` and both new packages are clean. `snd_test api` / `play` read the table from `SWV_MAIN_DOL`.
+- **Not taken**: a table symbol of the decomp's game objects. The tables are defined only in
+  `src/auto/text_8029B7C0.c`, one of the 12 nw4r::snd units the port leaves out (and `package.py` does not ship).
+
+### Other game- or SDK-derived data in the port repository
+
+Searched: `platform/`, `src/`, `tools/`, `installer/`, `cmake/`, tests (comments naming the game or the dol,
+`0x80…` addresses, every numeric list of 8 or more values outside `extern/`).
+
+| What | Origin | Done |
+|---|---|---|
+| `tools/save_unlock.py` `EBG_IDS`: 197 event picture ids of the seven gallery lists | the game's table `lbl_803BB5B8` and its seven lists (`text_800E57D4.cpp`) | removed; read at run time like the scrambling tables (decomp source, `main.dol`, or the game program: the table is found by its pointer to the string `LD_EBG_OTHER.BF1`; ELF, PE and dol address maps). Same 197 ids from all three, from the installed Linux `sakurawars5` and from `swvgame.dll`; `--all` on a save writes a byte-identical file to the old tool's. `swvgame.dll` added to the default places (the split Windows build has the game there, not in the exe) |
+| pan curves (`snd_engine.cpp` `PanRatio`) | nw4r's tables were checked to be `sqrt(1−u)`, `cos(u·π/2)`, `1−u` | already formulas |
+| decay rates, −90.4 dB floor, −0.03125 attack end, hold `(v+1)²/4` | nw4r's EnvGenerator code (constants of the algorithm, not tables) | kept |
+| `mem_map.cpp` low-memory boot values (magics, clocks, arena bounds) | the Wii's documented OS globals, the game's arena from its own layout | kept (hardware/OS interface values) |
+| `installer/` SHA-1 / SHA-256 values (dol, file list, asset ranges, key fingerprint) | hashes of the player's data | kept (hashes, not data) |
+| `crypto.c` SHA-256 constants, `inflate.h` DEFLATE tables, `third_party/` (stb, pl_mpeg) | public standards / open source | kept |
+| `sfd.cpp` MPEG frame rates, dev-tool lists in `dev_autobattle.cpp` | MPEG standard / written for the port | kept |
+| `docs/deviations/compare_native_boosted.png` | a cropped screenshot (README names it) | unchanged; not in packages |
+
+### Sound bit-identity
+
+- The engine's envelope values (a scratch program against the new `libswv_snd.a`, table from the retail dol):
+  attack factors and sustain limits equal the old literals in all 256 entries; zeros are refused.
+- `snd_test api` (offline mix through the nw4r entry points) built from HEAD and from this tree: the three WAV
+  files are byte-identical, and so is the report.
+- Game captures (battle 2001, `--autostart --autobattle --sequence 2001 --frames 7000`, `SDL_AUDIODRIVER=disk`,
+  `--null` on the headless display, no gamepad): the capture is not reproducible run to run even with the same
+  binary (the audio thread meets the game frames at a different 1024-sample block), so each 1-s window of one
+  capture is matched against the other within ±2 s (1-s windows above a level; median normalised correlation,
+  windows that are bit-exact after the shift). Full mix, three old and two new runs: old vs old 0.950 to 1.000
+  median (17 to 58 bit-exact of 95), old vs new 0.900 to 1.000 (9 to 58), new vs new 1.000 (40). The shifts are
+  whole 1024-sample blocks in every pair. Sound effects only (voices, music, movies at 0; 65 to 68 windows): old
+  vs old median 1.000 (23 bit-exact), new vs new 1.000 (29), old vs new 1.000 in all four pairs (23 to 36). No
+  difference beyond what two runs of the same binary show.
+- Windows flow under Wine (the installed games of the HEAD package and of the new package, sound effects only,
+  disk driver set in the prefix, see below): old vs old median 1.000 (21 bit-exact of 70), new vs new 1.000 (25),
+  old vs new 1.000 in all four pairs (20 to 33); new Windows vs new Linux 1.000 (21).
+
+### Packages, installations, clean clone
+
+| Test | Result |
+|---|---|
+| `package.py linux` and `windows` with `--out` / `--work` in the run dir | both pass every content check, the key scan and the new table scan; manifest `assets_sha1=b25a6312…`, `objects_sha256_skip=44,266,633`; Windows: host -> game symbols 36, game objects SHA-256 (without the 3 asset units) `4ea9f1b5…` |
+| AppImage, installed from the retail `.wbfs` (CLI, `--common-key-file`) | "10 asset includes written from main.dol (59168 bytes)", 635 units compiled, test run passed; `save_unlock.py --show --tables-from` the installed `sakurawars5`: 197 of 197 pictures known |
+| Windows setup program under Wine 11.22 (private prefix), same image | "bit-identical to the tested build (`4ea9f1b5…`)", test run passed; the package of HEAD (`b3d0dd8`) installed beside it reports the **same** object hash, so the other 632 game units are unchanged; `--tables-from swvgame.dll` works |
+| where the table is (BE / LE fingerprint) | installed Linux `sakurawars5` and `swvgame.dll`: BE (game objects); old host `sakurawars5.exe` (HEAD package): LE (the platform part carried it); new host `sakurawars5.exe`, new `swv_platform.o`: neither |
+| `tools/ci_build.sh linux` from a clone of the port (HEAD + this change; `extern/aurora` cloned at its pinned commit) in an empty folder, `env -i` (PATH, HOME, LANG), decomp from a local clone with the `config.yml` change committed there (`pins.py` of the copy pointed at that commit), undub and downloads local; no network: the copy's `ci_build.sh` passes `--deps-from` with the developer's `build-release-linux` (and SDL's source from `build-release-windows`) | placeholders "10 files, 59168 bytes of zeros", release build and packaging pass in 385 s, reference link ok, every check passes; the AppImage installs from the retail image and its test run passes |
+| `installer/tests/selftest.py`, `keyscan.py tree`, `py_compile` of the changed scripts | pass |
+
+Found on the way (not changed here):
+
+- `build-release-linux` has `AURORA_SDL3_PROVIDER=system` in its cache (set before release builds linked SDL 3
+  statically; a cache entry is not overwritten), so locally made AppImages link `libSDL3.so.0` dynamically
+  (`payload/link.rsp`), unlike the pipeline's (static, 34.6 MB `swv_platform.o` against 26.9 MB). Reconfigure that
+  directory with `-DAURORA_SDL3_PROVIDER=vendor -DAURORA_SDL3_LINKAGE=static` (needs SDL's source) before making
+  release packages locally.
+- Wine drops `SDL_*` variables from the environment of a Windows program (`wine cmd /c set` shows `SWV_TRACE`,
+  not `SDL_AUDIODRIVER`), so `SDL_AUDIODRIVER=disk` does nothing there and the game opens the default device. Set
+  them in the prefix instead (`wine reg add 'HKCU\Environment' /v SDL_AUDIODRIVER /d disk`), and turn the prefix's
+  sound off (`HKCU\Software\Wine\Drivers` `Audio=""`) for headless runs. Incident: before that was known, one
+  capture run under Wine (about 20 s of the title and the battle start) and the two installers' 600-frame test runs
+  played through the machine's default audio device. Second incident: one `wine reg add` was run without the
+  `winemenubuilder.exe=d` override, and Wine rewrote six existing `wine-extension-*.desktop` file associations of
+  the user's desktop (and re-exported their icons) to point at the private prefix; the `Exec=` lines were set
+  back to the user's own prefix. Every Wine call needs that override.
