@@ -84,11 +84,34 @@ if [ "$TARGET" = windows ]; then
   export XWIN_DIR
 fi
 
+# The build prints several MB of compiler warnings (Dawn), more than a job log may hold (4 MB): the full output goes
+# to a file under .ci/logs (kept as a job artifact), the job log gets a progress line a minute and, on failure, the
+# lines around every error and the end of the file.
+LOGS=$CI_WORK/logs
+mkdir -p "$LOGS"
+quiet() {  # quiet NAME COMMAND...: run with the output in LOGS/NAME.log
+  local name=$1 log=$LOGS/$1.log rc=0; shift
+  ( while sleep 60; do echo "   ... $(grep -a -E '^\[[0-9]+/[0-9]+\]|^package:|^build_release:' "$log" 2>/dev/null | tail -1 | cut -c1-150)"; done ) &
+  local ticker=$!
+  "$@" > "$log" 2>&1 || rc=$?
+  kill "$ticker" 2>/dev/null || true
+  wait "$ticker" 2>/dev/null || true
+  if [ "$rc" != 0 ]; then
+    echo "ci_build: $name FAILED (exit $rc); errors in $log:"
+    grep -a -n -E -B3 -A25 '(^|[^-a-zA-Z_])(error|fatal error)( [A-Z]+[0-9]+)?:|^FAILED:|ninja: build stopped|lld-link: error|undefined symbol|Traceback|package: .*(fail|refus)' "$log" | grep -a -v 'warning:' | tail -400 | cut -c1-400 || true
+    echo "ci_build: last lines of $log:"
+    tail -80 "$log" | cut -c1-400
+    exit "$rc"
+  fi
+  echo "ci_build: $name ok ($(wc -l < "$log") lines in logs/$name.log; $(grep -a -c 'warning:' "$log" || true) warnings)"
+  tail -6 "$log" | cut -c1-300
+}
+
 step "release build (tools/build_release.sh $TARGET)"
-"$ROOT/tools/build_release.sh" "$TARGET" ${JOBS:+--jobs "$JOBS"} -- -DSWV_DECOMP_DIR="$DECOMP" ${XWIN_DIR:+-DSWV_XWIN_DIR="$XWIN_DIR"}
+quiet build-$TARGET "$ROOT/tools/build_release.sh" "$TARGET" ${JOBS:+--jobs "$JOBS"} -- -DSWV_DECOMP_DIR="$DECOMP" ${XWIN_DIR:+-DSWV_XWIN_DIR="$XWIN_DIR"}
 
 step "package (installer/package.py $TARGET)"
-python3 "$ROOT/installer/package.py" "$TARGET" --downloads "$DOWNLOADS" --undub-repo "$UNDUB" \
+quiet package-$TARGET python3 "$ROOT/installer/package.py" "$TARGET" --downloads "$DOWNLOADS" --undub-repo "$UNDUB" \
   ${XWIN_DIR:+--xwin "$XWIN_DIR"} ${RELEASE:+--release "$RELEASE"}
 step "done"
 ls -l "$ROOT/dist"
