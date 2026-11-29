@@ -13,7 +13,7 @@ Each script's header has the details; `docs/bringup.md` records what each one fo
 | `ldscript_aliases.py DECOMP OUT.c [--lib libswv_game.a] [--version SAKENS] [--report OUT.txt]` | resolves the symbol aliases of the Wii linker script for the PC link and generates the this-adjusting thunks |
 | `build_release.sh linux\|windows [--deps-from BUILD_DIR] [--jobs N] [-- cmake args]` | the release build: configures and builds `build-release-linux/` or `build-release-windows/` with `Release`, no default data root and `SWV_RELEASE_BUILD=ON` (`cmake/release.cmake`: file prefix maps for the whole tree, `/Brepro` on Windows, `-O2` on Linux), then fails if the home directory or the user name of whoever built is in the program or in a library. `--deps-from` copies the fetched dependency sources of another build directory instead of downloading them. Input of `installer/package.py` (`docs/installer.md`, "Release builds") |
 | `package_linux.sh [BUILD_DIR [OUT_DIR]]`, `package_windows.sh [BUILD_DIR [OUT_DIR]]`, `package_common.sh` | **development only**: folders with a prebuilt game for testing on your own machines (`dist/dev-only/`, each with a `NOT-FOR-RELEASE.txt`, no archive). They contain compiled game code, so they are **not** release artifacts and must not be published; a release is the installer (`installer/package.py`, `docs/installer.md`). `package_common.sh` also holds the README text of an installed game, which `package.py` uses |
-
+| `ci_build.sh linux\|windows [--release VERSION]` | a release package from a clean checkout with no disc and no game file: fetches the pinned decomp and undub (`installer/pins.py`), writes placeholder asset includes (`installer/placeholder_assets.py`), fetches the pinned downloads, runs `build_release.sh` and `installer/package.py`. What the pipeline's `linux` / `windows` jobs run (`docs/release.md`) |
 | `pso_list.py collect\|build\|check ...` | the pipeline pre-warm list `platform/gfx/pso_list.txt`: `collect` makes it from the per-user `pipeline_cache.db` files of coverage runs (`dev_runs/pso_coverage.sh`), `build` turns it into `initial_pipeline_cache.db` (run by the build and by `installer/package.py`; refuses a list made for another pipeline stamp), `check` validates it and prints what it holds. Regenerating: `docs/release.md`, "Pipeline pre-warm list"; format: `docs/gfx_bridge.md`, "Pipelines and caches" |
 
 ## Checks (read-only; expected result: no findings)
@@ -50,7 +50,10 @@ afterwards (the decompilation's own `ninja` checks the SHA-1 of `main.dol`).
 | `cxx_vconvert.py model\|probe\|asserts\|apply\|pcprobe SCAN.json ...` (see its header) | mwcc's C++ object model (vptr position, vtable layout, one destructor slot) for classes with virtual functions |
 | `gfx_test/wgpipe_rewrite.py [--apply] FILE...` | the game's direct GX FIFO stores (`*(volatile f32 *)0xCC008000 = x`) → `SWV_WGP_*` |
 
-## Save tool
+## Save tool (testing aid)
+
+Written to reach the parts of the game that open only after it has been finished (the gallery of the Free & Easy
+Day), so that the port's viewers there could be tested. It changes your own save and contains no game data.
 
 | Tool | What it does |
 |---|---|

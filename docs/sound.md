@@ -10,8 +10,10 @@ Two changes outside `platform/snd` are needed before the game links against it. 
 Later state (2026-11-27): both changes are made (`SWV_GAME_EXCLUDED_TUS` in `cmake/game.cmake`; the three call
 sites in the decomp under `TARGET_PC`), and the game plays its sound effects, BGM, voices and movie audio
 through this library (`docs/bringup.md`). `SWV_TRACE=audio` prints the output peak level once per second.
-On Windows the library builds with clang-cl (`snd_file.cpp` has a `std::filesystem` path) and opens a
-WASAPI device under Wine; not run on real Windows.
+On Windows the library builds with clang-cl (`snd_file.cpp` has a `std::filesystem` path), opens a WASAPI
+device under Wine and plays on one real Windows PC (`docs/windows_build.md`). Since session 25 of
+`docs/bringup.md` the archive is found and opened through `swv/u8path.h` (UTF-8 names, UTF-16 at the Windows API),
+so a data folder with non-ASCII characters works (tested under Wine).
 
 ## 1. Design
 
@@ -117,7 +119,7 @@ the replacement has no vtables in game memory. Everything game-visible is a POD 
 
 - `Open` resolves the game path below `swv_data_root()`. It skips leading `/` and an Izumi device prefix,
   and matches each path component case-insensitively. Then it reads the 0x28-byte RSAR header with host
-  file I/O (`fopen`/`fseeko`). This does **not** go through the DVD layer (`platform/rvl/dvd.cpp`). The
+  file I/O (`fopen`/`fseeko`). This does **not** go through the DVD layer (`platform/rvl/src/dvd.cpp`). The
   archive is one 597 MB file read at random offsets from the loader thread, and plain reads keep it simple.
   Both layers use the same root, so they find the same files.
 - `LoadHeader` reads the INFO block into the game's buffer, as nw4r does, and parses it into host tables:
@@ -243,7 +245,7 @@ end = GetSample(loopEnd) + 1). PCM8 and PCM16 (big-endian) are handled as well, 
 
 ## 6. Verification
 
-Run on the user's disc (`R = .../SakuraWarsVWii/DATA/files`). Outputs went to the session scratchpad, never
+Run on the developer's own disc image (`R = .../SakuraWarsVWii/DATA/files`). Outputs went to the session scratchpad, never
 the repo.
 
 | Test | Result |
@@ -255,7 +257,7 @@ the repo.
 | All 13,470 sounds against FFmpeg (`decode R OUT 13470`) | **13,470/13,470 bit-identical** (truncating mode), 12,411 stereo, 212 M samples per channel |
 | `snd_test api`: the GnkMsManager call sequence (ctor order, Open → +0x278 = INFO size → LoadHeader → Setup → heap Create → SaveState → LoadGroup → StartSound → Update/mix at 60 Hz → dtors) | 38 checks pass: NOT_DATA_LOADED before LoadGroup; the handle is set, then cleared when the sound ends (frame 157 for a 156-frame sound); `Pause(1,0)` right after the start gives silence and keeps the handle; resume is audible; `SetVolume(0.5, 0)` halves the fitted gain (0.2671 against 0.2673); `Stop(30)` clears the handle after 30 frames; player limit 8 (10 starts leave 8 alive and evict the 2 oldest; a lower priority gets LOW_PRIORITY); DetachSound keeps sounds playing; `SetMasterVolume(300 ms, 0)` gives frame = 100 and silence after 20 frames; output mode; aux volumes; `LoadState(1)` unloads the group and stops every sound and voice |
 | Level and resampling | a 48 kHz stereo sound (3151) comes out as decode × 96/127 on the left with **0 LSB** error over 378k samples. A 16 kHz mono sound (11) gives a fitted gain of 0.5343 against the expected 0.5345 (96/127 × 0.707 sqrt pan) and 24 to 28 dB SNR against FFmpeg/soxr. That gap is filter shape: against scipy's polyphase resampler it is 43 dB, and with the interpolation modelled exactly it is 82 dB |
-| **SDL3 playback** (`snd_test play R 11 3151 14`) on the real device, with `swv_cri_audio_pull` mixed in | PipeWire, "Scarlett Solo 4th Gen", 48000 Hz, 1024-frame buffer: 138,240 / 205,824 / 204,800 frames in 2.88 / 4.28 / 4.27 s (48,013 to 48,042 Hz effective, i.e. real time); 536 callbacks |
+| **SDL3 playback** (`snd_test play R 11 3151 14`) on the real device, with `swv_cri_audio_pull` mixed in | PipeWire, a USB audio interface, 48000 Hz, 1024-frame buffer: 138,240 / 205,824 / 204,800 frames in 2.88 / 4.28 / 4.27 s (48,013 to 48,042 Hz effective, i.e. real time); 536 callbacks |
 | ASan + UBSan (i686) on api, decode and play | clean (after removing a left shift of a negative nibble) |
 
 Commands (`R` is the directory that contains `DISK1`; `OUT` is a scratch directory):
@@ -278,6 +280,7 @@ snd_test play   R 11 3151 14      # plays on the default device
    MIXUpdateSettings, so this is harmless; anything else registered later would see the same cadence.
 4. Surround/DPL2 output modes are mixed as stereo. The game switches DPL2 to stereo anyway.
 5. Windows (H): `snd_file.cpp` used `dirent`/`strcasecmp`/`fseeko` only. It has an `_WIN32` path now
-   (`std::filesystem`, `_stricmp`) and builds with clang-cl (`docs/windows_build.md`).
+   (`std::filesystem`, `_stricmp`) and builds with clang-cl (`docs/windows_build.md`); file names go through
+   `swv/u8path.h` since session 25.
 6. Latency: SDL picks the device buffer (1024 frames ≈ 21 ms here) plus up to one game frame before a
    started sound is heard (nw4r starts voices on the next Update as well).

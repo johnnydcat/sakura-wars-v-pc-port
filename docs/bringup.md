@@ -1,19 +1,29 @@
 # Workstream G: boot and bring-up log
 
-Running log of the PC bring-up of the real executable (`sakurawars5`): each crash or bug with its root cause, the
-fix and the layer, and the milestones reached. Screenshots contain game art and are kept only in the session
-scratchpad, never in the repo.
+**What this is.** The development log of the PC bring-up of the game's executable (`sakurawars5`), written session
+by session while the port was being made, with automated assistance (coding agents doing runs and analysis,
+decisions taken by the project). Each crash or bug is recorded with its root cause, the fix and the layer it was
+fixed in, together with the milestones reached. It is kept in the repository because those root causes explain
+much of the code; it is not a user guide.
 
-Paths in this log are placeholders, not real locations: `<scratchpad>` ("the scratchpad") is the temporary
-directory of the working session, outside the repository; relative paths such as `../SakuraWarsVWii/DATA/files`
-start at the port checkout, which sits next to the decompilation and the extracted disc in one workspace folder;
-`~` is the home directory.
+**How to read it.** The sessions are in chronological order and earlier sections are not rewritten: where a later
+section fixes, replaces or contradicts something, **the later section is right**, and statements such as "not
+tested" or "not run" are true as of their session only (a few are annotated "[later: ...]"). The current state of
+the port is in [README.md](../README.md) ("Status") and the status section of [PLAN.md](PLAN.md); game coverage
+(every game sequence and how it was run) is the coverage table in "Session 10 — cov"; the state at the first
+release is in the [last section](#after-session-25-state-at-the-first-release).
+
+Screenshots contain game art and were kept only in the session scratchpad, never in the repository; file names
+of captures and run scripts mentioned below refer to that scratchpad and are not part of the repository unless a
+repository path is given.
+
+Paths in this log are placeholders, not real locations: `<scratchpad>` ("the scratchpad") and `<scratch>` are
+temporary directories of a working session, outside the repository; relative paths such as
+`../SakuraWarsVWii/DATA/files` start at the port checkout, which sits next to the decompilation and the extracted
+disc in one workspace folder; `~` is the home directory. "Report" / "Request" / "Decision" introduce what came
+from play-testing and from the project's decisions.
 
 ## Index
-
-The log is chronological and earlier sections are not rewritten: where a later section fixes or replaces
-something, the later section is right. The current state of the whole game is the coverage table in
-"Session 10 — cov"; `docs/PLAN.md` has a short status.
 
 - [Build and run](#build-and-run): build commands, data root, basic options and trace switches
 - [PC entry (`src/main/main.cpp`)](#pc-entry-srcmainmaincpp)
@@ -49,18 +59,19 @@ something, the later section is right. The current state of the whole game is th
 - [Session 14 — seam](#session-14--seam): tile grid on 2D pictures above 640x480; tiles stitched with their neighbours' texels
 - [Session 15 — save](#session-15--save): the save format, `tools/save_unlock.py`, the gallery viewers of the Free & Easy Day (four fixes)
 - [Session 15 — seam2](#session-15--seam2): the rest of the 2D screens at 6x and 3x; battle still scene and face / body joins stitched, sprite edges, the GX survey tool
-- [Session 15 — read](#session-15--read): read marks ("skip read text") checked: not lost on PC; the owner's save started at `--sequence 2001`
+- [Session 15 — read](#session-15--read): read marks ("skip read text") checked: not lost on PC; the play-through save under test had been started at `--sequence 2001`
 - [Session 16 — seam3](#session-16--seam3): text log, 3D maps and models above 640x480: no seam, the 3D textures equal Dolphin's at 6x; the sprite-edge code is limited to orthographic draws
 - [Session 17 — sub](#session-17--sub): undub movie subtitles: flicker and the gallery's missing subtitles fixed (one cause, `mwPlyGetCurFrm`); the soft outline at 6x is the Wii's look
 - [Session 18 — font](#session-18--font): sharp text edges above 1x (deviation 11): shader edge on the font's alpha, outline copies joined; setting "Text edges"
 - [Session 18 — gui](#session-18--gui): the installer's window (tkinter wizard around `swv-install --porcelain`), the undub made from the PS2 discs into the overlay (= the image's overlay, file for file), added later or removed; Python bundled per platform
-- [Session 19 — walk](#session-19--walk): "free movement is locked to 8 directions": the Wii walks the same way (the game's own per-axis dead zone), no port bug; Dolphin and PC tables, the walk probe; then (owner's decision) the "Map walking: Free" setting, default on (deviation 12), and a round Standard stick dead zone
+- [Session 19 — walk](#session-19--walk): "free movement is locked to 8 directions": the Wii walks the same way (the game's own per-axis dead zone), no port bug; Dolphin and PC tables, the walk probe; then (decision) the "Map walking: Free" setting, default on (deviation 12), and a round Standard stick dead zone
 - [Session 20 — release](#session-20--release): the Windows installer as one program (own self-extracting launcher), the release pipeline (`.gitlab-ci.yml`, `tools/ci_build.sh`), packaging from a clean clone without any game file (placeholder asset includes), static SDL 3 on Linux, version stamps
 - [Session 21 — win2](#session-21--win2): the first run on real Windows: text broken with Sharp (a float -> `s8` conversion in the decomp's palette code, vectorised with saturation by the Windows compiler; not Direct3D), the window at the top left with its title bar off-screen (position 0,0 given to aurora); window placement and restore, log file `sakurawars5.log`, start-up check of the text edges, `[display]` summary lines
 - [Session 22 — pso](#session-22--pso): "black for a few seconds" on the first 3D scene on Direct3D 12: aurora skipped draws whose render pipeline was still compiling; draws now wait (per render pass, budget per frame), four compile threads, a shipped pre-warm list (`platform/gfx/pso_list.txt`, 688 configurations) compiled in the background from start-up, the pipeline-cache stamp
-- [Session 23 — vk](#session-23--vk): Vulkan the Windows default (owner's decision), then Direct3D 12, then Direct3D 11, chosen by the port (aurora-0007: the port's order, no Null fallback, adapter filter, set-up errors fail the attempt, one Dawn cache per backend); "Graphics backend" row; reasons in the log; `backend_auto_avoid=` after a device loss / crash / unfinished start; clean message and exit status 4 when nothing works
+- [Session 23 — vk](#session-23--vk): Vulkan the Windows default (decision), then Direct3D 12, then Direct3D 11, chosen by the port (aurora-0007: the port's order, no Null fallback, adapter filter, set-up errors fail the attempt, one Dawn cache per backend); "Graphics backend" row; reasons in the log; `backend_auto_avoid=` after a device loss / crash / unfinished start; clean message and exit status 4 when nothing works (Vulkan and Direct3D 11 later confirmed on real Windows: see the last section)
 - [Session 24 — dirs](#session-24--dirs): one per-user folder instead of two (`SakuraWarsV` with `save`, `config`, `cache`, `logs`), `--user-dir` / `SWV_USER_DIR`; file names UTF-8 with the wide Windows functions (non-ASCII user names)
 - [Session 25 — paths](#session-25--paths): every file name UTF-8 inside, UTF-16 at the Windows API (`swv/u8path.h`), long paths with `\\?\`; the game data, the overlay, screenshots and the installation under non-ASCII and long paths; installation folders over 150 characters refused
+- [After session 25 (state at the first release)](#after-session-25-state-at-the-first-release): real Windows (one PC), the pipeline on GitLab's runners
 
 ## Build and run
 
@@ -560,7 +571,7 @@ below.
 - **The msb** contains the LIPS choice texts ("(Save the Captain!)", "I can't abandon my teammates!", ...) and
   script function names `PadWait`, `ClearClick`, `GetClickCountAll`, `GetClickCountPackage`. Candidates:
   - a click/mash or pointer LIPS waiting for input that the PC never delivers (pointer/IR or shake);
-  - or the message whose text failed to load or look up. The lead's point: the text should appear *before* any
+  - or the message whose text failed to load or look up. Point raised in review: the text should appear *before* any
     choice, so the empty window is itself a symptom.
 - **Not yet done.** Identify the pending MSCR command. A per-instruction trace was being run when the session
   stopped. The place to hook it is `ScrHandle_ExecInstruction` (decomp `text_800A2FC0.c`), right after
@@ -599,7 +610,7 @@ Helper scripts are now in the repo:
 - `tools/fcscan.py`: FourCC constant classifier over `src/`.
 - `tools/dev_runs/`:
   - `runlong.sh NAME FRAMES SHOT_EVERY ARGS...`: fresh save; screenshots and log in `$SWV_RUN_DIR`, default
-    `/tmp/swv_runs`.
+    `/tmp/swv_runs` (the script's default).
   - `runsave.sh`
   - `gslg3.sh NAME FRAMES GDBSCRIPT ARGSFILE [ARGS]`: gdb run, adds `--sequence 2001`.
   - `redirect.py` / `w1_run.sh`: composite-redirect so a covered window still screenshots (removed since:
@@ -632,7 +643,7 @@ Next steps, in order:
 ## Session 7
 
 Started from `6a8fd26` (port) / `0c3ee4b18` (decomp `pc-port`) after the reboot. Scratchpad run dir:
-`$SWV_RUN_DIR = <scratchpad>/runs`. Nothing is committed (the lead reviews and commits).
+`$SWV_RUN_DIR = <scratchpad>/runs`. Nothing is committed in this session (commits are made after review).
 
 ### `--autobattle` fixes (dev tool, input only)
 Two ways the autoplay stalled the first battle before the event was ever reached (seen in runs A1/A2):
@@ -744,7 +755,7 @@ fighting in the air?" prompt and the flight tutorial. Units now: 3 STARs, the bo
 Aerial phase, state reached (not finished):
 - Run C4 (no cheats, 300k frames): 3 boss parts (ids 1001, 1002, 1003) and one flying enemy destroyed, then no
   further kills from ~frame 155k to 300k.
-- Run D (the lead's `--god --attack 10`, 240k frames): ground phase done at ~78k, aerial from 81.6k, the same
+- Run D (`--god --attack 10`, as asked for in review; 240k frames): ground phase done at ~78k, aerial from 81.6k, the same
   three boss parts gone by 129k, then no further kills for 110k frames. Left: ids 1000, 1008, 1004, 1005, 1006,
   all at (100, -800).
 - The autoplay steers in the ground plane toward the unit position and locks on within 32 units. The remaining
@@ -759,7 +770,7 @@ Aerial phase, state reached (not finished):
   a radio voice) or a missing texture.
 
 ### Running without the desktop: `tools/dev_runs/runheadless.sh`
-During the session the user started playing on the same desktop; the automated window got minimised and every
+During the session the developer's desktop was in use by a person playing; the automated window got minimised and every
 `import -window` failed (`screenshot ... (FAILED)`: a minimised or covered window cannot be captured, and
 `redirect.py` does not help for an unmapped window). Automated runs now go to a headless weston + Xwayland
 display (`weston --backend=headless --renderer=gl --xwayland`, display `:1`; a second one on `:2` allows two runs
@@ -778,7 +789,7 @@ with "Produced invalid SPIRV". `runredir.sh` (redirect.py wrapper) was kept for 
   autoplay now leaves A alone while the LIPS unit (`MrsGetUnit(0x1002)`, busy bit) is active, so timed choices
   run out as they did with the slow A taps of the earlier sessions; after 3000 frames it presses A anyway.
 
-### Session 7 end state (wrapped up at the lead's request)
+### Session 7 end state (wrapped up on request)
 - **Regression check of the motion-mask fix in the story: NOT done.** Episode 2 was reached three times
   (`--sequence 1020`), but each run stopped in the Cameratron tutorial of its first scene, before the
   free-movement map or any event model. The autoplay got two additions for it, neither of which gets through:
@@ -791,8 +802,8 @@ with "Produced invalid SPIRV". `runredir.sh` (redirect.py wrapper) was kept for 
   tutorial by hand once and keep the save.
 - **Battle 2001 by autoplay: not finished** (last run F, `--god --attack 10`, 420k frames: boss parts 1000, 1004,
   1005, 1006 left; kills at 93k, 97k, 177k, 192k, 260k, 314k after adding a lock-on attempt from a distance when
-  blocked). A 1.5M-frame run was started and stopped at the wrap-up. The lead reports that the user has since
-  played the battle to its end by hand on this build.
+  blocked). A 1.5M-frame run was started and stopped at the wrap-up. Reported since: the battle has
+  been played to its end by hand on this build.
 - **ASan pass: not started** (no `build-asan` dir exists).
 - No temporary tracing is left in the decomp (`grep -rn TEMPTRACE src include` = 0). Decomp changes of this
   session: the four call sites in `text_8001A024.cpp`, `text_8001BB20.cpp`, `text_800500B0.c`.
@@ -857,7 +868,7 @@ is loaded (the prompt came 250 frames early and autoplay's A took "Please do!", 
 
 ## Session 8 — r2d
 
-2D / story-scene rendering (user reports A–F, episode 1). Nothing committed. Run dir: `<scratchpad>/runs_r2d`
+2D / story-scene rendering (play-test reports A–F, episode 1). Nothing committed. Run dir: `<scratchpad>/runs_r2d`
 (scripts in `runs_r2d/scripts`, own headless weston displays). Decomp `main.dol` SHA-1 unchanged
 (`bcac2ab2…`), `build-g` builds.
 
@@ -907,7 +918,7 @@ At a content scale that is not an integer (any window but 640x480 multiples) aur
 integer rectangle (`floor`/`ceil` of the scaled source) into a texture of the rounded size, e.g. 867 rows
 into 865 at 1236x927: every iteration shrinks the held picture towards the centre (measured with the wipe
 alpha forced to 255 in gdb: after ~14 iterations a strip of the new scene shows at the top). Before the
-aspect fix the window's two axes had different scales, each with its own rounding; the user's "squish at the
+aspect fix the window's two axes had different scales, each with its own rounding; the reported "squish at the
 centre" was not reproduced in exactly their window state, only this mechanism at 1236x1010 with FIT. Fix: `GXCopyTex` passes the unrounded rectangle,
 the resolve samples exactly it (filtered blit when it is fractional). Same test after the fix: the held CG
 stays put (top rows unchanged). At 640x480 the path is byte-identical (integer rect, plain copy).
@@ -976,7 +987,7 @@ Dolphin capture of Subaru's dash, so this is unconfirmed.
 Same view (tutorial prompt, three STARs) in Dolphin and on PC with the current tree: env-map strength is the same
 to the eye. Checked: env texture (C8 + RGB5A3 TLUT) decodes to the same image as Dolphin's dump; K3.r = 0x40 on
 both; forcing K3 = 0 / 0xff gives the same no-env / full-chrome pictures on both; aurora's generated shader is
-`mix(prev, env, K3.r)` with texgen NRM * TEXMTX5 as programmed. The user's shots predate r2d's blend fix; the aerial
+`mix(prev, env, K3.r)` with texgen NRM * TEXMTX5 as programmed. The reported shots predate r2d's blend fix; the aerial
 phase (shot 006) was not re-checked.
 
 ### Dev tooling added (small, platform/gfx + src/main; shared GX state handling is not changed)
@@ -993,8 +1004,8 @@ stub the way r3d's scripts do). `dscripts/ghost.py` fits `frame = a*shift(CG, dx
 
 - **A, drift: there is none on the Wii.** Frame dumps of the 1011 CG crossfade at internal resolution 1x and
   2x: the outgoing CG stays at dx = dy = 0 for the whole fade (alpha 1.00, 0.84, 0.69, 0.54, 0.39, 0.29, 0.19,
-  0.05 per two frames). PC, same fit at 640x480 and at 1236x1010: dx = dy = 0 as well. (The user has since
-  said the up-left drift is the PS2 version's.) Nothing was added for it.
+  0.05 per two frames). PC, same fit at 640x480 and at 1236x1010: dx = dy = 0 as well. (Reported since: the up-left
+  drift is the PS2 version's.) Nothing was added for it.
 - **E and the "wavy horizontal line across the centre" of event CGs: atlas bleed.** `DivCg_Draw` draws an event
   CG as quads that each sample one 64-texel cell of 256x256 atlases (uv in steps of 0.25); the cells of an
   atlas are unrelated parts of the picture, and the quads are 64 x 68.57 logical pixels (448 lines stretched to
@@ -1060,10 +1071,10 @@ settings → B → B → back in the battle, Minus opens the turn menu (`b3_c.pn
 
 ### Gamepad
 
-- The user's controller: at the time of the check the kernel had no gamepad at all (`/proc/bus/input/devices`,
+- The play-tester's controller: at the time of the check the kernel had no gamepad at all (`/proc/bus/input/devices`,
   `lsusb`: nothing; no Xbox device in the journal since boot; the paired Bluetooth "Xbox Wireless Controller"
   was `Connected: no`). Nothing in the game could have seen it. The game's own path was therefore tested with a
-  virtual Xbox 360 pad through `/dev/uinput` (writable for the user; scratchpad `runs_inp/vpad.py`).
+  virtual Xbox 360 pad through `/dev/uinput` (writable for the logged-in user; scratchpad `runs_inp/vpad.py`).
 - SDL (system lib32 SDL3) enumerates it, aurora adds it to port 0, buttons / sticks / triggers / hot-plug all
   arrive. On the headless test display the window never has the focus and SDL then drops gamepad input:
   the tests set `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1`. Not set by default.
@@ -1100,7 +1111,7 @@ settings → B → B → back in the battle, Minus opens the turn menu (`b3_c.pn
   Verified (r2d): the same battle event at 2x internal / 640x480 window: grid lines on every 64-pixel cell
   border before (run B13), none after (B15, B18); at 1236x1010 none in any of the event CGs (B19; B6 is the
   "before"); at 1434x1076 with and without the integer scale none (B22 / B21); 640x480 unchanged (B20). Triangle
-  cells get the same inset. The user's "wavy line across the centre" was not reproduced as such on a cockpit
+  cells get the same inset. The reported "wavy line across the centre" was not reproduced as such on a cockpit
   CG; the cell borders of these CGs are the only lines found.
 
 ## Session 8 — wavy ("wavy horizontal line across the centre" of the cockpit CGs)
@@ -1591,7 +1602,7 @@ Details and the list of what only real Windows can confirm: `docs/windows_build.
 
 - **Windows build:** main `0d28a0b` + working tree compiles for `i686-pc-windows-msvc` (clang-cl, lld-link, xwin)
   with 0 errors; nothing in the decomp or the platform layers needed a Windows fix. The old build directory
-  (`.claude/worktrees/agent-a3aa704c9bbc9adf2/build-win32`) was reused: remove its `CMakeCache.txt`, configure
+  (`<scratch>/build-win32`, in an older working tree) was reused: remove its `CMakeCache.txt`, configure
   with `-S <main tree> -B <that dir>` and the toolchain file; Dawn's objects stay valid. The worktree's own
   sources there are stale and unused. Its old cache is kept as `CMakeCache.txt.worktree`.
 - **SDL3 is now static on Windows** (`cmake/aurora.cmake`: vendor + static). The prebuilt `SDL3.dll` imported
@@ -1832,7 +1843,7 @@ What each one checks was read with `g_scr.gdb` (script instruction calls) and th
 
 Run dir `<scratchpad>/runs_undub` (`keep/`: comparison frames and Dolphin logs; `scripts/`: the checks named
 below). Decomp `main.dol` SHA-1 unchanged (`bcac2ab2…`), build-g builds. The image tested is
-`SakuraWarsV_Undub.iso`, SHA-1 `6b6a95e9…`, which is the reference build of the undub repo's current `patcher/`.
+an undub test image, SHA-1 `6b6a95e9…`, which is the reference build of the undub repo's current `patcher/`.
 
 ### What the undub image changes
 Every file of the image was compared with the retail tree (byte compare; `changed.tsv`): **328 data files +
@@ -1917,7 +1928,7 @@ manifest text for the undub dol and a README paragraph; `docs/installer.md` upda
 
 ### Addendum: the undub image was rebuilt (corrected reference `bc8462d8…`)
 The undub repo's fix was built with both PS2 discs (`build.py`, `make_kit.py`, `apply_undub.py` end to end) and
-the user's `SakuraWarsV_Undub.iso` replaced: old SHA-1 `6b6a95e9…` (defective), new
+the undub test image replaced: old SHA-1 `6b6a95e9…` (defective), new
 `bc8462d844c1ec7c16c60eb492e9f7456398ecc3`, same size. Only the 42 files (plus FST / H3 / TMD) differ. With the
 new image: Dolphin with MMU on starts battle 2001 without error; the PC game logs no
 `chunk alignment repaired` line (the repair in `platform/cri/src/chunk_repair.cpp` stays for images built with
@@ -1927,7 +1938,7 @@ the first kit). `fix_alignment.py` in the undub repo turns an old image into the
 The prompts are movies (`DISK1/MOVIE/mv2600..mv2622`, a battle clip with the controller diagram in the picture),
 not textures. The undub build had replaced four of the Wii's clips (mv2604, mv2606, mv2607, mv2618) by the PS2
 ones, and the Wii-only mv3320 by the PS2 file of that name (a copy of mv3220). The undub now keeps those five
-Wii files (its NOTES section 10); `SakuraWarsV_Undub.iso` was replaced again: old SHA-1 `bc8462d8…`, new
+Wii files (its NOTES section 10); the undub test image was replaced again: old SHA-1 `bc8462d8…`, new
 `b9fbf3bd687fae1b4048f74f7b303d21a66a9156`. Only the five movies (plus FST / H3 / TMD) differ, `main.dol` is
 unchanged. PC game with the new data, `--autostart 600 --autobattle --sequence 2001`: Wii Remote + Nunchuk in the
 attack tutorial (f20000–f30000), no `chunk alignment repaired` line, opening movie subtitles drawn.
@@ -1938,7 +1949,7 @@ of mv3220 under that name, and the Wii restored it with a new sound track. The u
 `--jpn-disc` and then builds mv3320 from the Wii video packs and the Japanese release's sound packs (its NOTES
 section 10b). Two undub references exist since: `b9fbf3bd…` (two discs, unchanged) and
 `e84946a9408b0cdabdc4c34b8fe19e70569c5678` (three discs); they differ in `DISK1/MOVIE/mv3320.sfd` only, `main.dol`
-is the same. `SakuraWarsV_Undub.iso` was replaced by the second one (old SHA-1 `b9fbf3bd…`). PC game, build-g
+is the same. The undub test image was replaced by the second one (old SHA-1 `b9fbf3bd…`). PC game, build-g
 unchanged, a scratch data tree with the new file in the place of mv1000, `--autostart`: the movie plays from the
 first to the last frame at its rate (the same screenshots as with the retail mv3320 put there), and the sound
 output captured with `SDL_AUDIODRIVER=disk` correlates 1.0000 with FFmpeg's decode of the Japanese track (0.73
@@ -2092,7 +2103,7 @@ changed; no menu leads there.
 
 ## Session 13 — opt
 
-Owner request: an expanded options menu with fullscreen / windowed, English / Japanese audio and text, and
+Request: an expanded options menu with fullscreen / windowed, English / Japanese audio and text, and
 separate volumes. Design and user description: `docs/options.md`. Run dir `<scratchpad>/runs_opt` (own headless
 weston display, 1280x720; `run.sh` / `seq.sh` start a private copy of the binary, `xshot.sh` captures the
 game's window from the X side, `scripts/` has the analysis scripts named below). Nothing committed. Decomp
@@ -2115,7 +2126,7 @@ game's window from the X side, `scripts/` has the analysis scripts named below).
   textures (`HTSF`), 13 in a battle-map script (`GHSL`), 5 in a raw tail (`option.dia`, `saveload.dia`,
   `continue.dia`, `tcvr.bin`, `MRS_GRBIND.DAT`), 1 in `ABRS`. `firstread.bin` differs in one `GTPA` only (the
   movie subtitle table). Files that carry both "text" and "voice" matter: every script file (lines and the
-  voice entry each plays), every movie (picture and sound). That, and the owner's decision, is why the
+  voice entry each plays), every movie (picture and sound). That, and the decision taken on it, is why the
   version is one switch (`docs/options.md`, B.2). Script: `scripts/chunkdiff.py`, list in `chunkdiff.txt`.
 - Files of the other version that are read at boot and kept (log of an undub run, `from the overlay:` lines
   before the title): `firstread.bin`, `VOICE/vl0.afs` (its table), `IF/CAUTION/mccheck.gtp`. Hence "takes effect
@@ -2191,7 +2202,7 @@ only: not run under Wine in this session.
 
 ### Addendum: HOME opens the settings, stick dead zone, both versions in the developer build
 
-Three follow-ups from the owner. Decomp `main.dol` SHA-1 unchanged; build-g builds.
+Three follow-ups from play-testing. Decomp `main.dol` SHA-1 unchanged; build-g builds.
 
 **HOME.** What the game did with HOME on the PC, from the code (`GnkHbm_Calc`, decomp `src/auto/homebutton.cpp`):
 with the menu allowed it stops rumble, remembers and mutes the volumes, pauses BGM, voices and sounds, starts
@@ -2239,10 +2250,10 @@ archive (median gain 0.704); back to US release in the screen, restart: movie 1.
 
 ### Addendum 2: HOME everywhere, Alt+Enter, Exit game
 
-After the owner's test on the real desktop (Guide button, F11, fine stick movement and the version switch
+After a test by hand on a real desktop (Guide button, F11, fine stick movement and the version switch
 work there). Decomp `main.dol` SHA-1 unchanged; build-g builds; `abi_check.py --platform`: 0.
 
-**HOME is never refused.** The owner saw the Wii's "HOME not available" icon when pressing HOME in the opening
+**HOME is never refused.** A play-test showed the Wii's "HOME not available" icon when pressing HOME in the opening
 movie and wanted that logic gone. `GnkHbm_Calc` now treats HOME as not pressed on the PC (one line,
 `TARGET_PC`), so neither the menu path nor the icon path can start, and the earlier hook (`swv_pc_home_button`)
 is gone; the port reads the HOME bit of the pad the game reads and opens its screen (`pc_options.cpp`,
@@ -2260,7 +2271,7 @@ after that, the autoplay went on (`back from Save`, `Resume`). The save file loa
 Game reaches the intermission menu (`sv_load.png`). The same with the very first save of a run (the file's
 creation at boot): `sv_pause_boot`.
 
-**Exit game** (owner request): a third button with a question (No selected). Yes writes the ini, closes the
+**Exit game** (request): a third button with a question (No selected). Yes writes the ini, closes the
 screen and calls what the window's close button calls. The game's own shutdown check (`GnkCheckShutdown`) does
 nothing while the "no reset now" flag is up, so an exit during a save waits for it. Runs, each ending with
 `OSShutdownSystem(0)` and exit status 0: title screen (`e1`, with the question answered No first; `e1/m.png`),
@@ -2271,7 +2282,7 @@ shutdown; the file loads, `sv_load.png`), and the boot-time save (`sv_exit_boot`
 **Alt+Enter.** Reported as not working on the real desktop (X11, IceWM, US layout) while F11 works. Not
 reproduced: on an Xvfb display with IceWM and real X key events (XTEST: `scripts/xkey.py`; a uinput keyboard
 would have typed into the desktop session, so it was not used), the previous code already switched on Left
-Alt+Enter. IceWM has no binding for it and no input method is running, so the cause on the owner's machine is
+Alt+Enter. IceWM has no binding for it and no input method is running, so the cause on the reporting machine is
 not known. Hardened anyway (`on_sdl_event` in `main.cpp`): Alt is taken from the key event's modifier bits
 (Alt or AltGr), from the Alt keys' own press / release events by position, and from the keyboard state; Enter,
 the second Return code and keypad Enter count; a second Alt+Enter within 0.6 s is ignored (a focus change
@@ -2286,7 +2297,7 @@ line means the key never arrived.
 
 ## Session 14 — seam
 
-Owner report, internal resolution 6x: "while it is more slight, there is still visible seams/blocking on large
+Report, internal resolution 6x: "while it is more slight, there is still visible seams/blocking on large
 background images", with three screenshots (an event CG of the first battle, and two frames of the pan over the
 theatre front). Result: fixed for every picture drawn by `DivCg_Draw`, which is every 2D picture of the story
 parts; 640x480 output is unchanged. Deviation 3 is rewritten; design in `docs/gfx_bridge.md`, "Textures: tile
@@ -2297,7 +2308,7 @@ Nothing committed. Decomp `main.dol` SHA-1 unchanged (`bcac2ab2…`); `abi_check
 
 ### What the seams were
 
-Measured in the owner's 3840x2880 screenshots (mean absolute colour step between two neighbouring pixel rows or
+Measured in the reported 3840x2880 screenshots (mean absolute colour step between two neighbouring pixel rows or
 columns, in 8-bit levels, against the same between the rows / columns around them):
 
 | Screenshot | Lines | Step on the line | Elsewhere |
@@ -2384,8 +2395,8 @@ differ in timing between any two runs and are measured each on its own best grid
 
 | Scene | 6x before | 6x after | 3x before | 3x after | 2x before | 2x after |
 |---|---|---|---|---|---|---|
-| battle event CG of screenshot 1 (owner's file: 5.37 / 4.74) | 5.37 / 5.41 | 0.96 / 0.95 | | | | |
-| theatre pan, three frames (owner's files: 6.12 / 12.17, 6.53 / 15.85) | 5.96 to 6.45 / 11.7 to 17.5 | 1.17 to 1.27 / 1.17 to 1.36 | 3.05 to 3.49 / 5.8 to 9.4 | 1.27 to 1.39 / 1.29 to 1.44 | 2.27 to 2.49 / 4.6 to 6.6 | 1.36 to 1.42 / 1.37 to 1.64 |
+| battle event CG of screenshot 1 (reported file: 5.37 / 4.74) | 5.37 / 5.41 | 0.96 / 0.95 | | | | |
+| theatre pan, three frames (reported files: 6.12 / 12.17, 6.53 / 15.85) | 5.96 to 6.45 / 11.7 to 17.5 | 1.17 to 1.27 / 1.17 to 1.36 | 3.05 to 3.49 / 5.8 to 9.4 | 1.27 to 1.39 / 1.29 to 1.44 | 2.27 to 2.49 / 4.6 to 6.6 | 1.36 to 1.42 / 1.37 to 1.64 |
 | event CG of sequence 1010 (two faces set in) | 5.70 / 5.08 | 0.94 / 1.01 | 2.93 / 3.02 | 0.96 / 1.11 | 1.98 / 2.22 | 1.01 / 1.29 |
 | daytime background alone | 6.64 / 26.81 | 1.07 / 1.82 | 3.66 / 14.03 | 1.21 / 1.89 | 2.83 / 8.63 | 1.37 / 2.00 |
 | room with a standing character | 5.67 / 6.42 | 0.97 / 1.18 | 2.58 / 3.24 | 0.92 / 1.08 | 2.17 (window edge) / 2.66 | 2.17 / 1.13 |
@@ -2520,7 +2531,7 @@ made by a re-implementation of the format (bromide 1; every field set) returns 1
 changed returns 0. Before the fix a valid code could not pass (the digits it was converted with were out of order within each word); that was read from the code, not run on an old build. Not done: typing a code
 on the pad and getting its reward from the script.
 
-### Verification (on copies of the owner's save, `save_unlock.py --all`)
+### Verification (on copies of a play-through save, `save_unlock.py --all`)
 
 | What | Result |
 |---|---|
@@ -2532,7 +2543,7 @@ on the pad and getting its reward from the script.
 | Photo album | opens empty ("Now Printing", 1/1) and closes; not seen with photos in it |
 | Cleared day, real path | title card, the visit, room, theater map, "View the photos" opens the first picture list |
 | Leaving | "Go to sleep" → the day's save question → the game rewrites the file: flags and slot intact, back to the title |
-| Main game | Load Game lists the owner's slot and loads it to the intermission menu; the main menu shows the six heroines |
+| Main game | Load Game lists the play-through save's slot and loads it to the intermission menu; the main menu shows the six heroines |
 | 3x internal resolution | one picture list looked at (`SWV_RENDER_SCALE=3`): no tile seams in the samples taken |
 
 ### Open
@@ -2540,7 +2551,7 @@ on the pad and getting its reward from the script.
 - The photo album with photos; a photo outing; the quiz; the costume event; a password typed on the pad.
 - Second-play-through scenes that `s[16]` enables in the story (Ratchet as partner in episode 7): read from the
   scripts, not played.
-- An observation, not followed up: in the owner's save the read marks of `s0101.msx` are all 0 (278 messages)
+- An observation, not followed up: in the play-through save the read marks of `s0101.msx` are all 0 (278 messages)
   and `s0102` / `s0103` have no record, while battle event scripts and `s0104` are marked. A Wii save at the same
   point has them. Either those scenes were played before the system data was first saved, or read marks of
   story scripts are lost somewhere on PC ("skip read text" would be what suffers). Answered in "Session 15 — read": not lost.
@@ -2548,7 +2559,7 @@ on the pad and getting its reward from the script.
 
 ## Session 15 — read
 
-Question from the save session: the owner's save (episode 2) has a record for `s0101.msx` with no message
+Question from the save session: the play-through save (episode 2) has a record for `s0101.msx` with no message
 marked and none for `s0102` / `s0103`, while a Wii save at a similar point has all three. Are read marks lost on
 PC ("skip read text" skips only marked text)? **No.** Run dir `<scratchpad>/runs_read` (own weston, save folders,
 ini; `run.sh`, `grun.sh` + `marks.gdb` (breakpoints on `ScrMesMark_*` / `AdvSuspend_*System`), `skip.gdb`,
@@ -2571,16 +2582,16 @@ read text while the button is held).
 |---|---|
 | New Game, sequence 1010 to the first intermission, Save | `s0101.msx` 133 of 278 marked: 0-20, 29-59, 72-104, 120-135, 185-199, 214-217, 238-247, 275-277 (the autoplay's branch). The Dolphin saves of earlier sessions (Wii game, other LIPS answers) have 132 with the same block structure |
 | that save → restart → Load Game → 1011 → Save | `s0101` still 133, `s0102.msx` 339 of 1343; gdb counted 339 `ScrMesMark_Set` calls for it, one per message shown. The two system-data builds at start-up (`AdvSuspend_SaveSystem` before the load) do not touch the file (byte-identical after 600 frames) |
-| New Game with `--sequence 2001`, battle by `--win-battle`, 1013, Save at the episode 2 intermission | `s0101.msx` record with 0 of 278, no `s0102` / `s0103`, then the battle event scripts and `s0104.msx` 24 of 24: **the owner's save, record for record** (gdb: `s0101` is loaded and its record added at the start of 1010, then the dev option switches to 2001 before any message) |
+| New Game with `--sequence 2001`, battle by `--win-battle`, 1013, Save at the episode 2 intermission | `s0101.msx` record with 0 of 278, no `s0102` / `s0103`, then the battle event scripts and `s0104.msx` 24 of 24: **the play-through save, record for record** (gdb: `s0101` is loaded and its record added at the start of 1010, then the dev option switches to 2001 before any message) |
 | cleared copy of the first save (`s[16] = 1`, option "message skip" = 1, bits 29-40 cleared), New Game again | marked messages are skipped (no voice, 12-30 frames each against 50-120 with skip off), messages 29-40 are shown and voiced exactly as with skip off (`skip1.txt` / `skip0.txt`) |
 | the same save played to the next Save | 29-40 marked again, plus the messages of the branches taken this time (167 of 278): the game re-marks text whenever it is shown |
 
-Expected state from the Wii: the owner's own Wii save (Dolphin, episode 1, 1:19:00) has `s0101` 130,
+Expected state from the Wii: a Wii save made in Dolphin (episode 1, 1:19:00) has `s0101` 130,
 `s0102` 301, `s0103` 479 marked and no battle records yet, the same shape as the PC runs. A Dolphin run of the
 same autoplay route was not made (the Wii has no autoplay; the branches differ with the answers). The Dolphin saves
 made by earlier sessions show a jump of their own (`s0102` with 0 marks, no `s0103`, then the battle).
 
-### The owner's save
+### The play-through save
 
 Its records say how it was made: `s0101` loaded but not one message finished, `s0102` / `s0103` never loaded,
 an episode-2 slot at 0:20:45 play time. That is a game started with `--sequence 2001` (or New Game at 1010 left
@@ -2597,7 +2608,7 @@ the autoplay chose it again every 120 frames forever; now a Save that does not o
 four times ("Save not available") and the autoplay resumes. And the
 "already saved at this menu" pointer is forgotten outside sequence 100: the next intermission's menu object can
 sit at the same address, and the autoplay then resumed without saving (`src/main/dev_autobattle.cpp`).
-Side note: `s0103.msx` has 1699 messages in the US data and 1698 in the owner's Wii save (made from other data:
+Side note: `s0103.msx` has 1699 messages in the US data and 1698 in that Wii save (made from other data:
 the undub overlay replaces `s0103`; not checked which) with the same signature, so a switch of game version keeps the record and its
 bits, which then belong to shifted messages after the first difference. Not followed up.
 
@@ -2785,7 +2796,7 @@ frame-scheduled input, `survg.sh` under gdb for the gallery), `all.sh SURVEY SCA
 
 ## Session 16 — seam3
 
-Owner request: look at the text log, the 3D maps and the model textures for stitching (the three areas session
+Request: look at the text log, the 3D maps and the model textures for stitching (the three areas session
 15 left unopened). Result: no seam or filtering defect in any of them; one guard added so that the sprite-edge
 code can never touch a 3D draw (it never had, measured). 640x480 output is unchanged. Run dir
 `<scratchpad>/runs_seam3` (own headless weston; `scripts/` has the helpers named below, `keep/` the crops).
@@ -2878,10 +2889,10 @@ both sides), `cmp3.py` (1x / PC 6x / Dolphin 6x crops), `pxcmp.py`; Dolphin: `ds
 
 ## Session 17 — sub
 
-Three owner reports about the movie subtitles of the undub version (subtitles: "Session 10 — undub"). Two of
+Three reports about the movie subtitles of the undub version (subtitles: "Session 10 — undub"). Two of
 them had one cause in the port's Sofdec player, fixed in `platform/cri/src/mwply.cpp`; the third is the look of
 the Wii's own text at 6x. Run dir `<scratchpad>/runs_sub` (own headless weston, own ini / save folders, a copy of
-the owner's save with `s[16]` cleared for the gallery; `keep/` has the crops and sheets named below). The decomp
+the play-through save with `s[16]` cleared for the gallery; `keep/` has the crops and sheets named below). The decomp
 was not changed. Nothing committed.
 
 ### Flicker after a line (and no subtitles in the gallery): `mwPlyGetCurFrm` cleared the frame object
@@ -2930,7 +2941,7 @@ behaviour.
   `GnuMovie_Phase3Pre` that logs the "line showing" flag of every frame (`g_p3.gdb`), and screenshots every 30
   frames: the build before toggles it in runs of 1-12 frames after each line, the fixed build has four clean
   runs; the sheet `keep/sheet_p3fix6.png` shows the lines.
-- The gallery (copy of the owner's save, the movie list opened as in session 15), every entry played to its end
+- The gallery (copy of the play-through save, the movie list opened as in session 15), every entry played to its end
   at 60 Hz under gdb (`g_sub.gdb`: the movies added, every printed line, and at the end of each movie the number
   of `Text` entries of each track it found, `GnuMovie_FindFrameIndex(..., 0x7FFFFFFF, "Text")`);
   `scripts/vcheck.py` compares. The story's mv1000 prints its 5 lines (entries 0-4), the gallery's 1000+1001 the
@@ -2948,7 +2959,7 @@ Dolphin (it would need the gallery opened on the Wii side); argued from the libr
 
 ### Open
 
-- The sharper-text options above, if the owner wants one.
+- The sharper-text options above, if one is wanted (decided in session 18).
 - 6x was not captured at every frame (see above); the flag log covers it.
 
 ### The "fuzzy outline" at 6x: the Wii's text, the same in Dolphin
@@ -2978,15 +2989,15 @@ deviation with a switch, 1x unchanged: (a) sharpen the alpha of glyph textures a
 alpha 0.5 after the bilinear lookup, for the font atlas only), which gives hard glyph edges and a cleaner,
 still banded outline; (b) draw the outline copies at a fraction of the offset per render pixel step to fill the
 band evenly (changes the outline's shape); (c) a high-resolution font from outside the disc, which the port
-does not have. Waiting for the owner's choice.
+does not have. Open: a choice between them (made in session 18).
 
 ## Session 18 — font
 
-Owner decision after session 17: at high internal resolution the text, and most of all the subtitle outline,
+Decision after session 17: at high internal resolution the text, and most of all the subtitle outline,
 looks fuzzy; of the three ways offered, (a) "sharpen the font texture's edges above 1x". Done as deviation 11,
 default on, setting "Text edges: Sharp / Original" (`text_edges=`, `SWV_TEXT_EDGES`). Design:
 `docs/gfx_bridge.md`, "Textures: text edges". Run dir `<scratchpad>/runs_font` (own headless weston, own ini copied
-from the owner's and own save folders; `keep/` has the crops named below, `scripts/` the helpers). Decomp `main.dol`
+from the play-tester's, and own save folders; `keep/` has the crops named below, `scripts/` the helpers). Decomp `main.dol`
 SHA-1 unchanged (`bcac2ab2…`); `abi_check.py`: 0. Nothing committed.
 
 ### What the game's text is
@@ -3049,8 +3060,8 @@ own primitive and the first copy of a glyph cannot be told from a glyph without 
 ### Open
 
 - The outline is a little darker than on the Wii on average (the stripes between the copies are filled); the
-  outer rim, where one copy alone covers, keeps the Wii's 70 % and reads as a lighter edge. If the owner finds the
-  outline too heavy, the widening (0.5 texel, `aurora-0005`) is the knob.
+  outer rim, where one copy alone covers, keeps the Wii's 70 % and reads as a lighter edge. If the
+  outline is found too heavy, the widening (0.5 texel, `aurora-0005`) is the knob.
 - The 2-bit glyph art shows as slight facets on curves at 6x (bilinear edge); the bicubic variant was not worth its
   16 taps on the crops.
 - `tools/gfx_test` links prebuilt aurora archives (`build-aurora32`) that do not have the new aurora function; it
@@ -3058,7 +3069,7 @@ own primitive and the first copy of a glyph cannot be told from a glyph without 
 
 ## Session 18 — gui
 
-Owner request: a GUI installer like the Sakura Wars 1 port's, with the undub installable together with the
+Request: a GUI installer like the Sakura Wars 1 port's, with the undub installable together with the
 port or separately later (as the English there). Design, protocol, page flow, user guide and results:
 [installer.md](installer.md), section 7. In short:
 
@@ -3088,9 +3099,9 @@ tour, clang missing), Windows package under Wine (failure tour, new install with
 the undub from the discs added); `--game-version undub` on the installation made from the discs draws mv1000's
 subtitles. Not run: real Windows, other distributions. Run dir: `<scratchpad>/runs_gui` (own weston displays
 `:1` (pixman, GUI) and `:2` (GL, game), private Wine prefix, `t_scenario.py`, `run_gui.sh`, `run_wine.sh`,
-`ovl_compare.py`); downloads in `../inst-work/gui-dl`.
+`ovl_compare.py`); downloads in `<scratch>/gui-dl`.
 
-### The Linux installer as an AppImage; SmartScreen note (owner decisions)
+### The Linux installer as an AppImage; SmartScreen note (decisions)
 
 - `package.py linux` now makes `dist/SakuraWarsV-installer-x86_64.AppImage` (30.0 MB) the SW1 way: pinned
   appimagetool 1.9.1 and type2 runtime 20251108 (given to `package.py`, SHA-256 checked), AppDir with `AppRun`,
@@ -3111,9 +3122,9 @@ subtitles. Not run: real Windows, other distributions. Run dir: `<scratchpad>/ru
 
 ## Session 19 — walk
 
-Owner report: on the free-movement maps (the theatre in "The Free & Easy Day in N.Y.") the host walks in 8
-directions only, though a slight push walks slowly, so the stick is read as analog. Owner: Xbox controller,
-`stick_deadzone=5` in their ini. Result: **the Wii does the same**; the quantisation is the game's own and the
+Report: on the free-movement maps (the theatre in "The Free & Easy Day in N.Y.") the host walks in 8
+directions only, though a slight push walks slowly, so the stick is read as analog. Reporter's set-up: Xbox controller,
+`stick_deadzone=5` in the ini. Result: **the Wii does the same**; the quantisation is the game's own and the
 PC gives the game the same values. Nothing in the game or the bridge was changed. Decomp untouched.
 
 ### What the game does (decomp text_801F3EF4.cpp, PPC asm checked)
@@ -3142,7 +3153,7 @@ stub, A until `AmvPuppet_UpdatePad` is hit; the Nunchuk stick through the pipe, 
 `SWV_WALK_PROBE` (src/main/dev_autobattle.cpp, docs/controls.md), `--autostart 600 --autobattle --sequence 1031`,
 the same map; `inject` = the dev KPAD injection, `vpad` = an SDL virtual gamepad inside the process (SDL → aurora's
 binding and its 24.4 % per-axis cut → the bridge's dead zone → KPAD), with `stick_deadzone` standard and 5 (the
-owner's). Dolphin's pipe input is scaled by Dolphin's stick emulation, so its rows are given by the KPAD value the
+reporter's). Dolphin's pipe input is scaled by Dolphin's stick emulation, so its rows are given by the KPAD value the
 game got (raw of 128). "heading" = direction of the game's move input (`atan2(+0xB0, +0xAC)`; 0 = right, 90 =
 forward); the walked heading from the position agrees wherever the host was not sliding along a wall.
 
@@ -3187,7 +3198,7 @@ run above, as now); the D-pad's ±1 stays. Only the host's walk on the maps chan
 and battles read other paths. Risks: it is not the Wii's feel (the snap helps to walk straight along streets and
 into doors; with 360 degrees a stick held slightly off drifts into walls, which the game's collision slide
 mostly absorbs), the 22 / 68-degree walk quirk disappears, and a radius-based run threshold makes the run start
-a little later on diagonals than now. Needs the owner's decision.
+a little later on diagonals than now. Needs a decision (taken: addendum below).
 
 ### Not tested
 
@@ -3195,7 +3206,7 @@ A physical controller (the virtual SDL gamepad covers SDL → aurora → bridge,
 the Free & Easy Day theatre itself (same `AmvPuppet` code; the tests used the episode 3 theatre grounds of
 1031); a real Wii.
 
-### Addendum: "Map walking: Free (360°)", default on (owner's decision)
+### Addendum: "Map walking: Free (360°)", default on (decision)
 
 **Game side** (decomp, `TARGET_PC`; `main.dol` SHA-1 unchanged `bcac2ab2…`). `IzPadClient_Update`
 (text_8037EDD0.cpp) keeps each axis's raw value before `IzPadAxis_ToButtons` cuts it, in the axis record's unused
@@ -3262,7 +3273,7 @@ sense (passages between areas were walked by the autoplay; the circle runs hit w
 
 ## Session 20 — release
 
-Owner requests: "make it so the Windows package is a plain exe instead of the zip, like the Sakura Wars 1 PC port"
+Requests: "make it so the Windows package is a plain exe instead of the zip, like the Sakura Wars 1 PC port"
 and "make it so that the installer will build in the repo on a pipeline to create releases". Design and use:
 [installer.md](installer.md), "The Windows package: one program"; [release.md](release.md).
 
@@ -3302,15 +3313,15 @@ and "make it so that the installer will build in the repo on a pipeline to creat
   discs added; cached starts 0.2 s; 15 files deleted from the cache repaired; two instances at once (one rename
   wins); `--setup-clean`; a wrong `common-key.txt` next to the program is found. Under Wine started from a Unix
   shell the program believes it has a console of its own and asks for Enter at the end of a command-line run.
-- Not exercised: a GitLab runner (images, caches, job token, upload, release), xwin's licence step, real Windows
-  (SmartScreen, antivirus, the console when double-clicked), a non-ASCII user profile folder, another distribution.
+- Not exercised: a GitLab runner (images, caches, job token, upload, release) [later: the pipeline ran on GitLab's runners, checks, linux, windows and sums passed; upload and release have not run, see the last section], xwin's licence step, real Windows
+  (SmartScreen, antivirus, the console when double-clicked) [later: the installer ran on one real Windows PC], a non-ASCII user profile folder, another distribution.
 
 ## Session 21 — win2
 
-Two reports from the owner's first run on real Windows (installer package of session 20): "it has some issues with
+Two reports from the first run on real Windows (installer package of session 20): "it has some issues with
 sharp text" (two screenshots: message window and movie subtitle as faint broken fragments), and "the window is
 stuck in the top left, and I can't move the window (can't even see the taskbar). The window being in the top left
-is also something in Linux". Answers to the lead's questions: "Text edges: Original" fixes the text; display
+is also something in Linux". Answers to follow-up questions: "Text edges: Original" fixes the text; display
 scaling 100 %, 1920x1080; no title bar, the black area is only the 640x480 picture. Later request: a log file on
 Linux too. Run dir `<scratchpad>/runs_win2` (own headless weston for Linux runs, a second weston with `--debug` for
 screenshots of a Wine virtual desktop, Xvfb + IceWM for window placement, a private Wine prefix). Decomp: one
@@ -3319,7 +3330,7 @@ change under `TARGET_PC`, `main.dol` SHA-1 unchanged (`bcac2ab2…`).
 ### A. The text: a compiler difference, not the shader
 
 - **Not reproduced on Linux at first** (3x, 6x, 2x, a 640x480 window at 6x): fine. So the D3D path was suspected
-  (the lead's candidate 1). Dawn's `tint` was built from the Dawn tree of the build (scratch dir, target `tint`),
+  (candidate 1 of the first analysis). Dawn's `tint` was built from the Dawn tree of the build (scratch dir, target `tint`),
   aurora got a dev dump of its generated shaders (`AURORA_DUMP_WGSL`, aurora-0005), and the two text shaders were
   translated to FXC-HLSL, DXC-HLSL and SPIR-V: all valid, derivatives at the top level, nothing suspicious. The
   shader was nevertheless rewritten to take no derivative of a sampled value (the alpha and its gradient from the
@@ -3327,7 +3338,7 @@ change under `TARGET_PC`, `main.dol` SHA-1 unchanged (`bcac2ab2…`).
   (6x / 3x crops of a subtitle and a message line, at most a few levels on edge pixels), and a start-up check was
   added (below).
 - **Reproduced under Wine with the Windows build on Vulkan**: at 2x (1280x960 window) and at 6x the message text
-  was exactly the owner's picture, and "Original" was visibly lighter than on Linux. So: not Direct3D, but the
+  was exactly the reported picture, and "Original" was visibly lighter than on Linux. So: not Direct3D, but the
   Windows build. The shaders dumped under Wine were byte-identical to Linux's; the font texture
   (`SWV_DUMP_TEX`) was identical; the alpha TLUT (`SWV_DUMP_PRIMS`) was not: Linux `00ff 0fff ... 75ff 87ff 97ff
   ... edff ffff`, Windows `... 75ff 7fff 7fff ...`. The palette source (`gHyFontPalettes`, printed from both builds)
@@ -3392,9 +3403,9 @@ change under `TARGET_PC`, `main.dol` SHA-1 unchanged (`bcac2ab2…`).
   instance at a time never did. Not investigated further (the run script / display, not the port); the comparison
   runs above were made one at a time.
 
-### Open / for the owner
+### Open
 
-- Which backend real Windows picks (D3D12 first, then D3D11 / Vulkan) and whether the Direct3D path draws the text
+- [later: answered in sessions 22, 23 and the last section] Which backend real Windows picks (D3D12 first, then D3D11 / Vulkan) and whether the Direct3D path draws the text
   edge right: the start-up check answers this in the log (`start-up check passed` / `FAILED`) and `--text-test
   card.png` saves the card.
 - `sakurawars5.exe` is still a console program (a console window opens when started from the start menu).
@@ -3402,9 +3413,9 @@ change under `TARGET_PC`, `main.dol` SHA-1 unchanged (`bcac2ab2…`).
 
 ## Session 22 — pso
 
-Owner's report (Windows, Quadro T2000, Direct3D 12 picked by Dawn, 6x in a 1120x840 window): "when first loading a
+Report (real Windows, Quadro T2000, Direct3D 12 picked by Dawn, 6x in a 1120x840 window): "when first loading a
 3D space (namely the first battle with sequence 2001), the screen was black for a few seconds, before everything
-came in ... seems to only happen on first load". Their log: `No bundled initial pipeline cache found`, backend
+came in ... seems to only happen on first load". The log: `No bundled initial pipeline cache found`, backend
 D3D12, the 600-frame line over the battle's first load at 50.6 fps (60 elsewhere), no error. Run dir
 `<scratchpad>/runs_pso` (own headless weston, private HOME / XDG folders per run, so aurora's per-user caches and
 the Mesa shader cache start empty; a private Wine prefix). No decomp change. Details and the design:
@@ -3428,7 +3439,7 @@ the Mesa shader cache start empty; a private Wine prefix). No decomp change. Det
   (`DAWN_USE_BUILT_DXC=OFF` forces `use_dxc` off), so every pipeline is two FXC compiles
   (`d3dcompiler_47.dll`, `D3DCOMPILE_OPTIMIZATION_LEVEL0`, IEEE strictness) on aurora's single thread; FXC is far
   slower than RADV for aurora's large generated shaders, so the 45 pipelines of that frame take seconds: the
-  owner's black screen. The 50.6 fps fits a CPU-bound compile running beside the game. Dawn caches the FXC output
+  reported black screen. The 50.6 fps fits a CPU-bound compile running beside the game. Dawn caches the FXC output
   in `dawn_cache.db`.
 
 ### What was done
@@ -3455,7 +3466,7 @@ the Mesa shader cache start empty; a private Wine prefix). No decomp change. Det
 4. Stamp `gx13-16815366dc73de41` (aurora's `GXPipelineConfigVersion` 13 and a hash of the three headers that
    define the configurations), the same on Linux and Windows; battle 2001's rows under Wine and on Linux are
    byte-identical (89 of 89).
-5. Not done: DXC (would be a much longer Dawn build and two DLLs to ship; for the lead), FXC
+5. Not done: DXC (would be a much longer Dawn build and two DLLs to ship; left as a decision), FXC
    `d3d_skip_shader_optimizations` (unmeasurable here), holding the previous picture while pipelines are missing
    (the wait makes it unnecessary in every measured case; a frame whose budget runs out still shows what is ready,
    and says so in the log).
@@ -3480,7 +3491,7 @@ the Mesa shader cache start empty; a private Wine prefix). No decomp change. Det
   archive inside Dawn's DXC sources (`third_party/directx-shader-compiler/src/test/Object/Inputs/thin-path.a`):
   harmless and older than this session.
 
-### For the owner (Windows)
+### For the Windows test
 
 With the new build the first battle should appear at once or after a short pause, never black or half drawn. In
 `sakurawars5.log`: `Seeded pipeline cache from ... (688 rows merged ...)`, then `[gfx] pipelines: 688 known
@@ -3491,8 +3502,8 @@ machine), any `[gfx] frame F: waited X ms for N pipelines` lines around the firs
 
 ## Session 23 — vk
 
-Owner's decision, verbatim: "Make Vulkan the Windows default with the fallback and settings row." Context: on the
-owner's PC (Quadro T2000) Dawn picked Direct3D 12, which works but compiles each pipeline with FXC twice; Vulkan is
+Decision: "Make Vulkan the Windows default with the fallback and settings row." Context: on the
+real Windows test PC (Quadro T2000) Dawn picked Direct3D 12, which works but compiles each pipeline with FXC twice; Vulkan is
 what every test used. Run dir `<scratchpad>/runs_vk` (own headless weston with `--debug` for captures, private
 HOME / XDG folders, `--config` / `--save` / `--log` per run, a private Wine prefix). No decomp change.
 
@@ -3553,10 +3564,10 @@ run did not use once its warm-up is done.
 | Wine, killed at frame ~150 | next start: `the last start on Vulkan ended before its first 600 frames ...: Vulkan is tried last` |
 | caches | the Wine prefix has `dawn_cache.db` and `dawn_cache_d3d11.db`; the Vulkan warm-up after the Direct3D 11 runs and after the failed D3D12 attempts took 1.2 s of compile time (cached) against 5.7 s for the first run |
 
-### Not verified / for the owner
+### Not verified
 
-- Vulkan on real Windows hardware has not been run by anyone; Direct3D 12 is confirmed by the owner on one NVIDIA
-  machine. The fallback on a real machine without a Vulkan driver, Dozen, and two-GPU laptops were reasoned from
+- Vulkan on real Windows hardware has not been run by anyone; Direct3D 12 is confirmed on one NVIDIA
+  machine. [later: Vulkan and Direct3D 11 confirmed on that machine; see the last section] The fallback on a real machine without a Vulkan driver, Dozen, and two-GPU laptops were reasoned from
   Dawn's code (adapter sorting, `EnumAdapterByGpuPreference`), not run.
 - What to send: the `[display] backend setting: ...` and `[display] backend: ...` lines of `sakurawars5.log`, the
   `[display] start:` line, `[gfx] pipeline warm-up done ...` (Vulkan compile time against the D3D12 numbers of
@@ -3565,7 +3576,7 @@ run did not use once its warm-up is done.
 
 ## Session 24 — dirs
 
-Owner's request, verbatim: "I don't want two different directories in the AppData folder (one for save data and
+Request: "I don't want two different directories in the AppData folder (one for save data and
 one for the other game data). Instead make it so they share 1 folder, but have different sub folders to designate
 their contents. Don't worry about migrating current installs, as this isn't public yet." Run dir
 `<scratchpad>/runs_dirs` (own headless weston, a private HOME per run, a private Wine prefix). No decomp change.
@@ -3631,7 +3642,7 @@ caches stay in the one folder rather than `$XDG_CACHE_HOME` (the request was one
 | `installer/tests/selftest.py` | all passed |
 | installer window, Done page (`--selftest`, screenshots) | Linux: `Saves: ~/.local/share/SakuraWarsV/save ... Controller bindings and shader caches are next to it, in ...`; the Windows wording with `APPDATA=C:\Users\Jörg桜\...` shows the name intact |
 
-For the owner's own machine (by hand, nothing migrates): move `savefile.dat` and `banner.bin` from
+For an installation made before this session (by hand, nothing migrates): move `savefile.dat` and `banner.bin` from
 `%APPDATA%\SakuraWarsV` into `%APPDATA%\SakuraWarsV\save`, move `input.json` from `%APPDATA%\Sakura Wars V` into
 `%APPDATA%\SakuraWarsV\config` if bindings were changed, and delete `%APPDATA%\Sakura Wars V` (its caches are
 rebuilt; or move its `*.db` files into `%APPDATA%\SakuraWarsV\cache` to keep them). Linux: the same under
@@ -3639,9 +3650,9 @@ rebuilt; or move its `*.db` files into `%APPDATA%\SakuraWarsV\cache` to keep the
 
 ## Session 25 — paths
 
-Owner's decision, verbatim: "Yes, fix the non-ASCII path issue." (the item session 24 left open: the movie and sound
+Decision: "Yes, fix the non-ASCII path issue." (the item session 24 left open: the movie and sound
 readers opened the data files in the ANSI code page). Run dirs `<scratchpad>/runs_dirs` and test installs in
-`inst-work/gui-tests` (deleted afterwards): own headless weston, private Wine prefixes, the Windows setup program
+`<scratch>/gui-tests` (deleted afterwards): own headless weston, private Wine prefixes, the Windows setup program
 built with `package.py windows --out` into the test folder. No decomp change.
 
 ### Found
@@ -3696,12 +3707,30 @@ pl_mpeg's file functions are not used (the movie reader feeds it from memory); a
 | the release exe under Wine with a 336-character data root (non-ASCII components) | sound archive, ADX music and movies load |
 | Linux: game copied to `linref2_ü`, data through a folder named `データ_ü`; game from an ASCII folder (per-user folder layout of session 24) | both as before |
 
-Not verified: real Windows (Wine has no MAX_PATH limit of its own, so the `\\?\` paths ran but the limit they
+Not verified: real Windows [later: the port ran on one real Windows PC; a non-ASCII profile and paths over 260 characters still only under Wine] (Wine has no MAX_PATH limit of its own, so the `\\?\` paths ran but the limit they
 avoid was never hit; a real 260-character failure was not reproduced); the F8 key itself (an injected `--key` does
 not reach the keyboard state F8 reads; the same file calls are used by `--screenshot`).
 
 Incident: one Linux reference run started `build-g/sakurawars5` through a symbolic link, so the program found the
-owner's `build-g/sakurawars5.ini` (it looks next to the resolved executable) and appended `window=800x600` and
+developer's own `build-g/sakurawars5.ini` (it looks next to the resolved executable) and appended `window=800x600` and
 `window_pos=38,59` to it and wrote `build-g/sakurawars5.log`. Both lines were removed again (the log said the
 file had no `window=` before: "first start: chosen from the display") and the new log deleted; later runs used
 copies of the executable.
+
+## After session 25 (state at the first release)
+
+State as of 2026-11-29, before the first public release; it supersedes the "not verified" notes of the sessions
+above where they differ.
+
+- **Real Windows: one PC** (Windows, NVIDIA Quadro T2000). The installer (the one setup program) works there and
+  the installed game runs. Vulkan, the Windows default since session 23 and chosen automatically there, is
+  confirmed, and so is Direct3D 11. Direct3D 12 ran the game on that PC before the pipeline changes of session 22
+  (the reports of sessions 21 and 22) and has not been run again since.
+- **Not seen on real hardware**: the automatic fallback from a machine without Vulkan (only under Wine, session
+  23); AMD or Intel graphics on Windows; any other Windows version; a Windows profile with a non-ASCII name, and
+  paths over 260 characters (both only under Wine, sessions 24 and 25).
+- **Pipeline**: the GitLab pipeline has run successfully on GitLab's hosted runners (`checks`, `linux`, `windows`,
+  `sums`). `upload` and `release` have never run: there is no release tag yet. Pipelines run only for a tag or a
+  pipeline started by hand, not for an ordinary push (`.gitlab-ci.yml`, `docs/release.md`).
+- **The decompilation repository is public** now, so the port's pipeline fetches it without any job-token
+  allowlist (session 20 assumed a private decomp).

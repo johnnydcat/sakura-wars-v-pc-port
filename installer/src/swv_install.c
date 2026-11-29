@@ -292,11 +292,13 @@ static void usage(void) {
     "  --python PROGRAM the Python for --ps2-disc (default: the one bundled with the installer)\n"
     "  --version        print the installer's release and exit\n\n"
     "Run without --disc to be asked for the image. Re-running continues an interrupted installation.\n"
-    "To uninstall, delete the folder; save games are stored elsewhere (see README.txt in the folder).\n\n"
-    "The Wii common key: a disc image is encrypted, and reading it needs the 16-byte key that every Wii console\n"
-    "and every Wii disc tool has. It is NOT included in this installer and the installer cannot supply it; you\n"
-    "provide it. In this order: --common-key, --common-key-file, the environment variable " KEY_ENV " (32 hex\n"
-    "digits), a file " KEY_FILE_BIN " (16 bytes) or " KEY_FILE_TXT " (32 hex digits) next to this program (or next to the AppImage);\n"
+    "To uninstall, delete the folder; save games are stored elsewhere (see README.txt in the folder).\n"
+    "Problems: https://gitlab.com/johnny-d-cat-group/sakura-wars-v-pc-port/-/issues (attach DEST/install.log).\n\n"
+    "The Wii common key: a disc image is encrypted, and reading it needs the 16-byte key that is built into every\n"
+    "Wii console. It is NOT included in this installer and the installer cannot supply it; you provide your own\n"
+    "(for example from a key dump of your own console). In this order: --common-key, --common-key-file, the\n"
+    "environment variable " KEY_ENV " (32 hex digits), a file " KEY_FILE_BIN " (16 bytes) or " KEY_FILE_TXT " (32 hex\n"
+    "digits) next to this program (or next to the AppImage);\n"
     "otherwise the installer asks for it. The key is checked against a fingerprint before anything is done, is\n"
     "used to read the image, and is never stored, printed or logged.\n");
 }

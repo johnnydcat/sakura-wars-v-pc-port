@@ -129,7 +129,7 @@ aurora's `GXCallDisplayList` copies the list into the FIFO, so the game may free
 
 **The game's direct FIFO stores** (214 lines in 10 files) are rewritten in the decomp under `#ifdef TARGET_PC`
 (`tools/gfx_test/wgpipe_rewrite.py`, see "Decomp edits"): `*(volatile T *)0xCC008000 = v;` becomes
-`SWV_WGP_T(v);` with the same conversion to `T` as the original store.
+`SWV_WGP_<T>(v);` (`SWV_WGP_U8`, `SWV_WGP_U16`, ... in the decomp's `include/revolution/gx_wgpipe.h`) with the same conversion to `T` as the original store.
 
 ### GX functions whose game prototypes differ from the SDK
 
@@ -445,8 +445,8 @@ move the present before `swv_sched_leave`.
   reported a Classic Controller whenever a gamepad was connected; that disabled keyboard and mouse, because the
   game's classic mapping reads only the classic buttons. `SWV_WPAD_DEVICE=core|nunchuk|classic` forces a
   device (`classic`: aurora's gamepad bindings cover the whole classic layout; not tested). The gamepad path
-  was verified with a virtual Xbox 360 pad (`/dev/uinput`), not with a real controller (`bringup.md`,
-  Session 8 — inp).
+  was first verified with a virtual Xbox 360 pad (`/dev/uinput`; `bringup.md`, Session 8 — inp) and has since
+  been used by hand with an Xbox controller (sessions 13 and 19).
 
 ### MTX
 
@@ -566,9 +566,9 @@ It also runs clean under AddressSanitizer (i686).
 
 State as of 2026-11-27: 1 and 2 are fixed in the decomp (`sdk_abi_check.py build-g build-g`: 0 mismatched
 calls); 5: the top-level build is the normal build now, and the Windows build (clang-cl, `docs/windows_build.md`)
-links and runs under Wine; of 4, models, fog, lighting, fades, retrace callbacks, the exit path and the
-gamepad mapping (virtual pad) have been seen working in the game, while a real controller, rumble and the
-classic mapping remain untested. 3 and 6 stand.
+links and runs under Wine and on one real Windows PC; of 4, models, fog, lighting, fades, retrace callbacks, the
+exit path and the gamepad mapping (a virtual pad, later an Xbox controller by hand: `bringup.md`, sessions 13 and
+19) have been seen working in the game, while rumble and the classic mapping remain untested. 3 and 6 stand.
 
 1. **Call sites that need decomp fixes** (`sdk_abi_check.py`; the bridge has the SDK signature, the game
    passes something else; not F's lines, so left for A2):
@@ -621,8 +621,8 @@ wait, used by the start-up text check). A new scene therefore showed black or pa
 pipelines were compiled. Measured with empty caches (no per-user cache, no Dawn cache, no Mesa cache), the opening
 of battle 2001 (45 new pipelines at its first 3D frame) on Vulkan / RADV: frames 2191-2240 (0.8 s) partly drawn
 (the sky, the water and the statue missing, the fade-in gone), 1363 draws skipped up to frame 2400; the same under
-Wine with the Windows build. On Direct3D 12 the compile is FXC (below), much slower per pipeline: the owner's
-"black for a few seconds" on the first battle.
+Wine with the Windows build. On Direct3D 12 the compile is FXC (below), much slower per pipeline: the
+"black for a few seconds" reported from a Windows PC on the first battle.
 
 ### What the port does (aurora-0006-pipeline-wait-stats.patch, `platform/gfx/src/pso.cpp`)
 
@@ -699,7 +699,12 @@ three tables, every row a configuration of the expected size starting with its v
 bytes). No texture, vertex or other game data and no compiled shader is in it. Regenerating it: `docs/release.md`,
 "Pipeline pre-warm list".
 
-### Direct3D 12: what compiles the shaders (from Dawn's code; not run here)
+### Direct3D 12: what compiles the shaders (from Dawn's code)
+
+Direct3D 12 ran the game on one Windows PC (NVIDIA) before this session's changes; what follows was read from
+Dawn's code and not measured there. Since session 23 Vulkan is the Windows default and Direct3D 12 is used only
+when Vulkan cannot start or when chosen (`docs/options.md`, "Graphics backend"), so this matters less now.
+
 
 * The release build has `DAWN_USE_BUILT_DXC=OFF` (`build-release-windows/CMakeCache.txt`), so Dawn force-disables
   the `use_dxc` toggle (`PhysicalDeviceD3D12.cpp`, `SetupBackendAdapterToggles`) although aurora asks for it:
@@ -710,13 +715,13 @@ bytes). No texture, vertex or other game data and no compiled shader is in it. R
   vertex and one fragment compile per pipeline, in `RenderPipeline::InitializeImpl`, on the thread that calls
   `CreateRenderPipeline` (aurora's compile threads). Optimisation is already at its lowest level; the remaining
   toggle, `d3d_skip_shader_optimizations` (`D3DCOMPILE_SKIP_OPTIMIZATION`), was not added: unmeasured gain, and
-  it changes the generated code on the path no one here can test.
-* The result is stored in Dawn's blob cache (`DAWN_TRY_LOAD_OR_RUN` in `ShaderModuleD3D12.cpp`, aurora's
-  `dawn_cache.db`), so a second run loads it instead of compiling.
+  it changes the generated code on a path that has not been re-run since.
+* The result is stored in Dawn's blob cache (`DAWN_TRY_LOAD_OR_RUN` in `ShaderModuleD3D12.cpp`; since session
+  23 `dawn_cache_d3d12.db`), so a second run loads it instead of compiling.
 * DXC (`dxcompiler.dll` + `dxil.dll`) is usually faster on big shaders but would mean building it with Dawn
   (`DAWN_USE_BUILT_DXC=ON`: LLVM-based, a much longer build) and shipping `dxcompiler.dll` (tens of MB, LLVM
   licence) and `dxil.dll` (Microsoft's validator / signer, under Microsoft's redistribution terms). Not done:
-  reported to the lead for a decision.
+  left open as a project decision.
 * Inferred, not measured: FXC compiles of aurora's GX shaders take tens to hundreds of milliseconds each, so the
   45 pipelines of battle 2001's first frame took seconds on one thread. With the list, they are compiled during
   the logos and the title; with four threads and the wait, a scene missing from the list costs a hitch, not

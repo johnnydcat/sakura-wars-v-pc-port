@@ -8,8 +8,9 @@ clean.
 Later state (2026-11-27): this is the build the game uses (`build-g`, see `docs/bringup.md`); the statements
 below about what aurora lacks describe aurora itself, and the gaps are filled by `platform/gfx` (VI, the
 `GXWGFifo` redirection: `docs/gfx_bridge.md`), `platform/rvl` (OS threads, NAND, SC, DVD-on-files:
-`docs/rvl_platform.md`) and `platform/snd` (AX: `docs/sound.md`). There are six aurora patches now, see
-"Patches".
+`docs/rvl_platform.md`) and `platform/snd` (AX: `docs/sound.md`). There are seven aurora patches and one Dawn
+patch now, see "Patches needed for 32-bit". The same aurora and Dawn are built for Windows with clang-cl
+(`docs/windows_build.md`).
 
 ![smoke test, i686, Vulkan](img/aurora_smoke_i686.png)
 
@@ -57,7 +58,7 @@ first configure. The build is **3 min 53 s wall** on `-j14` (49 CPU-minutes,
 |---|---|---|
 | `AURORA_RVL` | ON | Wii behaviour; adds `REVOLUTION=1` publicly |
 | `AURORA_DAWN_PROVIDER` | `vendor` (forced when 32-bit) | prebuilt Dawn exists only for 64-bit |
-| `AURORA_SDL3_PROVIDER` / `_LINKAGE` | `system` / `shared` (Linux), `vendor` / `static` (Windows) | lib32-sdl3 is shared only; on Windows SDL3 is built from source and linked statically (the prebuilt `SDL3.dll` needs the VC++ redistributable) |
+| `AURORA_SDL3_PROVIDER` / `_LINKAGE` | `system` / `shared` (Linux development builds), `vendor` / `static` (Linux release builds, `SWV_RELEASE_BUILD`, and Windows) | lib32-sdl3 is shared only, and several distributions have no 32-bit SDL3 at all, so release builds link SDL3 from source statically (`docs/release.md`); on Windows the prebuilt `SDL3.dll` would need the VC++ redistributable |
 | `AURORA_ENABLE_DVD` | OFF | needs nod (Rust). `rustup target list --installed` shows only `x86_64-unknown-linux-gnu`, so **i686 is not installed** and nothing was installed. Not needed: workstream E does DVD-on-files |
 | `AURORA_ENABLE_CARD` | ON | builds cheaply (GameCube memory card / kabufuda; not Wii NAND) |
 | `AURORA_ENABLE_THP` | OFF | the game uses Sofdec, not THP |
@@ -84,9 +85,8 @@ first configure. The build is **3 min 53 s wall** on `-j14` (49 CPU-minutes,
 zlib, libpng, freetype and zstd resolve to `/usr/lib32` (checked in
 `CMakeCache.txt`). The resulting NEEDED list is `libpng16.so.16 libz.so.1
 libzstd.so.1 libfreetype.so.6 libSDL3.so.0 libstdc++.so.6 libm libgcc_s libc`.
-For a redistributable build, consider letting aurora fetch png, freetype and
-zstd statically (`CMAKE_DISABLE_FIND_PACKAGE_*`) and shipping SDL3 next to
-the binary.
+(That list is for a development build. Release builds link SDL3 statically, see the option table; the installed
+game still uses the distribution's 32-bit zlib, zstd, libpng and FreeType, which the installer checks for.)
 
 ## Patches needed for 32-bit
 
@@ -116,6 +116,11 @@ the binary.
    instead of being skipped (per render pass), several compile threads, statistics, and the pipeline-cache stamp
    (`AuroraSetPipelineWaitBudget`, `AuroraSetPipelineThreads`, `AuroraGetPipelineStats`,
    `AuroraSetPipelineCacheStamp`; `docs/gfx_bridge.md`, "Pipelines and caches").
+   `aurora-0007-backend-order.patch` (session 23): the port's backend order instead of aurora's list ending in
+   Null (`AuroraConfig::backendOrder` / `backendOrderCount`; nothing works: `aurora_initialize` returns
+   `BACKEND_AUTO` and no window instead of aborting), an adapter filter, a WebGPU error during an attempt's
+   set-up fails that attempt, one Dawn cache file per backend, and a test hook for a device loss
+   (`src/main/pc_backend.cpp`; `docs/options.md`, "Graphics backend").
 
 Dawn configure fixes (options, not patches): with the toolchain file,
 `CMAKE_CROSSCOMPILING` is true, and Dawn's `third_party/protobuf.cmake`
@@ -126,8 +131,8 @@ IR binary format (fuzzers and tools), so it is turned off together with
 How patches are applied: aurora patches are applied in place to the
 submodule by `swv_apply_patch()` during configure, using
 `git apply --check --reverse` first so the step is idempotent. As a result
-`git status` in `extern/aurora` shows the patched files as modified (seventeen
-with the six patches); that is expected. Dawn patches are applied by pre-declaring
+`git status` in `extern/aurora` shows the patched files as modified (22
+with the seven patches); that is expected. Dawn patches are applied by pre-declaring
 `FetchContent_Declare(dawn ... PATCH_COMMAND ...)` before aurora's own
 declaration (the first declaration wins; URL and ref come from aurora's
 `AuroraDependencyVersions.cmake`). One gotcha: the FetchContent source dir is
@@ -161,7 +166,8 @@ smoke: OK                              # exit code 0
 ```
 
 The run used X11 (`DISPLAY=:0.0`). The screenshot above was taken from the
-i686 binary with ImageMagick `import`. Nothing was tried on Wayland or
+i686 binary with ImageMagick `import` (at the time; the game itself now saves
+screenshots by GPU readback, `--screenshot`, `docs/controls.md`). Nothing was tried on Wayland or
 headless: `AURORA_SURFACE_HEADLESS` plus `--null` should work without a
 display, but this was not tested without one. (Later, with the game:
 `--null` still needs a window system, aurora rejects SDL's dummy video
@@ -209,7 +215,8 @@ Linux SDL3 doesn't need `SDL_main`, while Windows/WinMain does.
 1. `aurora_initialize(argc, argv, &AuroraConfig)` creates the window, the
    WebGPU device and the GX worker. It must come before any GX/VI/PAD call.
    Useful fields: `appName`, `userPath` (aurora's own settings, `input.json`; the port: `<per-user folder>/config`), `cachePath` (the
-   pipeline and Dawn caches; the port: `<per-user folder>/cache`), `desiredBackend`,
+   pipeline and Dawn caches; the port: `<per-user folder>/cache`), `desiredBackend` (the port also sets
+   `backendOrder` of aurora-0007: `src/main/pc_backend.cpp`),
    `vsync`, `windowWidth/Height`, `emulateXfb` (present a persistent XFB
    texture updated by `GXCopyDisp`, instead of the EFB at end of frame),
    `gxProcessingMode` (worker thread by default), and `mem1Size`/`mem2Size`

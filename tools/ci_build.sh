@@ -20,9 +20,9 @@
 # Variables: CI_WORK (default ROOT/.ci), XWIN_DIR, ACCEPT_MICROSOFT_LICENCE, JOBS, DOWNLOADS (default CI_WORK/dl:
 # a folder of earlier downloads can be named; each file is checked), DECOMP_SOURCE / UNDUB_SOURCE (a local clone to
 # fetch the pinned commits from instead of the URL in installer/pins.py; the commit must be the pinned one either way).
-# The decomp repository is private: in the pipeline DECOMP_SOURCE is its URL with the job token
-# (https://gitlab-ci-token:$CI_JOB_TOKEN@gitlab.com/...; the decomp project must allow the port's job token,
-# docs/release.md).
+# The decomp and the undub repositories are public. In the pipeline DECOMP_SOURCE is still the decomp's URL with
+# the job token (https://gitlab-ci-token:$CI_JOB_TOKEN@gitlab.com/..., from the time the decomp was private); it
+# works for a public project too, and without it the URL of installer/pins.py is used (docs/release.md).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 TARGET=${1:?linux or windows}; shift

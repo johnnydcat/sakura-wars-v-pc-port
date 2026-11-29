@@ -4,7 +4,8 @@ The bridge (`platform/gfx/src/input.cpp`) always reports a **Wii Remote with a N
 mouse and an SDL gamepad feed the same emulated remote, so all three work at the same time and a gamepad can be
 connected or removed while the game runs.
 
-At startup, and whenever a gamepad is connected or removed, the terminal shows what was found:
+At startup, and whenever a gamepad is connected or removed, the log (`sakurawars5.log`, and the terminal) shows
+what was found:
 
     [input] startup: gamepads: 'Xbox 360 Controller' (045e:028e); the game sees a Wii Remote + Nunchuk (keyboard + mouse + gamepad)
 
@@ -100,6 +101,9 @@ turn menu), West = y, Start/Back = +/−, LB/RB = ZL/ZR, triggers = L/R, both st
 The ARMS roles listed come from the masks the SLG code tests: A 0x100010, dash 0x200020, yell 0x200040, guard 0x300, turn menu 0x80080, system menu 0x41000, wheel 1/2, target 4/8. They are read against the per-device mapping in `IzPadServer_MapButtons`.
 
 ## Testing aids (dev)
+
+These exist to test the port (to reach a later battle quickly, to run the game unattended, to compare it with the
+Wii). They are not part of the game, they change what happens in it, and they are off unless asked for.
 
 Hotkeys while playing:
 

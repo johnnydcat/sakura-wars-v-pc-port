@@ -33,7 +33,7 @@
 //                         file is kept as sakurawars5.1.log
 //   --text-test PNG       write the start-up check's text test card (Original / Sharp / Outline) to PNG (as
 //                         SWV_TEXT_TEST; SWV_TEXT_TEST=off skips the check)
-//   -h, --help            print the option summary
+//   -h, --help            print the option summary (usage() below)
 // Options for automated runs:
 //   --frames N            exit after N presented frames
 //   --screenshot F:PATH   save presented frame F as a PNG (repeatable). Screenshots are the game picture at the
@@ -888,10 +888,25 @@ void log_display_summary(const char* when) {
 
 void usage() {
   std::fprintf(stderr,
-               "usage: sakurawars5 [--data DIR] [--config FILE] [--fullscreen | --windowed] [--window WxH] [--game-version us|undub] [--set KEY=VALUE]... [--frames N] [--screenshot F:PATH]... [--screenshot-every N:DIR[:FROM]]\n"
-               "                   [--input F:BUTTONS[:LEN]]... [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--autobattle] [--autobattle-until F] [--autobattle-quiet F:N] [--autobattle-until-myturn] [--autostart [HZ]] [--sequence N] [--god] [--attack MULT] [--win-battle [TURN]] [--window WxH] [--null] [--fast] [--fast-from F[:HZ]] [--lang N] [--save DIR] [--user-dir DIR] [-h|--help]\n"
-               "  DIR is the disc's files/ directory (the one that contains DISK1/).\n"
-               "  What each option does: docs/controls.md (CONTROLS.md in a package), section \"Testing aids\".\n");
+               "usage: sakurawars5 [options]\n"
+               "  --data DIR              the game data: the disc's files/ folder (the one that contains DISK1/)\n"
+               "  --config FILE           settings file instead of sakurawars5.ini\n"
+               "  --fullscreen | --windowed, --window WxH, --game-version us|undub, --set KEY=VALUE...\n"
+               "                          a setting for this run only\n"
+               "  --save DIR              save folder (the one with savefile.dat)\n"
+               "  --user-dir DIR          per-user folder (save/, config/, cache/, logs/)\n"
+               "  --log FILE|off          log file (default sakurawars5.log next to sakurawars5.ini)\n"
+               "  --lang N                system language the game is told (default 1 = English)\n"
+               "  --text-test PNG         save the start-up check's text test card\n"
+               "  -h, --help              this summary\n"
+               "Testing aids (dev):\n"
+               "  [--frames N] [--screenshot F:PATH]... [--screenshot-every N:DIR[:FROM]] [--input F:BUTTONS[:LEN]]...\n"
+               "  [--input-every F:N:BUTTONS[:LEN]]... [--key F:NAME[:LEN]]... [--mouse F:X,Y[:down|up|click]]...\n"
+               "  [--resize F:WxH] [--exec F:COMMAND] [--save-test pause|exit[:N]] [--autobattle] [--autobattle-until F]\n"
+               "  [--autobattle-quiet F:N] [--autobattle-until-myturn] [--autostart [HZ]] [--sequence N] [--god]\n"
+               "  [--attack MULT] [--win-battle [TURN]] [--null] [--fast] [--fast-from F[:HZ]]\n"
+               "What each option does, and the environment variables: docs/controls.md (CONTROLS.md in an installed\n"
+               "game), \"Reference: options, hotkeys, environment variables\".\n");
 }
 } // namespace
 

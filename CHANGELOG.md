@@ -1,0 +1,56 @@
+# Changelog
+
+Release notes for players. Each release is published at
+<https://gitlab.com/johnny-d-cat-group/sakura-wars-v-pc-port/-/releases> with its two installers and `SHA256SUMS`;
+the release text repeats the section below with the two SHA-256 values. Developer details are in
+[docs/bringup.md](docs/bringup.md) and the commit history.
+
+## Unreleased: first release
+
+The first public release of the PC port of *Sakura Wars: So Long, My Love* (Wii, US release). It contains nothing
+of the game: the installer builds the game on your computer from your own disc image, and asks for the Wii common
+key, which is not included.
+
+### What you get
+
+- **Installers**: `SakuraWarsV-setup-VERSION-windows-x64.exe` (64-bit Windows 10 / 11) and
+  `SakuraWarsV-setup-VERSION-x86_64.AppImage` (64-bit Linux). Both open a window that leads through the steps; with
+  arguments they are the command-line installer (`--help`). Installing again continues an interrupted
+  installation, repairs one, or updates it after a new release.
+- **The game**, native on Windows and Linux, from the title to the credits.
+- **Display**: any window size, fullscreen (F11, Alt+Enter), internal resolution up to 6x 640x480, soft glow
+  edges, sharp text edges, 2D pictures without tile seams at high resolution, VSync. Windows: Vulkan by default,
+  Direct3D 12 or Direct3D 11 when Vulkan cannot start (chosen automatically, or in the settings).
+- **Input**: keyboard, mouse and gamepad at the same time, as a Wii Remote + Nunchuk; free 360-degree walking on
+  the maps (or the Wii's own handling); a stick dead zone setting.
+- **PC Settings** (HOME = Backspace or the gamepad's Guide button, or F1): display, graphics backend, volumes for
+  voices, music, sound effects and movies, controller, game version, Exit game.
+- **Undub**: the fan undub (Japanese voices, original names, subtitled movies) can be installed with the game or
+  added later, from an undub image or made from your PS2 disc 2 "Japanese Voice Over" (SLUS-21930, optionally with
+  the Japanese release SLPM-67009). Both versions can be installed side by side and switched in the settings.
+- One per-user folder for saves, controller bindings and shader caches (`%APPDATA%\SakuraWarsV`,
+  `~/.local/share/SakuraWarsV`); the settings file `sakurawars5.ini` and the log `sakurawars5.log` are in the
+  installation folder.
+- No wrist-strap screen at start-up and no HOME Button Menu; the full list of deliberate differences from the Wii,
+  each with a way back where possible, is in `DEVIATIONS.md` in the installation folder.
+
+### Tested
+
+- Linux: one machine (Arch Linux, AMD GPU). Every part of the game has been run, most battles by an automatic
+  player; episode 1 has been played through by hand, plus parts of episode 2 and the Free & Easy Day's gallery.
+- Windows: one PC (NVIDIA Quadro T2000) with Vulkan and Direct3D 11, and under Wine.
+
+### Known issues
+
+- Not played through by a person; most later scenes have not been compared with the Wii.
+- On Windows a console window with the log opens next to the game.
+- The Windows installer is not code-signed: SmartScreen may warn ("More info", then "Run anyway"). Check the
+  download against `SHA256SUMS`.
+- Untested: AMD and Intel GPUs on Windows, Windows user names with non-ASCII characters on real Windows, other Linux
+  distributions, rumble, the Classic Controller mode.
+- Linux, GNOME on Wayland: the game window has no title bar.
+- RVZ / WIA / GCZ images must be converted to ISO first (Dolphin can do it).
+- Not done: widescreen, rebinding the controls in the game, the Wii's HOME Button Menu.
+
+Report problems at <https://gitlab.com/johnny-d-cat-group/sakura-wars-v-pc-port/-/issues> with `sakurawars5.log`
+(and `install.log` for installation problems), your system and your GPU.

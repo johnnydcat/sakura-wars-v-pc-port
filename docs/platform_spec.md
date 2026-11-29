@@ -4,7 +4,7 @@ This is the analysis behind [sdk_surface.md](sdk_surface.md), with the design fo
 layer. Each claim cites the decomp file (and function) it comes from. Paths are relative to
 `sakura-wars-so-long-my-love-sakens/src/` unless marked `aurora:` (the aurora clone at `f77492f`,
 `lib/` or `include/`) or `disc:` (`SakuraWarsVWii/DATA/files/DISK1`). Line numbers are from the
-`pc-port` working tree on 2026-11-25. Agent A is editing that tree, so the numbers drift; the
+`pc-port` working tree on 2026-11-25. That tree was being edited at the same time (workstream A), so the numbers drift; the
 function names do not. **Inference** marks a conclusion that is not read directly from code.
 
 **Later state (2026-11-27).** This is the design document written before the platform layer existed; it is
@@ -38,7 +38,7 @@ in one case, the Cameratron photos ([gfx_bridge.md](gfx_bridge.md)).
 2. **ABI leftovers from m2c.** About 390 calls pass arguments implicitly through r3–r7 (they are
    written with zero arguments), 7 calls split a u64 into two s32, and about 20 GX colour calls
    pass a pointer where the API takes the struct by value. They compile cleanly and fail at run
-   time. Agent A has started fixing them under `#ifdef TARGET_PC`. §8.4 has a way to find all of
+   time. Workstream A has started fixing them under `#ifdef TARGET_PC`. §8.4 has a way to find all of
    them.
 3. **Several aurora types are larger than the Wii ones the game embeds:** `GXTexObj`,
    `GXTlutObj`, `DVDFileInfo`, `KPADStatus`. aurora's `GXSetArray` signature differs, and aurora
@@ -292,7 +292,7 @@ Loaded files are relocated in place with 32-bit pointer slots:
 
 ### 3.4 Recommendation
 
-**Read from the extracted `files/` directory** (`platform/rvl/dvd.cpp`). Aurora's nod DVD is not
+**Read from the extracted `files/` directory** (`platform/rvl/src/dvd.cpp`). Aurora's nod DVD is not
 usable as is: `AURORA_ENABLE_DVD=OFF` in our build (Rust i686 not installed, per
 `docs/aurora_build.md`), and its `DVDFileInfo` layout differs (sdk_surface.md, "Mismatches between
 aurora and the game's ABI").

@@ -500,9 +500,11 @@ def prune_sources(payload, tus, cc_cmd, windows, assets_inc, work):
 README_INSTALLER = """Sakura Wars V: So Long, My Love -- PC port installer {release} ({target})
 ======================================================================
 
-This is an unofficial PC port of the Wii game "Sakura Wars: So Long, My Love" (US release, game ID SAKENS).
+This is an unofficial fan-made PC port of the Wii game "Sakura Wars: So Long, My Love" (US release, game ID
+SAKENS). It is not affiliated with or endorsed by SEGA, Red Entertainment, NIS America or Nintendo.
 The installer contains NO game: no program code of the game in executable form, no graphics, no sound, no
 text. It builds the game on your computer from YOUR OWN disc image.
+Project page: https://gitlab.com/johnny-d-cat-group/sakura-wars-v-pc-port
 
 What you need
 -------------
@@ -527,7 +529,7 @@ data from it, compiles the game's program for your computer, links it and test-r
 The Wii common key
 ------------------
 A Wii disc image is encrypted. To read it, every Wii disc tool needs the Wii "common key": 16 bytes (32 hex
-digits) that every Wii console has. The key is NOT part of this package and the installer cannot supply or
+digits) built into every Wii console. The key is NOT part of this package and the installer cannot supply or
 download it: you provide it yourself (for example from a key dump of your own console). Any one of:
 
     swv-install ... --common-key 0123456789abcdef0123456789abcdef      (your 32 hex digits)
@@ -587,6 +589,10 @@ Other changes to an installation: --status (what it has), --remove-version (dele
 
 Status: work in progress, expect bugs (README.txt in the installed folder says how far the game has been
 tested).{status}
+
+Problems: please report them at https://gitlab.com/johnny-d-cat-group/sakura-wars-v-pc-port/-/issues, with
+install.log from the installation folder (and sakurawars5.log, if the game itself misbehaves), your system
+(Windows version or Linux distribution) and your GPU. Never attach the Wii common key or game files.
 
 What is inside this package
 ---------------------------
@@ -1929,8 +1935,9 @@ def finish_artifact(a, windows, work, stage, payload, name, manifest, game_def):
     if a.no_gui:
         how = how.split("\n\n")[-1] if not windows else how
     readme = README_INSTALLER.format(release=manifest["release"], target="Windows" if windows else "Linux", needs=needs, how=how, inside=inside,
-                                     status=(" The Windows installer and game have so far only been run under Wine on\nLinux, "
-                                             "never on a real Windows PC." if windows else ""),
+                                     status=(" The Windows installer and game have been run under Wine and on one\nreal Windows PC "
+                                             "(NVIDIA GPU; Vulkan and Direct3D 11)." if windows else
+                                             " Linux: tested on one machine (Arch Linux)."),
                                      time=("Measured on the development machine (16 threads, NVMe): " +
                                            ("2 minutes in total under Wine (extraction 30 s, compiling\n64 s, test run 20 s)." if windows else
                                             "40 s in total (extraction 11 s, compiling 12 s, test run\n16 s).") + " Expect several minutes on a slower disk or CPU."))

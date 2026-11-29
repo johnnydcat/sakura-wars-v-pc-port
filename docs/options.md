@@ -1,9 +1,9 @@
 # PC settings
 
-Request (owner, verbatim): *"Regarding the PC port, I want the options menu to be expanded. Some options I want
-are: 1. Fullscreen/Windowed 2. English/Japanese audio/text 3. Volume settings (separate for Voice/Music/Sound
-Effects)"*. On the second point, later: *"Original names (from PS2 disc 2) + JP audio (and cutscenes) + subtitled
-movies are a package deal. It's either the original names + JP audio + subtitles, or standard Wii retail."*
+The brief for this screen (project decision, session 13): an expanded options menu with 1. fullscreen / windowed,
+2. English / Japanese audio and text, 3. separate volumes for voices, music and sound effects. On the second point:
+the original names (from PS2 disc 2), the Japanese audio (movies included) and subtitled movies are one package:
+either all of the undub, or the standard Wii retail release.
 
 This file has two parts: what the settings are and how to use them, then how they were designed and why.
 
@@ -127,8 +127,8 @@ new backend are made once (each backend keeps its own file, so switching back fi
 The game draws through Dawn (WebGPU), which can use several of the system's graphics interfaces ("backends").
 
 - **Windows, Automatic** (the default): **Vulkan**, else **Direct3D 12**, else **Direct3D 11**. Vulkan first since
-  session 23 (owner's decision): it is the backend all testing used (Linux, and the Windows build under Wine), and
-  on Direct3D 12 every new shader is two FXC compiles, which made the first scenes slow on the owner's PC. A
+  session 23 (project decision): it is the backend most testing used (Linux, and the Windows build under Wine), and
+  on Direct3D 12 every new shader is two FXC compiles, which made the first scenes slow on the test PC. A
   backend is passed over when it cannot be started: no Vulkan driver (`vulkan-1.dll` missing; it is loaded at run
   time, so a missing one is an error message in the log, never a system dialog), no adapter, only a software
   renderer (Microsoft Basic Render Driver, WARP, llvmpipe), Microsoft's Vulkan-on-Direct3D-12 layer "Dozen" (Direct3D
@@ -227,10 +227,12 @@ Two versions of the game data can be installed side by side, and this row choose
   movies, the characters' original names in text and artwork, and subtitles in the movies.
 
 It is one switch, a package: voices, names and subtitles are not selectable separately (why: "Design", below).
-The row can be changed only when both versions are installed, which means running the installer with both
-disc images, together or one after the other ([installer.md](installer.md)):
+The row can be changed only when both versions are installed, which means installing the undub with the game
+or adding it later, from an undub image or made from the PlayStation 2 disc 2 ([installer.md](installer.md)); in
+the installer's window, or on the command line:
 
     swv-install --disc US-IMAGE --undub-disc UNDUB-IMAGE --dest FOLDER
+    swv-install --dest FOLDER --ps2-disc PS2-DISC2.iso [--jpn-disc JAPAN.iso]     # added later, from the PS2 disc
 
 With one image installed the row shows that version and is greyed out, and its description says how to add the
 other. The change takes effect the next time the game is started (the screen says so); nothing changes in the
@@ -256,7 +258,7 @@ file. Only the settings file and the log stay with the program (an installed gam
 
 Sub-folders are made when first needed (`save` at the first start, `config` and `cache` when the graphics layer
 starts, `logs` only when used); with `--save` / `SWV_SAVE_DIR` no `save` folder is made. On Linux the caches stay
-in this folder too (not in `$XDG_CACHE_HOME`): one folder for everything was the owner's request (session 24).
+in this folder too (not in `$XDG_CACHE_HOME`): one folder for everything was a design decision (session 24).
 Paths with characters outside the system's ANSI code page (a Windows user name such as `Jörg` or `桜`) work, for
 these folders and for the game data, the installation and the screenshots (session 25): the port passes file names
 as UTF-8 and opens them with the wide Windows functions; long paths too (`docs/windows_build.md`, "File names").
@@ -343,12 +345,12 @@ game's frame buffer when the screen closes), so the picture behind the panel sta
 
 **HOME.** On the Wii, HOME opens the HOME Button Menu: `GnkHbm_Calc` (decomp `src/auto/homebutton.cpp`) sees the
 button on pad 0, and if the menu is allowed at that moment it pauses and mutes the sound, switches the pointer
-on and runs the menu; if it is forbidden (`GnkHbmDisable` / `GnkHbmBlock`: the save screens set it, and the owner saw it in
+on and runs the menu; if it is forbidden (`GnkHbmDisable` / `GnkHbmBlock`: the save screens set it, and it was seen in
 movies) it fades the "HOME not available" icon in and out. On the PC the game no longer acts on the button at
 all: `GnkHbm_Calc` treats it as not pressed (`TARGET_PC`), so neither the menu's preparation nor the icon ever
 starts, and the port reads the button itself (`pc_options.cpp`: the HOME bit of the pad the game reads) and
-opens its screen. The first version of this kept the game's "forbidden" moments and showed the icon there; the
-owner asked for that to go.
+opens its screen. The first version of this kept the game's "forbidden" moments and showed the icon there; that
+was dropped (decision after the first test on a real desktop).
 
 Why the Wii forbids the menu there, and why the port does not need to: the HOME menu can leave the game (to
 the Wii Menu, or reset) and needs the disc and the sound system for itself, which must not happen in the
@@ -387,7 +389,7 @@ and glow edges were environment variables only (`SWV_RENDER_SCALE`, `SWV_SOFT_AD
 and can be changed while the game runs (`swv_gfx_set_render_scale`, `swv_gfx_set_soft_additive`); the variables
 still work and win over the file. VSync is aurora's `aurora_enable_vsync`. Text edges (added in session 18,
 `swv_gfx_set_text_edges`, `SWV_TEXT_EDGES`) work the same way and take effect at the next text drawn; the
-default is Sharp because the owner asked for it ("sharpen the font texture's edges above 1x").
+default is Sharp by design decision ("sharpen the font texture's edges above 1x").
 
 The graphics backend (session 23) cannot change while the game runs: aurora creates the device once. The row
 therefore works like Game version (next start). The order and the fallback live in `src/main/pc_backend.cpp`;
@@ -433,7 +435,7 @@ every file of the two images; plus `main.dol`, which the port does not use):
 | battle map scripts (`slg_garden_*.gdn`, chunk `GHSL`) | 13 | script data |
 | `option.dia`, `saveload.dia`, `continue.dia`, `tcvr.bin`, `MRS_GRBIND.DAT`, `MRS_EFF0003.bfX` | 6 | art and bind tables |
 
-**Why one switch.** The owner asked for a package, and the data says the same. A "voices" and a "text" setting
+**Why one switch.** The brief asked for a package, and the data says the same. A "voices" and a "text" setting
 would have to cut through files that hold both: a script file carries the lines *and* the voice entry each one
 plays (in one scene the Japanese version drops a line, so its script is shorter); a movie carries picture and
 sound; names are also in textures. Any mixed combination would be a version that never existed on a disc and
@@ -529,13 +531,14 @@ by git). Started with another data root (`--data`, `SWV_DATA`, or a copy of the 
 - "Window size" as an internal resolution (`render_scale=0`) is not in the screen: it brings back the seams
   deviation 2 describes. The ini key and `SWV_RENDER_SCALE=0` still select it.
 - The screen has one layout; in a window lower than about 440 pixels the panel is taller than the picture.
-- Switching to fullscreen while the game runs was tested on a headless display only, whose window manager does
-  not resize the window (the picture is then stretched by that compositor). Starting in fullscreen and resizing
-  the window at run time both keep the 4:3 picture there; a real desktop has not been looked at.
-- The Windows build has the same code. It was first run on real Windows by the owner in session 21 (window at
-  the top left, text broken with Sharp: both fixed there); Direct3D has still not been seen to draw by anyone but
-  the owner. Vulkan on real Windows hardware (the default since session 23) has not been run by anyone yet.
-- Real Japanese-language text (from the Japanese PlayStation 2 release) is not wanted (owner) and not
+- Switching to fullscreen with F11 was checked on a real Linux desktop (X11, IceWM); Alt+Enter was
+  reported not to work on one X11 desktop, was not reproduced and was hardened (`docs/bringup.md`, session 13,
+  "Addendum 2"); whether it now works on that desktop has not been reported.
+- The Windows build has the same code. It has been run on real Windows on one PC (NVIDIA Quadro T2000): first in
+  session 21 (window at the top left, text broken with Sharp: both fixed there); Vulkan (the default since session
+  23) and Direct3D 11 draw the game there; Direct3D 12 drew it before the pipeline changes of session 22 and has
+  not been run there since. No other GPU (AMD, Intel) and no other Windows installation has been tried.
+- Real Japanese-language text (from the Japanese PlayStation 2 release) is not a goal (project decision) and not
   supported.
 
 ## Verification

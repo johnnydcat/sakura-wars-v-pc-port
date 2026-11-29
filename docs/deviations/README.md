@@ -2,7 +2,8 @@
 
 The port aims to behave and look like the Wii release. This file lists every place where it deliberately does
 not, why, and how to get the original behaviour back. Add an entry here whenever a new deviation is introduced.
-Development aids that are off unless asked for (cheats, autoplay, tracing) are in `docs/controls.md`, not here.
+Development and testing aids that are off unless asked for (cheats, autoplay, tracing, `tools/save_unlock.py`) are
+in `docs/controls.md` and `tools/README.md`, not here. Entries are numbered in the order they were added.
 
 | # | Deviation | Default | Original behaviour |
 |---|---|---|---|
@@ -13,12 +14,12 @@ Development aids that are off unless asked for (cheats, autoplay, tracing) are i
 | 5 | Mod data only: movie subtitles and chunk-alignment repair for the fan undub | automatic, never with retail data | subtitles: none without the undub's program patch; repair: the Wii crashes on that data |
 | 6 | No HOME Button Menu and no "HOME not available" icon; HOME opens the PC settings | always | n/a |
 | 7 | "PC Settings" screen (HOME, F1) and its label on the game's Options screen | available; changes nothing until used | do not open it; the label cannot be turned off |
-| 10 | Stick dead zone setting | "Standard" = the input handling as before | leave it at Standard |
 | 8 | Volume settings: master, voices, music, sound effects, movies | 100 % each = the original mix | leave them at 100 % |
 | 9 | Two installed game versions (US Wii release / undub) chosen by a setting | the version installed first; a one-image installation has no choice | install one image |
+| 10 | Stick dead zone setting | "Standard" = the input handling as before | leave it at Standard |
+| 11 | Above native resolution: the game's text (its font) drawn with sharp edges; the copies that make a text outline joined into one band | on | automatic at 640x480; PC settings "Text edges: Original", or `SWV_TEXT_EDGES=0` |
 | 12 | Free (360-degree) walking on the free-movement maps | on | PC settings "Map walking: Original (Wii)", `map_walk=original`, or `SWV_MAP_WALK=original` |
 | 13 | The Wii Remote wrist-strap screen at start-up is not shown | on | `SWV_STRAP_SCREEN=1` |
-| 11 | Above native resolution: the game's text (its font) drawn with sharp edges; the copies that make a text outline joined into one band | on | automatic at 640x480; PC settings "Text edges: Original", or `SWV_TEXT_EDGES=0` |
 
 ## 1. Soft edges on additive glows (`SWV_SOFT_ADDITIVE`)
 
@@ -174,8 +175,9 @@ save.
 
 **Port:** that screen is unchanged and still stores its values with the save. The port adds a second screen for
 what belongs to the PC installation: display mode (window / borderless fullscreen; also F11 and Alt+Enter),
-internal resolution (deviation 2), glow edges (deviation 1), text edges (deviation 11), VSync, the volumes (deviation 8) and the game
-version (deviation 9), and the stick dead zone (deviation 10). It is drawn by the port with Dear ImGui, not
+internal resolution (deviation 2), glow edges (deviation 1), text edges (deviation 11), VSync, the graphics backend
+(Windows), the volumes (deviation 8), the stick dead zone (deviation 10), map walking (deviation 12), the game
+version (deviation 9) and an "Exit game" button. It is drawn by the port with Dear ImGui, not
 with game art, opened with HOME (deviation 6), F1, both stick buttons of a gamepad held, or from the game's
 Options screen (Minus, or a click on the "PC settings" label the port draws in that screen's empty lower left
 corner), and holds the game while it is open: the game's main loop does not run, movies stop, streamed

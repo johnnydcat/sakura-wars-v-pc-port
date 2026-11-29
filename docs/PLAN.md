@@ -4,30 +4,35 @@ Source: the matching decompilation in `../sakura-wars-so-long-my-love-sakens`
 (16,498/16,498 functions, ~400k lines of game code in `src/auto`).
 Targets: Windows and Linux.
 
-## Status (2026-11-27)
+**This file is the original plan, written on the first day of the project (2026-11-25), and is kept as that.**
+Only the status section below is current; the rest ("Architecture decisions" and after) is the plan as it was,
+with a list of what turned out differently.
 
-This file is the plan as written at the start of the project and is kept as that. Where things stand now:
+## Status (2026-11-29, before the first release)
 
 | # | Workstream | State | Where it is documented |
 |---|---|---|---|
 | A | game code for i686 | done: every game TU compiles, clean link with `--no-undefined` | `docs/compat_notes.md` |
-| B | aurora + Dawn i686 | done | `docs/aurora_build.md` |
+| B | aurora + Dawn i686 | done (seven aurora patches, one Dawn patch) | `docs/aurora_build.md` |
 | C | CRI replacement | done (ADX, AFS, Sofdec video with `pl_mpeg`) | `docs/cri.md` |
 | D | SDK surface inventory | done (a snapshot from before the first link) | `docs/sdk_surface.md`, `docs/unresolved_symbols.txt` |
 | E | RVL platform layer | done | `docs/rvl_platform.md`, `docs/sound.md` |
 | F | GX specifics | done | `docs/gfx_bridge.md` |
-| G | boot and bring-up | every game sequence from the title to the credits has been run on Linux, the battles mostly by autoplay with the win cheat; episode 1 was played by hand. Every battle has been won at least once (2009 since session 12). Open: the gallery viewers were not reached, most later scenes were not compared with the Wii | `docs/bringup.md` (log; the coverage table is in "Session 10 — cov") |
-| H | Windows build, packaging | builds with clang-cl (cross-compiled from Linux) and runs under Wine; **never run on real Windows**. The release artifact is an installer that builds the game from the user's disc image | `docs/windows_build.md`, `docs/installer.md` |
-| I | polish | internal resolution is done and a gamepad works (checked with a virtual pad, not a real controller); widescreen, input remapping in the game and a HOME menu are not | `docs/deviations/README.md`, `docs/controls.md` |
+| G | boot and bring-up | every game sequence from the title to the credits has been run on Linux, the battles mostly by an automatic player with the win cheat; every battle has been won at least once. Played by a person: episode 1 from start to finish, parts of episode 2 and the gallery of the Free & Easy Day. Most later scenes have not been compared with the Wii | `docs/bringup.md` (log; the coverage table is in "Session 10 — cov") |
+| H | Windows build, packaging | builds with clang-cl (cross-compiled from Linux); runs under Wine and on one real Windows PC (NVIDIA Quadro T2000: Vulkan, the default, and Direct3D 11 confirmed; Direct3D 12 ran before session 22's pipeline changes). The release artifact is an installer that builds the game from the user's disc image: a Windows setup program and a Linux AppImage, built by the GitLab pipeline (run successfully; no release tag yet) | `docs/windows_build.md`, `docs/installer.md`, `docs/release.md` |
+| I | polish | internal resolution up to 6x, sharp text edges, the PC settings screen (display, graphics backend, volumes, stick dead zone, map walking, game version), undub support, gamepad (used by hand with an Xbox controller); widescreen, input remapping in the game and a HOME menu are not done | `docs/options.md`, `docs/deviations/README.md`, `docs/controls.md` |
 
 What turned out differently from the decisions below:
 
 - Decision 3: aurora's DVD module (nod) is not used (`AURORA_ENABLE_DVD=OFF`). The game reads an extracted
   `files` tree through `platform/rvl` and `platform/cri`; disc images are read only by the installer, with its
   own reader (`installer/src/disc.c`).
-- Decision 5: the HOME Button Menu is stubbed, there is no pause overlay. The twelve nw4r::snd TUs of the game
+- Decision 5: the HOME Button Menu is stubbed; HOME opens the port's PC settings screen instead, which holds the
+  game while it is open (`docs/deviations/README.md` entries 6 and 7). The twelve nw4r::snd TUs of the game
   are replaced by `platform/snd`; the nw4r math/ut TUs are compiled as they are.
 - Workstream H: MinGW was ruled out (Dawn does not support it); the Windows build is clang-cl with the MSVC ABI.
+- Decision 3: aurora's own backend choice is replaced by the port's order (Windows: Vulkan, Direct3D 12, Direct3D
+  11; Linux: Vulkan), with a fallback and a settings row (`docs/options.md`, "Graphics backend").
 - The fan undub image is supported (movie subtitles, read-time repair of the first undub build's misaligned
   files): `docs/deviations/README.md` entry 5.
 

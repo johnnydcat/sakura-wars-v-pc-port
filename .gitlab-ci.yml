@@ -1,4 +1,4 @@
-# The port's pipeline. An ordinary push runs NOTHING (the owner's choice): jobs run only for a tag or a pipeline started
+# The port's pipeline. An ordinary push runs NOTHING (a project decision): jobs run only for a tag or a pipeline started
 # by hand ("Run pipeline" on the web, or the API). Cheap checks; the two installer packages on a release's tag (published as a
 # GitLab release) or on a "Run pipeline" from the web (kept as job artifacts). docs/release.md says how to use it.
 #
@@ -20,16 +20,12 @@
 # decomp, the undub and every downloaded file by commit / SHA-256 in installer/pins.py; the aurora submodule by its
 # commit; aurora's CMake dependencies by commit / tag / SHA-256 in cmake/aurora.cmake and extern/aurora/cmake.
 #
-# STATE (2026-11-28): NEVER RUN BY A RUNNER IN THIS FORM. The repository's first pipeline ran with the older file
-# (checks + platform builds only), result unknown here. What was exercised, outside a container, on the development
-# machine (Arch Linux, the same toolchain versions): every command of `checks`; tools/ci_build.sh linux and windows
-# from a fresh clone of the pushed main + this change, in `env -i` with only PATH/HOME/LANG, the decomp at its
-# pinned commit (fetched from a local clone: the repository is private), the declared downloads only, no access to
-# a disc, a dol or earlier build folders (the Windows xwin splat was an existing one: the licence step itself was
-# not run); the packages it made were installed and run (Linux natively, Windows under Wine).
-# NOT exercised: the images, the Arch snapshot repository, the caches, the runner tags and time limits, the job
-# token fetch of the private decomp, the upload and the release jobs, the YAML against GitLab's own linter. Expect
-# to fix things on the first run (docs/release.md, "First run").
+# STATE (2026-11-29): this file has run successfully on GitLab's hosted runners (a manual pipeline: checks, linux,
+# windows, sums). upload and release have never run: no release tag has been pushed yet, so the first protected v*
+# tag is their first run (docs/release.md, "Pipeline history"). Locally, tools/ci_build.sh linux and windows were
+# also run from a fresh clone in `env -i` with only PATH/HOME/LANG, the decomp at its pinned commit, the declared
+# downloads only and no access to a disc, a dol or earlier build folders; the packages it made were installed and
+# run (Linux natively, Windows under Wine).
 
 stages:
   - check
@@ -52,7 +48,8 @@ variables:
   CCACHE_BASEDIR: "${CI_PROJECT_DIR}"
   CCACHE_MAXSIZE: "4G"
   CCACHE_COMPILERCHECK: content
-  # the private decomp, fetched with this job's token: the decomp project must allow it (docs/release.md)
+  # the decomp, fetched with this job's token (from the time it was private; it is public now, and without this
+  # variable tools/ci_build.sh uses DECOMP_URL of installer/pins.py)
   DECOMP_SOURCE: "https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.com/johnny-d-cat-group/sakura-wars-v-decomp.git"
 
 # a release's tag: a version, and protected

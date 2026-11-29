@@ -55,7 +55,7 @@ TASKS = (
      "Checks the game data against your disc image and builds the game again: after a new version of this "
      "installer, or when something is damaged. Data that is there and complete is kept."),
     ("uninstall", "Uninstall",
-     "An installation is one folder: uninstalling is deleting it. Saves and settings are kept elsewhere."),
+     "An installation is one folder: uninstalling is deleting it (its settings file with it). Saves are kept elsewhere."),
 )
 
 
@@ -116,10 +116,12 @@ HINTS = {
     "two-images": "Give one image of the US release and one undub image (or the undub made from the PS2 discs).",
     "no-space": "Free some space, or go back and choose a folder on another drive.",
     "tools": "Install what the Checks page lists (the package names are there), then run the installer again.",
-    "compile": "This should not happen with an unmodified installer. Please report it, with install.log from the folder.",
-    "link": "This should not happen with an unmodified installer. Please report it, with install.log from the folder.",
-    "verify": "The game was built but did not start here. The README in the folder names what it needs (32-bit "
-              "graphics and SDL libraries on Linux, a GPU with Direct3D 12/11 or Vulkan on Windows).",
+    "compile": "This should not happen with an unmodified installer. Please report it at https://gitlab.com/johnny-d-cat-group/sakura-wars-v-pc-port/-/issues, "
+               "with install.log from the folder.",
+    "link": "This should not happen with an unmodified installer. Please report it at https://gitlab.com/johnny-d-cat-group/sakura-wars-v-pc-port/-/issues, "
+            "with install.log from the folder.",
+    "verify": "The game was built but did not start here. The README in the folder names what it needs (a 32-bit "
+              "Vulkan driver and the 32-bit libraries on Linux, a GPU with Vulkan or Direct3D 12/11 on Windows).",
     "write": "The folder could not be written (is the disk full, or the folder read-only?). Free space or choose "
              "another folder, then install again: what was written is kept.",
     "undub": "Check that the PS2 image is disc 2 \"Japanese Voice Over\" (SLUS-21930), complete (about 7.7 GB), and "
@@ -1271,6 +1273,8 @@ class App(tk.Tk):
             "The folder also has README.txt, OPTIONS.md (the settings and command-line options) and DEVIATIONS.md "
             "(where the port differs from the Wii game).",
             "To add the undub (or the other version) later, or to repair, run this installer again.",
+            "Problems: please report them at https://gitlab.com/johnny-d-cat-group/sakura-wars-v-pc-port/-/issues, with sakurawars5.log (next to the game; it is written at every "
+            "start) and, for the installation, install.log from the folder.",
         ]
         for line in lines:
             self.text(line)

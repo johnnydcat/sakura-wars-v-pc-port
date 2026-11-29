@@ -1,13 +1,25 @@
 # The installer: the release artifact
 
-Requirement (user, verbatim): *"the artifact that actually gets released should instead be an installer that
+Requirement (project decision): *"the artifact that actually gets released should instead be an installer that
 builds the game binary itself, given the wii disc image (either .wbfs or .iso)"*.
 
 Intent: a release contains none of the game's executable code and none of its data. Everything that derives
 from the game comes from the user's own disc at install time.
 
-Status and measurements are at the end ("Results"). This file was written design first; the choices below
-were then implemented in `installer/`.
+**Current state (2026-11-29).** A release is two programs and a checksum file (`docs/release.md`):
+`SakuraWarsV-setup-VERSION-windows-x64.exe` (one self-extracting program, section 7, "The Windows package: one
+program") and `SakuraWarsV-setup-VERSION-x86_64.AppImage` (section 7, "The AppImage"), plus `SHA256SUMS`. Both
+start the graphical installer (section 7) when started without arguments, and are the command-line installer
+`swv-install` with arguments. The Wii common key is asked for and never included (section 3). The undub can be
+installed with the game or added later, from an undub image or made from the PS2 disc 2 (with the Japanese PS2
+release as an option). Tested: Linux on the Arch development machine only; Windows under Wine and on one real
+Windows PC (NVIDIA Quadro T2000: the installer works and the game runs). Not tried on real Windows: SmartScreen
+and antivirus behaviour on other machines, a non-ASCII user profile, other GPUs and Windows installations.
+
+This file was written design first; the choices below were then implemented in `installer/`. The "Results"
+sections are dated records of what was measured at that time; their tables name artifacts of the day (an earlier
+`.tar.xz` Linux folder and `.zip` Windows folder, which `package.py` now makes only with `--tarball` / `--zip`),
+and their "not run" lists are as of that session.
 
 ## 1. What a release contains, and what is derived at install time
 
@@ -364,7 +376,7 @@ from the environment at run time).
 
 ## 7. The graphical installer, and the undub as an add-on (session 18)
 
-Requirement (owner, verbatim): *"take inspiration from the gui installer made for this port [Sakura Wars 1], to
+Requirement (project decision): *"take inspiration from the gui installer made for this port [Sakura Wars 1], to
 create a gui installer for the Sakura Wars V PC port. A key element will be the fact that you need to be able to
 install the undub either with the full port, or separately later on (like the English version for the Sakura
 Wars 1 PC port)."*
@@ -390,8 +402,8 @@ linking stay in `swv-install` (plain C), which keeps working on its own. The GUI
 | Undub source (b), "from my discs" | run the patcher's `apply_undub.py` (needs `wit`, packs a 6.8 GB ISO, then the engine reads it again); **port its recipe to write the overlay directly** | **directly**: `payload/undub/swv_undub.py` uses the patcher's own modules and `recipe.json` (vendored, below) and writes the undub's files into `data/undub-files` with `swv-overlay.txt`, the same format the engine writes. No `wit`, no ISO, no second 6 GB of space |
 | Getting the patcher into the installer | a copy committed in the port; a git submodule; **a pinned snapshot copied at packaging time** | **snapshot at packaging time**: `package.py --undub-repo DIR --undub-commit REV` takes `patcher/lib/*.py`, `patcher/recipe.json`, `patcher/patches/` and `LICENSE` from that commit (`git archive`, so the working tree's state does not matter) and records the commit in `payload/undub/VERSION.txt` |
 | Where (b) runs | in the GUI's process; **as a child of the engine** | **child of the engine**: `swv-install --ps2-disc ISO [--jpn-disc ISO]` runs the bundled Python on `swv_undub.py`, which speaks the same protocol on the same stdout. So the command line can do it too, and a GUI-less install with the undub from discs is one command |
-| Linux package | AppImage with Python inside (SW1's way: FUSE, read-only mount; a key file "next to the program" is impossible); **a `.tar.xz` folder with the same Python** | first **`.tar.xz`**; then, owner decision after session 18, an **AppImage** (`SakuraWarsV-installer-x86_64.AppImage`, below "The AppImage"); the `.tar.xz` only with `package.py --tarball`. The Python is python-build-standalone's relocatable CPython with Tcl/Tk linked in (SW1 uses the same project), so nothing of the system's Python is needed; the game's build still needs the system's clang and 32-bit libraries (Checks page) |
-| Windows package | PyInstaller one-file exe (SW1; needs Windows to build); python.org's embeddable zip (has no tkinter); **python-build-standalone's Windows build (has tkinter) in the folder** | **python-build-standalone**, packaged on Linux like everything else; first a zip with `SakuraWarsV-setup.exe` (a 20-line C launcher); since session 20 (owner request) **one program**, `SakuraWarsV-setup-VERSION-windows-x64.exe`, below "The Windows package: one program"; the zip only with `package.py --zip` |
+| Linux package | AppImage with Python inside (SW1's way: FUSE, read-only mount; a key file "next to the program" is impossible); **a `.tar.xz` folder with the same Python** | first **`.tar.xz`**; then, decision after session 18, an **AppImage** (now `SakuraWarsV-setup-VERSION-x86_64.AppImage`, below "The AppImage"); the `.tar.xz` only with `package.py --tarball`. The Python is python-build-standalone's relocatable CPython with Tcl/Tk linked in (SW1 uses the same project), so nothing of the system's Python is needed; the game's build still needs the system's clang and 32-bit libraries (Checks page) |
+| Windows package | PyInstaller one-file exe (SW1; needs Windows to build); python.org's embeddable zip (has no tkinter); **python-build-standalone's Windows build (has tkinter) in the folder** | **python-build-standalone**, packaged on Linux like everything else; first a zip with `SakuraWarsV-setup.exe` (a 20-line C launcher); since session 20 (decision) **one program**, `SakuraWarsV-setup-VERSION-windows-x64.exe`, below "The Windows package: one program"; the zip only with `package.py --zip` |
 
 ### The protocol (`swv-install --porcelain`)
 
@@ -513,7 +525,7 @@ SmartScreen" below). Then:
 
 ### The AppImage (Linux)
 
-Owner decision after the first version of this section: the Linux download is an AppImage, as the Sakura
+Decision after the first version of this section: the Linux download is an AppImage, as the Sakura
 Wars 1 port's (`packaging/build_appimage.py` there). `package.py linux` makes
 `dist/SakuraWarsV-setup-VERSION-x86_64.AppImage` (session 20: named with the release; before,
 `SakuraWarsV-installer-x86_64.AppImage`): the name says the architecture of the file itself, a 64-bit
@@ -547,7 +559,7 @@ x86 program (the engine, the bundled Python, the runtime); the game it builds is
 
 ### The Windows package: one program (session 20)
 
-Owner request: "make it so the Windows package is a plain exe instead of the zip, like the Sakura Wars 1 PC port".
+Request: "make it so the Windows package is a plain exe instead of the zip, like the Sakura Wars 1 PC port".
 `package.py windows` makes `dist/SakuraWarsV-setup-VERSION-windows-x64.exe` (about 100 MB): a 64-bit installer in
 the sense that matters to the player (its Python and its compiler are 64-bit programs; the launcher itself is a
 32-bit x86 program, which every 64-bit Windows runs) that builds the 32-bit game.
@@ -596,7 +608,8 @@ Behaviour:
 Tested (session 20, Wine 11.22, private prefix; docs/bringup.md "Session 20 — release"): first start unpacks in
 about 9 s, cached starts in 0.2 s; GUI tour, US installation (game objects bit-identical), the undub from the discs;
 cache repair after deleting 15 files; two instances at once; `--setup-clean`; the program in a folder with spaces
-and non-ASCII letters, with a `common-key.txt` beside it. Not on real Windows.
+and non-ASCII letters, with a `common-key.txt` beside it. [Later: the setup program has run on one real Windows
+PC, which installed the game.]
 
 ### Windows: SmartScreen
 
@@ -605,8 +618,8 @@ SmartScreen may therefore show "Windows protected your PC" when it is started af
 "More info", then "Run anyway". It is the one program to allow: what it unpacks carries no download mark. The
 command line is the same program with arguments (`SakuraWarsV-setup-VERSION-windows-x64.exe --help`). There is no
 `install.ps1` (it could not be tested here: Wine has no PowerShell). Whether a download is the real one: its SHA-256
-against the `SHA256SUMS` published with the release (`Get-FileHash` in PowerShell). Not seen on real Windows:
-SmartScreen's behaviour was not observed (Wine has none).
+against the `SHA256SUMS` published with the release (`Get-FileHash` in PowerShell). SmartScreen's behaviour has not been
+documented from a real Windows machine (Wine has none); the note above is what Windows does with unsigned downloads.
 
 ### Results (session 18, 2026-11-28)
 
@@ -746,7 +759,8 @@ archives; the tables above are the measurements of 2026-11-26 and still describe
 
 ### Not done / not verified
 
-- **Real Windows**: everything Windows was run under Wine. Not verified: the installer's file and folder
+- **Real Windows** (as of session 12; since then the installer has run on one real Windows PC): everything
+  Windows was run under Wine. Not verified: the installer's file and folder
   dialogs (double-click path), the key prompt in a real console window (hidden input, pasting), console behaviour when double-clicked, non-ASCII and long paths, antivirus
   reaction to a program that unpacks a compiler and builds a DLL, the exe/DLL circular import with the real
   loader, and everything `docs/windows_build.md` lists for the game itself.
@@ -868,7 +882,7 @@ gaps that such a test would close:
   development files at build time, and a static SDL loads them at run time);
 - the user's clang must compile the 634 game TUs: only clang 23 was tried.
 
-The options for a real guarantee, for the owner to choose: build the platform part in a container or chroot of
+The options for a real guarantee, for the project to choose: build the platform part in a container or chroot of
 the oldest distribution to be supported (the standard answer; needs podman / docker or a chroot, not installed
 here, and that distribution needs a clang new enough for Dawn's C++20); or state the requirement as it is
 tested ("built on Arch, 2026-11; other distributions untested") in the release notes; or ship only for
@@ -917,18 +931,19 @@ Housekeeping: the older packages in `dist/` (`SakuraWarsV-linux-i686*`, `SakuraW
 `tools/package_*.sh`) contained the compiled game and were deleted. Those scripts are development tools now:
 they write to `dist/dev-only/`, put a `NOT-FOR-RELEASE.txt` into the folder and make no archive.
 
-### Policy questions for the user
+### Policy questions (state at the first release)
 
-1. Shipping the decomp **source** in the artifact (section 1): acceptable, or fetch it at install time, or
-   move the plain numeric tables to dol extraction as well?
+1. Shipping the decomp **source** in the artifact (section 1): as built (the source is shipped; the decomp is a
+   public repository). Fetching it at install time or moving the plain numeric tables to dol extraction remain
+   options.
 2. The Wii **common key**: decided, session 11. It is not included; the installer asks the user for it
    (section 3, "The Wii common key").
-3. **Modified dols**: accept with a warning (now), or refuse. (The undub's patch is known and covered.)
-4. Bundling the official LLVM binaries (190 MB unpacked) versus asking Windows users to install LLVM
-   themselves (smaller artifact, loses the bit-identical check unless the version is enforced).
+3. **Modified dols**: accepted with a warning (now); refusing them remains an option. (The undub's patch is known
+   and covered.)
+4. Bundling the official LLVM binaries (190 MB unpacked): as built (bundled; it keeps the bit-identical check).
 5. **Linux baseline** (session 12): which distributions a release promises. The platform part links by symbol
-   against glibc 2.34 and newer and carries its own C++ runtime, but only Arch was tested, and SDL 3 comes from
-   the distribution. Build in an old-distribution container, link SDL 3 statically, or state "tested on Arch"?
+   against glibc 2.34 and newer and carries its own C++ runtime; since session 20 SDL 3 is linked statically in
+   release builds. Only Arch was tested: the README states it that way.
 6. **Static libstdc++** in the Linux platform object (GPL-3.0 with the GCC Runtime Library Exception, which
    permits it): keep (default), or `--shared-libstdcxx` and require the user's libstdc++ to be as new as the
    release machine's (GCC 16 today).
@@ -937,17 +952,22 @@ they write to `dist/dev-only/`, put a `NOT-FOR-RELEASE.txt` into the folder and 
 
 ```sh
 # 1. the release builds (path-neutral; "Release builds" above). Need the decomp checkout with its
-#    build/SAKENS/include (asset includes; read at packaging time only, never shipped), Windows also the xwin splat
+#    build/SAKENS/include (asset includes; read at packaging time only, never shipped) or the placeholder includes
+#    of installer/placeholder_assets.py (docs/release.md); Windows also the xwin splat
 tools/build_release.sh linux      # --deps-from build-g: reuse already fetched dependency sources
 tools/build_release.sh windows    # --deps-from /path/to/an/earlier/windows/build
 
-# 2. the artifacts, into dist/
-python3 installer/package.py linux                       # from build-release-linux
-# Windows also needs an unpacked official LLVM Windows release of the same version as the host clang
-# (bin/clang.exe, bin/lld-link.exe, lib/clang/N/include), e.g. clang+llvm-23.1.5-x86_64-pc-windows-msvc.tar.zst
-# from the LLVM GitHub releases; on the development machine: ../inst-work/llvm-win/clang+llvm-23.1.5-x86_64-pc-windows-msvc
-python3 installer/package.py windows --llvm-win /path/to/clang+llvm-...-windows-msvc   # from build-release-windows
+# 2. the pinned downloads (installer/pins.py: Python with Tk, LLVM for Windows, the AppImage tools, licence texts)
+python3 installer/fetch_deps.py --dir DOWNLOADS
+
+# 3. the artifacts, into dist/ (with SHA256SUMS)
+python3 installer/package.py linux --downloads DOWNLOADS     # from build-release-linux
+python3 installer/package.py windows --downloads DOWNLOADS   # from build-release-windows
 ```
+
+`tools/ci_build.sh linux|windows` does all of this from a clean checkout, as the pipeline does (docs/release.md).
+The single options below (`--llvm-win`, `--python-archive`, ...) still exist; `--downloads` supplies their
+defaults.
 
 Session 18 (the window, section 7): both commands also take `--python-archive FILE` (python-build-standalone
 20261110, `cpython-3.12.16+20261110-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz` /

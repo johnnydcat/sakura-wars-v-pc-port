@@ -8,8 +8,9 @@ passes 151/151 checks, including 40 sequential and 28 parallel repeat runs.
 
 Later state (2026-11-27): the game runs on this layer (`docs/bringup.md`). Of the "Open problems" at the end,
 1 and 2 are fixed in the decomp under `TARGET_PC`, 3 is done (`swv/platform.h` declares the three functions),
-and the Windows paths of 6 build with clang-cl and run under Wine (`docs/windows_build.md`); real Windows is
-still untested.
+and the Windows paths of 6 build with clang-cl, run under Wine and, since session 21 of `docs/bringup.md`, on one
+real Windows PC (`docs/windows_build.md` says what that covers). The per-user folder (`save`, `config`, `cache`,
+`logs`) dates from session 24 and the UTF-8 / UTF-16 file names from session 25 (sections "DVD" and "NAND, SC, HBM" below).
 
 Build (from PORT):
 
@@ -27,7 +28,7 @@ the working directory; without a disc the DVD checks are skipped) and compares e
 
 | File | Contents |
 |---|---|
-| `include/swv/rvl.h` | public extras beyond the lead's contract: `swv_os_init`, `swv_sched_check`, `swv_dvd_resolve`, `swv_nand_set_root`, SC config, exit/power hooks |
+| `include/swv/rvl.h` | public extras beyond the platform contract (`swv/platform.h`): `swv_os_init`, `swv_sched_check`, `swv_dvd_resolve`, `swv_nand_set_root`, SC config, exit/power hooks |
 | `src/rvl_types.h` | the Wii structs the game shares with us (OSThread 0x318, OSMutex 0x18, OSMessageQueue 0x20, OSAlarm 0x30, DVDFileInfo 0x3C, NANDFileInfo 0x8C, NANDBanner 0xF0A0, ...) with `static_assert`s |
 | `src/layout_check.c` | compiled like a game TU (`-malign-double`, `TARGET_PC`) against the decomp's `include/revolution/os.h` and `nand.h`; asserts the same offsets as `rvl_types.h` (it fails without `-malign-double`) |
 | `src/mem_map.cpp` | `swv_mem_init`, low-memory globals, MEM1/MEM2 arenas, address translation |
@@ -35,6 +36,8 @@ the working directory; without a disc the DVD checks are skipped) and compares e
 | `src/os_misc.cpp` | OSReport/OSPanic/OSFatal, reset/power callbacks, OSRestart & co, calendar time, IPL font, DC/IC/LC cache ops, SC |
 | `src/dvd.cpp` | DVD on the extracted `files/` directory |
 | `src/nand.cpp` | NAND on the save directory |
+| `src/fs_util.h` | UTF-8 file names for `dvd.cpp` / `nand.cpp`: aliases of `platform/include/swv/u8path.h` (Windows: UTF-16 at the API, `\\?\` for long paths; session 25) |
+| `src/rvl_internal.h` | internal interfaces between the TUs |
 | `src/hbm_stub.c` | Home Button Menu stubs |
 | `src/runtime.c` | CW runtime: array new/delete, PTMF, global destructor chain, `__cvt_fp2unsigned`, 64-bit helpers |
 | `src/mem_heap_ext.c` + decomp `src/RVL_SDK/mem/{mem_expHeap,mem_heapCommon,mem_list,mem_allocator}.c` | MEM heaps (below) |
@@ -178,6 +181,10 @@ and on non-Wii threads both are no-ops. DVD synchronous reads and DVD cancel wai
   `DVDInit` indexes it once. The game executable always sets it (`--data`, `SWV_DATA`, `sakurawars5.ini`),
   so `SWV_DATA_ROOT` matters only for stand-alone tools. The game reads its data files through CRI's ADXF
   (`docs/cri.md`), not through this API.
+- Overlay (session 13 of `docs/bringup.md`, the two installed game versions): `swv_set_data_overlay(path)`
+  names a second tree; a file that exists there under the same relative path replaces the root's (host path and
+  size) when the index is built; files only in the overlay are not added. `src/main/main.cpp` sets it from
+  `overlay=` in `sakurawars5.ini` (`docs/options.md`); `platform/cri` has the same for its own lookups.
 - **Entry numbers follow the disc FST**: pre-order walk, root = 0, names sorted case-insensitively
   by their **upper-case** form (`_` sorts after letters). Checked against the disc's `sys/fst.bin`:
   all 3453 ASCII paths get the same entry numbers, 3455 entries on both sides (the one Shift-JIS
@@ -319,7 +326,7 @@ Repeated 40 times sequentially and 28 times as parallel runs (16 and 12 at once)
    split-argument calls with an `(s32, s32)` prototype. Our heuristic makes them sleep `t` ticks, but they should be fixed
    like the others.
 3. **Contract** (done: all three are in `swv/platform.h` now): `swv_os_init()` (adopt the process main
-   thread, start the dispatcher and timer) was not in `swv/platform.h`; G must call it first on the main thread (it is in `swv/rvl.h`). Lazy
+   thread, start the dispatcher and timer) was not in `swv/platform.h`; the PC entry (workstream G, `src/main/main.cpp`) must call it first on the main thread (it is in `swv/rvl.h`). Lazy
    adoption works but would adopt the wrong thread if a host thread made the first blocking OS call.
    Suggest adding it, `swv_sched_check()` and `swv_dvd_resolve()` to the contract.
 4. **IzThread free-after-finish race (Wii-faithful).** `IzThread_dtor` frees the 0x318-byte OSThread
@@ -330,7 +337,7 @@ Repeated 40 times sequentially and 28 times as parallel runs (16 and 12 at once)
    point. A long CPU loop without SDK calls (for example HyLoader chunk setup) delays a returning
    higher-priority thread; add `swv_sched_check()` in such loops if it causes hitches.
 6. **Windows**: the `VirtualAlloc`, thread and file paths were written without a Windows toolchain;
-   since built with clang-cl and run under Wine (`docs/windows_build.md`), not on real Windows. Weak
+   since built with clang-cl, run under Wine and on one real Windows PC (`docs/windows_build.md`). Weak
    aliases are ELF-only (on Windows, keep aurora's duplicates out of the link). The exe needs
    `/LARGEADDRESSAWARE`.
 7. Not implemented: ARC (U8 archives; used only by HBM, which is stubbed), CNT, OSFatal's screen,

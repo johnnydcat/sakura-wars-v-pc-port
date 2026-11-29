@@ -37,9 +37,9 @@ tables: `HBMGetSelectBtnNum` returns `HBM_SELECT_HOMEBTN` (0), not -1, and `GXEu
   `DVD*`, `AX*`, `WPAD*`, `KPAD*`, `NAND*`, `SC*`, `TPL*`, `MEM*`, `PSMTX*`, ...) beyond this list,
   except `OSInitFastCast`, which is inline asm (`text_80372610.c`). It does call about 35 *unnamed*
   CRI functions (`fn_80229AA0` and others); those are workstream C's.
-- **Snapshot.** The decomp is on branch `pc-port`, and agent A is editing the working tree right
-  now. Line numbers below are from 2026-11-25 and will drift. Function names are stable. The
-  agent A link step will give the final list of unresolved symbols, so treat the counts here as
+- **Snapshot.** The decomp is on branch `pc-port`, and workstream A was editing the working tree
+  at the time. Line numbers below are from 2026-11-25 and will drift. Function names are stable. The
+  link step of workstream A will give the final list of unresolved symbols, so treat the counts here as
   source-level.
 
 ### Status legend
@@ -593,7 +593,7 @@ for `DvdSoundArchive`) or not at all (the text writer, whose GX calls appear in 
 above). The game uses **nw4r::math**: `SinFIdx`, `CosFIdx`, the misnamed `Lock__Q34nw4r2ut2LCFv`
 (really SinCosFIdx), `MTX34RotXYZFIdx`, `MTX44Identity`, `fn_80293440` (an AtanFIdx-style helper)
 and the data table `nw4r::math::detail::gSinCosTbl`. These are plain math. Compile them from the
-decomp: agent A has already put `#ifdef TARGET_PC` C versions next to the paired-single asm in
+decomp: workstream A has already put `#ifdef TARGET_PC` C versions next to the paired-single asm in
 `text_802932CC.c`, `text_80293300.c` and `text_802935B0.c`.
 
 Status of nw4r::snd as a whole: **replace** (recommended option B, platform_spec §5) or **compile

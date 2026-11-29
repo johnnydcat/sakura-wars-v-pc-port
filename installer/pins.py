@@ -1,7 +1,7 @@
 """Everything a release is built from that is not in this repository, in one place: name, URL, SHA-256.
 
 installer/fetch_deps.py downloads (or checks) the files; installer/package.py checks them again where it takes
-them; .gitlab-ci.yml takes the source commits from here (tools/ci_pins.sh prints them as shell variables). To move
+them; the pipeline takes the source commits from here (tools/ci_build.sh reads them with a one-line Python call). To move
 to a newer one, change its line here (and its SHA-256), nothing else.
 
 Not here, because the port's build pins them itself: the aurora submodule (its commit in this repository) and what

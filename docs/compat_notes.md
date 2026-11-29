@@ -134,7 +134,7 @@ in the appendix. Categories and counts:
    `MrsResObject_ctor` ...); tail-call thunks dropping arg1 (`*_dtorThunk`, `*_OnMessageThunk`, `*_Kill`,
    `Phase*`); r3 = previous call's result (`IzMtx_Identity(HyEnv_GetMatrix(env))`,
    `McSave(GnkGetBufferHeap())`, `MrsGetUnit()` results); f1 = previous float (`IzFtoU(AbkAction_GetLocalTime())`,
-   `IzVec_Lerp(..., AbkCalcEase())`, `IzVec_Scale(..., IzSinIdx())`). Including the lead's
+   `IzVec_Lerp(..., AbkCalcEase())`, `IzVec_Scale(..., IzSinIdx())`). Including the reported
    `MlSfdControl_Pause(arg0, sw)` -> `mwPlyPause(handle, sw)` (`text_803B1DF0.cpp:494`). The scan
    `tools/proto_mismatch.py DECOMP --calls` now reports 19 hits, all verified false positives (declaration lists
    parsed as calls in text_8002AEFC.c, text_80038B54.cpp, text_8007CB78.c, text_801D2668.cpp; an unused param in
@@ -251,7 +251,11 @@ in the appendix. Categories and counts:
   - texture conversion stores (`IzTexConv_*`, text_80398158.c ~815-826) and the RSAR reader in text_802A2530.c
     (big-endian file read natively) -> workstreams F / sound.
 
-## 6. Hardware and absolute addresses (left as is, per lead)
+## 6. Hardware and absolute addresses (left as is, by decision)
+
+(Workstream A left these as they were. The write-gather FIFO stores below were rewritten afterwards in the decomp
+under `TARGET_PC` by workstream F, `tools/gfx_test/wgpipe_rewrite.py`: `docs/gfx_bridge.md`, "Vertex stream".)
+
 - GX write-gather FIFO `*(volatile T *)0xCC008000 = v` (workstream F redirects; aurora's `GXWGFifo` also points
   there), 214 writes in 10 files (line numbers as of now):
   - `src/auto/homebutton.cpp (16): 956,957,958,959,960,961,962,963,964,965,966,967,968,969,970,971` (A2 shifted these)
@@ -495,7 +499,7 @@ list, kept in `build-a2/a2/scan_pre_conversion.json` with its probe) and `pcprob
   `__destroy_new_array`, `__ptmf_test`, `lbl_803C9750` (`__ptmf_null`), `__register_global_object`,
   `__cvt_fp2unsigned` (workstream E).
 - `__stack_chk_fail` / `_GLOBAL_OFFSET_TABLE_` references: the toolchain builds PIE with the stack protector by
-  default; worth deciding (`-fno-pie -fno-stack-protector`?) with the lead.
+  default; to be decided (`-fno-pie -fno-stack-protector`?).
 
 ### 9.9 Follow-up pass: SDK / runtime / middleware signatures (A2)
 `tools/sdk_sigs.py DECOMP OUT.json` reads the decomp's real library definitions (RVL_SDK, MSL_C, CRI, HBM, the CW

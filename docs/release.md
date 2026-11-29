@@ -10,14 +10,18 @@ The release artifacts are two programs, both made by `installer/package.py` (doc
 
 They are built by the pipeline (`.gitlab-ci.yml`) on a release's tag, from a clean checkout, with no disc and no
 file of the game anywhere. The same steps run on a developer's machine with `tools/ci_build.sh linux|windows`.
+Releases are published at <https://gitlab.com/johnny-d-cat-group/sakura-wars-v-pc-port/-/releases> (none yet).
+
+State (2026-11-29): the pipeline has run successfully on GitLab's hosted runners (`checks`, `linux`, `windows` and
+`sums`, from a manual run); `upload` and `release` have never run, because no release tag has been pushed yet.
 
 ## Cutting a release
 
 1. Everything the release is built from must be pushed: the port's `main`, and the commits named in
    `installer/pins.py` (`DECOMP_COMMIT_FULL` on the decomp's `pc-port`, `UNDUB_COMMIT_FULL` on the undub's `main`).
    When the port needs a newer decomp or undub, push that first, then change the pin in `installer/pins.py` (one line
-   each) and commit that with the port.
-An ordinary push to a branch starts no pipeline at all: jobs run only for a tag or for a pipeline started by hand.
+   each) and commit that with the port. An ordinary push to a branch starts no pipeline at all: jobs run only for
+   a tag or for a pipeline started by hand.
 
    Before tagging, check that the pipeline pre-warm list is current for the tree (section "Pipeline pre-warm
    list" below): `python3 tools/pso_list.py check platform/gfx/pso_list.txt --stamp-file build-g/pso_stamp.txt`.
@@ -33,19 +37,22 @@ An ordinary push to a branch starts no pipeline at all: jobs run only for a tag 
    links to the three files. An unprotected tag, or one that does not look like a version, runs only the checks.
 4. Check it: download the two files and `SHA256SUMS` from the release page and run `sha256sum -c SHA256SUMS`
    (Windows, PowerShell: `Get-FileHash SakuraWarsV-setup-0.1.0-windows-x64.exe` and compare by eye). The release
-   notes should repeat the two SHA-256.
+   notes should repeat the two SHA-256. Their text comes from the version's section of `CHANGELOG.md` (pasted into
+   the release's description by hand; the pipeline's description is a short fixed text).
 
 The version is stamped into the packages: `swv-install --version`, the installer's window title, the README inside
 the package, `installed_with=` in the installed game's `sakurawars5.ini` and `release=` in its
 `.swv-install/installed.txt`. A build without a tag is `0.0.0+<10-digit commit>`.
 
-## What the owner has to do once, by hand
+## Project settings, once, by hand
 
 1. **Protect the release tags**: Settings > Repository > Protected tags: `v*`, allowed to create: Maintainers.
-2. **Let the port's pipeline read the decomp** (the decomp repository is private): in the *decomp* project,
-   Settings > CI/CD > Job token permissions > add the port project (`johnny-d-cat-group/sakura-wars-v-pc-port`) to the
-   allowlist. (Or make the decomp public; then `DECOMP_SOURCE` in `.gitlab-ci.yml` can be removed.) The undub
-   repository is public; nothing to do there.
+2. **The decomp and the undub**: both repositories are public
+   (<https://gitlab.com/johnny-d-cat-group/sakura-wars-v-decomp>,
+   <https://gitlab.com/johnny-d-cat-group/sakura-wars-v-wii-undub>), so the pipeline needs no access rights to them.
+   (While the decomp was private the port project had to be on its job-token allowlist; `DECOMP_SOURCE` in
+   `.gitlab-ci.yml` still fetches it through the job-token URL, which also works for a public project, and could
+   now be removed so that `DECOMP_URL` from `installer/pins.py` is used.)
 3. **Accept Microsoft's licence for the Windows build, if you do**: Settings > CI/CD > Variables: add
    `ACCEPT_MICROSOFT_LICENCE` = `yes` (not protected-only if you want manual pipelines on `main` to build Windows
    too). The Windows build compiles the platform part against Microsoft's C runtime and Windows SDK headers and
@@ -62,11 +69,13 @@ the package, `installed_with=` in the installed game's `sakurawars5.ini` and `re
 
 Nothing else: the pipeline needs no secret, no key and no game file. The job token it uses is GitLab's own.
 
-## Note on the first pipeline
+## Pipeline history
 
-The repository's first pipeline ran on 2026-11-28 for `02d5426` with the **older** `.gitlab-ci.yml` (checks and the
-platform build only, no packaging); its result was not seen when this was written. The file described here was not
-run by any runner before it was committed (its header says what was exercised and how).
+The repository's first pipeline ran on 2026-11-28 for `02d5426` with an older `.gitlab-ci.yml` (checks and the
+platform build only, no packaging). The file described here has since run successfully on GitLab's hosted runners
+(a manual pipeline: `checks`, `linux`, `windows`, `sums`). The release-only jobs `upload` and `release` have not run
+yet: the first protected `v*` tag will be their first run, so check the release page and the package registry
+afterwards.
 
 ## How the pipeline builds without the game (the hard parts)
 
@@ -99,7 +108,7 @@ What that changes, and what it does not:
 
 | What | Where it comes from | Pinned by |
 |---|---|---|
-| the decomp | `DECOMP_URL` at `DECOMP_COMMIT_FULL` (private: fetched with the job token) | commit, `installer/pins.py` |
+| the decomp | `DECOMP_URL` at `DECOMP_COMMIT_FULL` (public; the pipeline's `DECOMP_SOURCE` fetches it with the job token) | commit, `installer/pins.py` |
 | the undub patcher (vendored into the packages) | `UNDUB_URL` at `UNDUB_COMMIT_FULL` | commit, `installer/pins.py` |
 | aurora | the submodule `extern/aurora` (GitHub, upstream `main`) | commit, in this repository |
 | Dawn, SDL3 (the platform part's dependencies) | aurora's CMake (`AuroraDawnProvider.cmake`, `AuroraSDL3Provider.cmake`): GitHub archives | commit / tag (no file hash: GitHub archives are made on request, their bytes are not guaranteed) |
@@ -121,7 +130,7 @@ runner (the Sakura Wars 1 port's way) because it is the build that has actually 
 been tried), it runs in the same pinned image as the Linux job, it is reproducible (the objects of the game built
 by the bundled compiler are bit-identical across machines), and it needs no Windows-only packaging tool (the one
 program is our own self-extracting format, built on Linux). The price: accepting Microsoft's licence for xwin is
-the owner's explicit act (`ACCEPT_MICROSOFT_LICENCE`), and the splat is whatever Microsoft serves on the day of a
+the project's explicit act (`ACCEPT_MICROSOFT_LICENCE`), and the splat is whatever Microsoft serves on the day of a
 cold cache (cached afterwards, per pins).
 
 ### Linux: which machine builds, and SDL3
@@ -132,7 +141,7 @@ newer CMake: more moving parts that were not tried, and no container runtime her
 the development distribution, pinned by image digest and package snapshot, and `package.py`'s enforced symbol
 baseline (glibc 2.34 by symbol name, its own C++ runtime; docs/installer.md, "glibc / libstdc++ baseline").
 
-**SDL3** (the open owner decision of session 12): release builds now link SDL 3 (aurora's pinned tag 3.4.20, from
+**SDL3** (the open decision of session 12): release builds now link SDL 3 (aurora's pinned tag 3.4.20, from
 source) **statically** into the platform part (`cmake/aurora.cmake`, `SWV_RELEASE_BUILD` on Linux). The installed
 game then needs no SDL 3 package at all. That is the choice that runs on the widest set of current distributions:
 Debian 12, Ubuntu 22.04 and 24.04 have no SDL 3 package, and distributions that do may have an older one than the
@@ -185,7 +194,7 @@ when it has the same stamp. Release notes: say whether the list was regenerated 
 ```sh
 tools/ci_build.sh linux                      # what the pipeline's linux job does (downloads into .ci/)
 XWIN_DIR=~/.cache/xwin-x86 tools/ci_build.sh windows
-DOWNLOADS=../inst-work/gui-dl tools/ci_build.sh linux   # earlier downloads, each checked by SHA-256
+DOWNLOADS=/path/to/downloads tools/ci_build.sh linux   # earlier downloads, each checked by SHA-256
 python3 installer/tests/selftest.py          # the checks job's tests
 ```
 

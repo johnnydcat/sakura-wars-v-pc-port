@@ -1,5 +1,12 @@
 # 32-bit Windows build (workstream H)
 
+**Current state (2026-11-29):** the Windows build is cross-compiled from Linux (below) and has been run under Wine
+and on real Windows on one PC (NVIDIA Quadro T2000): the installer works there and the game runs, on Vulkan (the
+default, chosen automatically) and on Direct3D 11. Direct3D 12 ran the game there before the pipeline changes of
+session 22 and has not been run since. Not tried on real Windows: an AMD or Intel GPU, another Windows
+installation, a user profile with non-ASCII characters (only under Wine), and the automatic fallback on a machine
+without a Vulkan driver. The rest of this section is the first state of the build and is kept as it was.
+
 Status (2026-11-26, refreshed against main `0d28a0b` + working tree): **the whole port builds for
 `i686-pc-windows-msvc` with clang-cl + lld-link, cross-compiled from Linux against an xwin splat, with no source
 change needed since the first Windows build except the ones listed under "Refresh" below, and runs under wine
@@ -10,7 +17,7 @@ first battle's story scenes (message windows, portraits, event CGs, LIPS choice)
 (3D mechs, HUD) in 9000 frames, the same scenes as the Linux build in a like-for-like run; the screenshots of
 static screens are pixel-identical to the Linux build's (ImageMagick `compare -metric RMSE`: 0).
 
-**First run on real Windows (owner, session 21):** it installs, starts and plays. Two problems were reported
+**First run on real Windows (session 21):** it installs, starts and plays. Two problems were reported
 and fixed in session 21 (`docs/bringup.md`, "Session 21 — win2"): the window opened at the top left corner with its
 title bar above the screen (aurora was given the position 0,0) and could not be moved; and the game's text was
 broken with "Text edges: Sharp" and faint with "Original" (a float -> `s8` conversion in the decomp that the
@@ -166,7 +173,7 @@ script -qec "wine ./sakurawars5.exe --data /path/to/files --frames 9000 --screen
 | battle + story rendering | 9000 frames, exit 0; contact sheet shows the same scenes as the Linux run (logos, title, New Game, Liberty Island intro, message windows with portraits, cockpit event CGs, LIPS choice, battle tutorial with HUD) |
 | screenshots (`--screenshot`, `--screenshot-every`) | work (new portable implementation, below); frame 150/200 is byte-for-byte the Linux picture |
 | audio init | with the real driver: `[snd] audio: Speakers (PulseAudio Output), device 48000 Hz 2 ch, buffer 480 frames (driver wasapi)`. Only device open + 240 silent frames were run with it; the long run used SDL's dummy driver |
-| save data | `%APPDATA%\SakuraWarsV\savefile.dat` + `banner.bin` created (in the prefix: `drive_c/users/NAME/AppData/Roaming/SakuraWarsV`; since session 24 in its `save` sub-folder) |
+| save data | `%APPDATA%\SakuraWarsV\savefile.dat` + `banner.bin` created (in the prefix: the Wine user's `AppData/Roaming/SakuraWarsV`; since session 24 in its `save` sub-folder) |
 | data root | `--data /unix/path`, `sakurawars5.ini` next to the exe with `data=Z:\...` while started from another directory, and the "not found" path (exit 1; dialog suppressed with `SWV_NO_DIALOG=1`) |
 | `backend=vulkan` in `sakurawars5.ini` | goes straight to Vulkan, no D3D12 attempt |
 | gamepad code path | SDL's joystick subsystem starts and the bridge reports `[input] startup: gamepads: none`; no controller was attached |
@@ -284,9 +291,10 @@ Session 20 replaced the earlier pipeline (platform layers only, no packages) wit
 [release.md](release.md): nothing on an ordinary push; `checks` on any tag or manual pipeline; on a protected `v*` tag or a web pipeline the jobs `linux` and
 `windows` run `tools/ci_build.sh`, which builds the release configuration from a clean checkout with placeholder
 asset includes (no disc) and packages it; the Windows job is the developers' cross build (clang-cl, xwin), and it
-refuses to fetch Microsoft's CRT/SDK unless the owner has set `ACCEPT_MICROSOFT_LICENCE=yes`. The Windows package
+refuses to fetch Microsoft's CRT/SDK unless the project has set `ACCEPT_MICROSOFT_LICENCE=yes`. The Windows package
 is one program, `SakuraWarsV-setup-VERSION-windows-x64.exe` ([installer.md](installer.md), "The Windows package:
-one program"). What was and was not exercised is in the file's header and in release.md.
+one program"). The pipeline has run successfully on GitLab's runners (`checks`, `linux`, `windows`, `sums`, from a
+manual run); `upload` and `release` have not run yet (no release tag). Details: release.md.
 
 ## Native Windows (not tried)
 
@@ -330,9 +338,9 @@ platform layers and the game were recompiled.
 
 ## Graphics backend (session 23)
 
-Owner's decision: "Make Vulkan the Windows default with the fallback and settings row." Vulkan is the backend all
+Decision: "Make Vulkan the Windows default with the fallback and settings row." Vulkan was the backend almost all
 testing used (Linux natively, the Windows build under Wine); on Direct3D 12 every new pipeline is two FXC compiles
-(below), which made the first scenes slow on the owner's PC.
+(below), which made the first scenes slow on the test PC.
 
 - **Default (Automatic):** Vulkan, else Direct3D 12, else Direct3D 11. aurora tries exactly this order (patch
   `aurora-0007-backend-order.patch`; before it, aurora tried D3D12, Vulkan, D3D11 and then its Null backend, a
@@ -366,13 +374,14 @@ failed with E_FAIL` (vkd3d needs Vulkan), Direct3D 11 then either crashes inside
 starts and fails at the first FXC compile (Wine's `d3dcompiler_47`); both end with a message and exit status 4.
 `backend=d3d12` with Vulkan present: `D3D12 create fence handle failed with E_NOTIMPL`, then Vulkan.
 
-**Real Windows status:** Direct3D 12 confirmed working on one NVIDIA machine by the owner (Quadro T2000, session
-21 / 22). **Vulkan on real Windows hardware has not been run by anyone yet**; nor has the fallback been seen on a
-machine without a Vulkan driver. What to look at: the `[display] backend` lines of `sakurawars5.log`.
+**Real Windows status:** on one NVIDIA machine (Quadro T2000): Vulkan (chosen by Automatic) and Direct3D 11
+(chosen in the row) run the game; Direct3D 12 ran it in sessions 21 / 22, before the pipeline changes, and has not
+been run since. The fallback has not been seen on a real machine without a Vulkan driver, and no AMD or Intel GPU
+has been tried. What to look at: the `[display] backend` lines of `sakurawars5.log`.
 
 ## Direct3D 12 shader compiles (session 22)
 
-On the owner's first run (Quadro T2000, Direct3D 12, 6x) the first battle stayed black for a few seconds: aurora
+On the first run on real Windows (Quadro T2000, Direct3D 12, 6x) the first battle stayed black for a few seconds: aurora
 skipped every draw whose render pipeline was not compiled yet, and on Direct3D 12 each pipeline is an HLSL compile
 with FXC (`d3dcompiler_47.dll` of Windows; the build has no DXC, `DAWN_USE_BUILT_DXC=OFF`). The port now ships a
 pre-warm list compiled in the background from start-up, compiles on several threads and lets draws wait for their
@@ -382,9 +391,10 @@ the `[gfx] pipelines` / `[gfx] pipeline warm-up done` / `[gfx] frame F: waited .
 
 ## Not verified without a real Windows machine
 
-Everything above ran under wine on Linux. Only real Windows can confirm:
+This list was written while the build had run under Wine only. Since then the port has run on one real Windows PC
+(NVIDIA Quadro T2000; see the top of this file); the notes in brackets say what that settled. Still open:
 
-1. **That it starts at all**: the PE loader honouring the fixed image base with `/LARGEADDRESSAWARE`, and
+1. **That it starts at all** [settled for that one PC: it installs and starts]: the PE loader honouring the fixed image base with `/LARGEADDRESSAWARE`, and
    `VirtualAlloc` getting exactly 0x80000000 and 0x90000000 (MEM1/MEM2). On 64-bit Windows a large-address-aware
    32-bit process has 4 GB and these ranges are normally free, but injected DLLs (antivirus, overlays, GPU
    driver user-mode parts) can land there before the constructor in `mem_map.cpp` runs. On 32-bit Windows the
@@ -393,10 +403,11 @@ Everything above ran under wine on Linux. Only real Windows can confirm:
 2. **Direct3D 12 and Direct3D 11** (the fallbacks since session 23): device creation, FXC (`d3dcompiler_47.dll`)
    compiling every shader Tint generates for the game's TEV configurations (compile time, stutter, FXC limits),
    presentation, the EFB-copy and screenshot readback paths. Under wine neither backend gets as far as drawing.
-   Direct3D 12 was seen working by the owner on real Windows (NVIDIA).
+   On real Windows (NVIDIA Quadro T2000): Direct3D 11 runs the game; Direct3D 12 ran it before session 22's pipeline
+   changes and has not been run since.
 3. **Vulkan with Windows drivers** (NVIDIA / AMD / Intel 32-bit ICDs through `vulkan-1.dll`), the default since
-   session 23: not run on real Windows by anyone yet; wine used the Linux RADV driver. Also the automatic
-   fallback on a machine without a Vulkan driver (tested under wine only, by disabling `vulkan-1.dll`).
+   session 23: runs on the NVIDIA PC above; AMD and Intel drivers not tried. The automatic fallback on a machine
+   without a Vulkan driver has been tested under wine only (by disabling `vulkan-1.dll`).
 4. **Audio through real WASAPI**: device open works under wine; latency, sample-rate conversion, device changes
    and the sound of a whole session were not listened to on Windows (nor under wine: the long run was silent).
 5. **Input**: gamepads through XInput / DirectInput / GameInput / HIDAPI (hot-plug, the B-on-East mapping), the
@@ -406,8 +417,8 @@ Everything above ran under wine on Linux. Only real Windows can confirm:
    closing the window (routes to the game's power callback). Session 21 checked under Wine (virtual desktop,
    100 % and 150 % via `LogPixels`): first start centred with its title bar, 1280x960 on the 1920x1080 desktop,
    restored size and position on the next start, the picture filling the window at both scales. On real Windows
-   the owner's first run (100 %, 1920x1080) showed the top-left bug that session 21 fixed; the fix itself has not
-   been seen there yet.
+   the first run (100 %, 1920x1080) showed the top-left bug that session 21 fixed; other scales and multiple
+   monitors have not been tried there.
 7. **Timing**: `VIWaitForRetrace` pacing with the Windows timer resolution (`sleep_for` of 1-15 ms granularity),
    Win32 thread scheduling of the emulated Wii threads (`os_sched.cpp`), frame pacing with a compositor.
 8. **Files**: non-ASCII and long paths are handled since session 25 (section "File names"), checked under Wine
@@ -416,4 +427,4 @@ Everything above ran under wine on Linux. Only real Windows can confirm:
 9. **A clean machine**: that no DLL beyond Windows' own is needed. The import tables say so (checked by the
    packaging script), but only a Windows install without developer tools proves it.
 10. **A native Windows build** (clang-cl in an x86 developer prompt, as described above). CI does not cover it.
-11. Anything longer than the first battle's opening: later episodes were played on Linux only.
+11. Long play sessions: later episodes were played on Linux only.

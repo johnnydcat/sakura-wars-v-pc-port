@@ -184,7 +184,7 @@ disc access went through the gcCi/mfCi/ROFS devices of CVFS.
 * Callbacks: `ADXM_SetCbErr`'s function is called from the thread that hit the error (the server for
   read errors). Nothing else calls back into the game.
 
-## 5. Test results (`tools/cri_test`, i686 build, run on the user's disc)
+## 5. Test results (`tools/cri_test`, i686 build, run on the developer's own disc image)
 
 Outputs went to the session scratchpad, not the repo. Reference decodes are FFmpeg's.
 
@@ -244,8 +244,10 @@ cri_test movie $R DISK1/MOVIE/mv2000.sfd,DISK1/MOVIE/mv2001.sfd out 3 60
   sources, pause and resume during movies (implemented, but only seamless, single, video-only and
   threaded playback were tested). The running game has since played movies, BGM and voices through this
   library on Linux (`docs/bringup.md`); which of these three paths it takes was not recorded. Windows: the
-  library builds with clang-cl and runs in the game under Wine (`docs/windows_build.md`); not run on real
-  Windows.
+  library builds with clang-cl and runs in the game under Wine and on one real Windows PC
+  (`docs/windows_build.md`); since session 25 of `docs/bringup.md` its file names are UTF-8, opened through
+  `swv/u8path.h` (UTF-16 at the Windows API), so a data folder below a non-ASCII user name works (tested under
+  Wine).
 * `fn_8022FEB0`'s global and the SFD condition 0x3D are stored and returned but have no effect.
   `ADXT_SetOutBalance`, `ADXT_SetSvrFreq` and similar tuning calls are accepted and ignored.
 * `fn_80249608` (ADXM_ShutdownThrd) does not stop the server, because mwPly and ADXF use it too. The host
