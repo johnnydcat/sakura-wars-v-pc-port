@@ -53,6 +53,8 @@ def scan(exe, files, env=None):
 def self_test(exe, workdir):
     """Proves that the scanner finds a 16-byte value in every form it claims, using a random value."""
     k = os.urandom(16)
+    while k[0] == 0 or k[15] == 0:  # the "clean" file below would then contain the value itself (1 run in 128)
+        k = os.urandom(16)
     env = {**os.environ, "KEYSCAN_TEST_SHA256": hashlib.sha256(k).hexdigest()}
     pad = os.urandom(5 << 20)  # larger than one scan segment, so that the segment boundary is exercised
     cases = {
