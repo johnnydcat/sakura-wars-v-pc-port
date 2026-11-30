@@ -7,6 +7,11 @@ the release text repeats the section below with the two SHA-256 values. Develope
 
 ## Unreleased
 
+- **Lighting: no more veil over the lava field** (battle 7). With *Corrected*, a stencil effect wiped the
+  information the PS2 glare uses to pick its glow sources, so the whole picture glowed. Now only the lava does,
+  as measured on the PS2 version.
+- Ratchet's unit no longer draws a few attachments at an undefined position in the first battle (nothing was
+  visible; the battle now plays out identically on every run).
 - **Fixed: Subaru's second normal attack used wrong timing data.** Three of its tables (damage delays by
   distance, range limits, the centre of the area attack) were read from the wrong place, so hits and their
   effects could land too early or at once. Present since 1.0; the Wii version is not affected.
