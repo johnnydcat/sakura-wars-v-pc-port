@@ -608,7 +608,7 @@ Behaviour:
   (`unpack_sfx`), compares the file list with the staged folder and runs the content, key and path checks on what
   came out; the key scan and the home-path scan also run on the exe file itself.
 - `package.py windows` also makes the folder as `SakuraWarsV-setup-VERSION-windows-x64.zip` (with the
-  `SakuraWarsV-setup.exe` launcher that starts the window; `--no-zip` leaves it out). It is a release file since
+  `SakuraWarsV-setup.cmd` starter that opens the window; `--no-zip` leaves it out). It is a release file since
   the version after 1.0.1: see "Windows: virus scanners" below. Written with Python's `zipfile` (fixed dates).
 
 Tested (session 20, Wine 11.22, private prefix; docs/bringup.md "Session 20 — release"): first start unpacks in
@@ -636,13 +636,19 @@ such engines react to is the program's shape: unsigned, new, no version informat
 overlay that it unpacks and starts, and a compiler inside. Done about it (not signing, which needs a paid
 certificate tied to an identity):
 
-- Every Windows program the package makes (`SakuraWarsV-setup-VERSION-windows-x64.exe`, `SakuraWarsV-setup.exe`,
-  `swv-install.exe`, `sakurawars5.exe`) carries version information (product, description, version, file name),
+- Every Windows program the package makes (`SakuraWarsV-setup-VERSION-windows-x64.exe`, `swv-install.exe`,
+  `sakurawars5.exe`) carries version information (product, description, version, file name),
   an icon (`installer/win/app.ico`, an own drawing made by `installer/win/make_icon.py`) and an application
   manifest (`asInvoker`: it never asks for elevation), from `win_resource()` in `package.py` (`llvm-rc`, then
   linked with `/manifest:no`).
 - The `.zip` is published next to the setup program, for whoever (or whichever scanner) objects to a program that
   unpacks itself.
+
+- The folder's starter is a batch file, `SakuraWarsV-setup.cmd`, not a program. The first attempt kept the old
+  120 kB launcher `SakuraWarsV-setup.exe` (find `python\pythonw.exe`, start it): VirusTotal 13 of 68, among them
+  the BitDefender engine and its licensees ("Gen:Trojan.Heur3.LPT"), ESET ("Kryptik") and Malwarebytes
+  ("MachineLearning/Anomalous"). A tiny unsigned program that does nothing but start another one, most of its
+  bytes an icon, is the textbook shape of a dropper stub. `installer/win/gui_launcher.c` is gone.
 
 Whether this changes any engine's verdict is not known until a release built this way is scanned. False-positive
 reports to the vendors are the owner's to send.

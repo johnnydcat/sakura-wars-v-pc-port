@@ -8,7 +8,7 @@ the release text repeats the section below with the two SHA-256 values. Develope
 ## Unreleased
 
 - **Windows downloads.** The installer is also published as a plain `.zip` (unpack, start
-  `SakuraWarsV-setup.exe`), and the Windows programs now carry version information and an icon. Reason: a few
+  `SakuraWarsV-setup.cmd`), and the Windows programs now carry version information and an icon. Reason: a few
   heuristic virus scanners flagged the 1.0.1 setup program (4 of 67 on VirusTotal, generic labels only; not
   Microsoft Defender), as they tend to with unsigned programs that unpack themselves.
 

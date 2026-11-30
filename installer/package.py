@@ -740,7 +740,7 @@ def readme_parts(windows):
                "download is the real one: its SHA-256 must be the one published with the release (SHA256SUMS); in\n"
                "PowerShell: Get-FileHash {windows_name}\n"
                "A few virus scanners that judge by guesswork flag unsigned programs that unpack themselves; the release\n"
-               "also has this installer as a plain .zip (start SakuraWarsV-setup.exe in it).\n\n"
+               "also has this installer as a plain .zip (start SakuraWarsV-setup.cmd in it).\n\n"
                "With arguments it is the command line, in the window it was started from (cmd or PowerShell):")
 
         inside = ("  payload/runtime    sakurawars5.exe (the platform part; it loads swvgame.dll, the game's program, which is\n"
@@ -901,17 +901,21 @@ def stage_gui(stage, payload, target, a, work):
         log(f"python check: Python {r.stdout.strip().replace(' ', ' with Tcl ')}")
         for p in list((stage / "python").rglob("__pycache__")):
             shutil.rmtree(p)
-    elif a.zip:   # the folder form's launcher (the one-program form starts the window itself)
-        xwin = a.xwin
-        inc = [f"/imsvc{xwin}/crt/include", f"/imsvc{xwin}/sdk/include/ucrt", f"/imsvc{xwin}/sdk/include/um", f"/imsvc{xwin}/sdk/include/shared"]
-        lib = [f"/libpath:{xwin}/crt/lib/x86", f"/libpath:{xwin}/sdk/lib/um/x86", f"/libpath:{xwin}/sdk/lib/ucrt/x86"]
-        obj = work / "installer-obj" / "gui_launcher.obj"
-        obj.parent.mkdir(parents=True, exist_ok=True)
-        run(["clang-cl", "--target=i686-pc-windows-msvc", "/nologo", "/O2", "/MT", "/W3", "/D_CRT_SECURE_NO_WARNINGS", "/DUNICODE", "/D_UNICODE",
-             f"/clang:-ffile-prefix-map={PORT}=.", *inc, f"/Fo{obj}", "/c", INST / "win/gui_launcher.c"])
-        res = win_resource(work, "setup-window", "Sakura Wars V PC port: installer", "SakuraWarsV-setup.exe")
-        run(["lld-link", "/nologo", f"/out:{stage / 'SakuraWarsV-setup.exe'}", "/subsystem:windows", "/entry:wWinMainCRTStartup", "/machine:x86",
-             "/Brepro", "/manifest:no", *lib, obj, res, "kernel32.lib", "user32.lib"])
+    else:
+        # The folder form's starter (the one-program form starts the window itself): a readable .cmd, not a
+        # program. A tiny exe whose only job is to start another program (the former SakuraWarsV-setup.exe, 120 kB)
+        # is what heuristic virus scanners take for a dropper: 13 of 68 on VirusTotal flagged it.
+        (stage / "SakuraWarsV-setup.cmd").write_text(
+            "@echo off\r\n"
+            "rem Sakura Wars V PC port: starts the installer's window with the Python that comes in this folder.\r\n"
+            "rem The command line is swv-install.exe (swv-install.exe --help).\r\n"
+            "if not exist \"%~dp0python\\pythonw.exe\" (\r\n"
+            "  echo The installer's folder is incomplete: python\\pythonw.exe is missing.\r\n"
+            "  echo Unpack the whole archive and start SakuraWarsV-setup.cmd from inside it.\r\n"
+            "  pause\r\n"
+            "  exit /b 1\r\n"
+            ")\r\n"
+            "start \"\" \"%~dp0python\\pythonw.exe\" -I \"%~dp0gui\\swv_install_gui.py\" %*\r\n", newline="")
     log(f"gui: {', '.join(sorted(p.name for p in gui.iterdir()))}; launcher {'install-gui' if target == 'linux' else 'the setup program'}")
     return {"python": interp, "undub_patcher": commit}
 

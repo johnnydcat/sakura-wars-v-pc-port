@@ -2,7 +2,7 @@
 """The installer in windows: a wizard around swv-install (docs/installer.md, section 7).
 
     install-gui                       (Linux, in the unpacked installer folder)
-    SakuraWarsV-setup.exe             (Windows)
+    SakuraWarsV-setup.cmd             (Windows, the .zip)
     python3 installer/gui/swv_install_gui.py --engine PATH/swv-install [--payload DIR]   (development)
 
 Steps: Checks -> Task -> Game disc -> Undub -> Wii common key -> Destination -> Summary -> Install -> Done. Steps

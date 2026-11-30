@@ -105,7 +105,7 @@ Releases are at <https://gitlab.com/johnny-d-cat-group/sakura-wars-v-pc-port/-/r
 downloads and a checksum file; no download contains anything of the game:
 
 - **Windows:** `SakuraWarsV-setup-VERSION-windows-x64.exe`, one program (about 100 MB). The same installer as a
-  plain archive: `SakuraWarsV-setup-VERSION-windows-x64.zip` (unpack it anywhere and start `SakuraWarsV-setup.exe`
+  plain archive: `SakuraWarsV-setup-VERSION-windows-x64.zip` (unpack it anywhere and start `SakuraWarsV-setup.cmd`
   inside), for whoever prefers not to run a program that unpacks itself.
 - **Linux:** `SakuraWarsV-setup-VERSION-x86_64.AppImage`, one file (about 30 MB).
 - `SHA256SUMS`: compare a download with it before running it (Linux: `sha256sum -c SHA256SUMS`; Windows,
