@@ -438,13 +438,14 @@ void ps2_check_stale() {
     ps2_send(0);
   }
 }
-// Where the glare of mode 0 is restored: only in the scenes that were compared with the PS2 (the main menu, which
-// allows it while it exists); SWV_PS2_GLARE=all (dev): in every scene that asks for it.
+// Where the glare of mode 0 is restored: in every scene that asks for it (owner's decision, 2026-11-30; only the
+// main menu was compared with the PS2, docs/deviations/README.md entry 14). SWV_PS2_GLARE=menu (dev): only in the
+// scenes that say they were compared (the main menu, which allows it while it exists).
 int s_ps2Allow = 0;
 bool ps2_glare_everywhere() {
   static const bool all = [] {
     const char* v = std::getenv("SWV_PS2_GLARE");
-    return v != nullptr && std::strcmp(v, "all") == 0;
+    return v == nullptr || std::strcmp(v, "menu") != 0;
   }();
   return all;
 }

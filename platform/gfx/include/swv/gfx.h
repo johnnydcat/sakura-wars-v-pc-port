@@ -65,7 +65,7 @@ void swv_gfx_set_soft_additive(int on);
  * non-zero while that alpha is recorded (the glare may then run mode 0); swv_gfx_ps2_fba: the draws from now on
  * had the PS2's FBA set (1) or not (0); swv_gfx_ps2_copy_alpha: the next GXCopyTex keeps that alpha;
  * swv_gfx_ps2_glare_allow: the scene is one whose glare was compared with the PS2 (1, the main menu) or not (0);
- * requests are honoured only then (SWV_PS2_GLARE=all, dev: always). */
+ * with SWV_PS2_GLARE=menu (dev) requests are honoured only then; by default they are honoured in every scene. */
 void swv_gfx_set_lighting(int on);
 int swv_gfx_lighting(void);
 void swv_gfx_ps2_glare_request(void);

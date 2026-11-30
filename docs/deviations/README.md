@@ -357,8 +357,9 @@ weights are scaled so that each blur pass keeps the total weight of the 1x blur.
 glare adds on average about 85 % as much brightness at 6x as at 1x (the sources are sampled more finely).
 
 **Other scenes:** the game's data has more glare actions of mode 0, found by a scan of the disc's Abk files for
-action 624 records. They are listed below. They are not restored, because they could not be compared with the
-PS2 (there is no PS2 save near them); `SWV_PS2_GLARE=all` (development) restores them all for a look:
+action 624 records. They are listed below. They could not be compared with the PS2 (there is no PS2 save near them). The
+glare is restored in them all the same (owner's decision after looking at the fog map and the lava field);
+`SWV_PS2_GLARE=menu` (development) keeps it to the main menu:
 
 - the free-movement maps `am_map001_002`, `am_map002_002`, `am_map003_002`, `am_map004_002` and
   `am_map006_002`;
@@ -366,7 +367,11 @@ PS2 (there is no PS2 save near them); `SWV_PS2_GLARE=all` (development) restores
 - the battle 7 map (`slg_map_07_00`, `vmap07_00_00`);
 - the battle 9 map `slg_map_09_01`.
 
-**Cost:** on the main menu only: one more full-screen EFB capture with alpha, and the glare's passes on a 128 x 128
+Seen with it: the fog free-movement map (sequence 1074) is softened a little; the lava field of battle 8
+(`slg_map_07_00`) gets a grey-orange veil over the whole picture, 30 to 45 % brighter on average. The battle 5
+events and the `09_01` map have not been reached by anyone yet.
+
+**Cost:** only while a glare of mode 0 runs: one more full-screen EFB capture with alpha, and the glare's passes on a 128 x 128
 region. Measured unthrottled on the menu (RX 7900 GRE, Vulkan, Linux): 0.70 → 0.81 ms per frame at 1x, and
 0.74 → 2.38 ms at 6x. The new pipelines, which also write alpha, are in `pso_list.txt`.
 

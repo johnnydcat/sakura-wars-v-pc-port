@@ -7,8 +7,11 @@ the release text repeats the section below with the two SHA-256 values. Develope
 
 ## Unreleased
 
-- **Lighting: the PS2 version's glare on the main menu.** The ring of lights around the main menu now glows and
-  trails as in the PS2 version. The Wii version leaves that glare out: its frame buffer has no alpha channel,
+- **Fixed: a rare crash while shaders are compiled** (the program ended at an unpredictable point, more
+  likely early in a session or when a new scene loads). Present since 1.0.
+- **Lighting: the PS2 version's glare.** The ring of lights around the main menu now glows and
+  trails as in the PS2 version, and the same glare is back in the few other scenes whose data asks for it (the
+  fog map, some battle maps and events; only the main menu was compared with the PS2). The Wii version leaves that glare out: its frame buffer has no alpha channel,
   and the glare needs one to pick its glow sources. The PC setting "Glow edges" becomes **"Lighting"**, with
   *Corrected* (the default: soft glow edges as before, plus this glare) and *Wii original* (both off, as the Wii
   draws). An existing `sakurawars5.ini` keeps its choice: `soft_glow=0` reads as Wii original, and the file is

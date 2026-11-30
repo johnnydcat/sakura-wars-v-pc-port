@@ -400,9 +400,9 @@ each draw writes its source alpha there, or at least 0x80 if it has the GS's FBA
 program, `fn_8039D3AC`), and the frame is cleared to 0x80. The Wii version returns from mode 0 at once.
 
 How, from the game's side to aurora:
-- `HyEnv_AddGlareFilterEntry` calls `swv_gfx_ps2_glare_request()` for a glare of mode 0. The bridge honours it only
-  while a scene that was compared with the PS2 allows it (`swv_gfx_ps2_glare_allow`, from `SysMainMenu_ctor` /
-  `_dtor`; `SWV_PS2_GLARE=all` honours every request) and only with "Lighting: Corrected". From the request on, it
+- `HyEnv_AddGlareFilterEntry` calls `swv_gfx_ps2_glare_request()` for a glare of mode 0. The bridge honours every
+  request, only with "Lighting: Corrected" (with `SWV_PS2_GLARE=menu`, development: only while a scene that was
+  compared with the PS2 allows it, `swv_gfx_ps2_glare_allow`, from `SysMainMenu_ctor` / `_dtor`). From the request on, it
   turns on aurora's `GX_AURORA_SET_PS2_FRAME_ALPHA` (`aurora-0008-ps2-frame-alpha.patch`). When a frame goes by
   without a request, it turns it off again at the next call.
 - `fn_8039D3AC` (the render state's copy of attribute bit 22) calls `swv_gfx_ps2_fba(bit)`, and

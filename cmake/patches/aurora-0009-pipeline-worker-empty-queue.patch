@@ -1,0 +1,21 @@
+The pipeline compile threads (aurora-0006) could take a job from an empty queue: a thread that finished a job
+saw more queued ("hasMore") and skipped the wait, but another thread could take that job first. front() of the
+empty queue gave an empty job, and calling it ended the program with std::bad_function_call. Rare, at points
+where several pipelines are compiled at once. The thread now waits again when both queues are empty.
+
+--- a/lib/gfx/pipeline_cache.cpp
++++ b/lib/gfx/pipeline_cache.cpp
+@@ -1081,6 +1081,13 @@
+       if (g_pipelineThreadEnd) {
+         break;
+       }
++      if (g_pipelineQueue.empty() && g_backgroundPipelineQueue.empty()) {
++        // With several compile threads, "hasMore" can be stale: another thread took the job this one saw
++        // queued when it finished its last one. Taking front() of an empty queue then gave an empty job, and
++        // calling it aborted the program (std::bad_function_call). Wait for a job like any idle thread.
++        hasMore = false;
++        continue;
++      }
+       auto& source = !g_pipelineQueue.empty() ? g_pipelineQueue : g_backgroundPipelineQueue;
+       pending = std::move(source.front());
+       source.pop_front();
