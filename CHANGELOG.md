@@ -5,6 +5,15 @@ Release notes for players. Each release is published at
 the release text repeats the section below with the two SHA-256 values. Developer details are in
 [docs/bringup.md](docs/bringup.md) and the commit history.
 
+## Unreleased
+
+- **Lighting: the PS2 version's glare on the main menu.** The ring of lights around the main menu now glows and
+  trails as in the PS2 version. The Wii version leaves that glare out: its frame buffer has no alpha channel,
+  and the glare needs one to pick its glow sources. The PC setting "Glow edges" becomes **"Lighting"**, with
+  *Corrected* (the default: soft glow edges as before, plus this glare) and *Wii original* (both off, as the Wii
+  draws). An existing `sakurawars5.ini` keeps its choice: `soft_glow=0` reads as Wii original, and the file is
+  rewritten with `lighting=`. See [deviations 1 and 14](docs/deviations/README.md).
+
 ## 1.0.2 (2026-11-29)
 
 - **Windows downloads.** The installer is also published as a plain `.zip` (unpack, start

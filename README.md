@@ -42,7 +42,7 @@ not include it.
 - Keyboard, mouse and gamepad, all at once, as one Wii Remote + Nunchuk; the pointer follows the mouse or the right
   stick.
 - A **PC Settings** screen (HOME = Backspace or the gamepad's Guide button, or F1): display mode, internal
-  resolution, glow edges, text edges, VSync, graphics backend (Windows: Vulkan, Direct3D 12 or Direct3D 11,
+  resolution, lighting, text edges, VSync, graphics backend (Windows: Vulkan, Direct3D 12 or Direct3D 11,
   chosen automatically by default), volumes for voices, music, sound effects and movies, a stick dead zone, map
   walking (free 360 degrees or as on the Wii), game version, and Exit game.
 - **Undub support**: the fan undub ([sakura-wars-v-wii-undub](https://gitlab.com/johnny-d-cat-group/sakura-wars-v-wii-undub):

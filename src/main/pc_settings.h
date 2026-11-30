@@ -13,7 +13,7 @@ struct Settings {
   bool windowPosSet = false;      // windowX/Y hold where the window was last (client area, desktop coordinates)
   int windowX = 0, windowY = 0;
   int renderScale = -1;           // internal resolution: -1 automatic, N = N x 640x480, 0 = the window's own size
-  bool lighting = true;           // "Lighting" (deviations 1 and 13): true = Corrected (soft edges on additive
+  bool lighting = true;           // "Lighting" (deviations 1 and 14): true = Corrected (soft edges on additive
                                   // glows, the PS2's glare); false = Wii original. Key lighting=, formerly soft_glow=
   int textEdges = 2;              // the game's text above 640x480 (deviation 11): 0 = original, 1 = sharp edges,
                                   // 2 = sharp edges and a solid outline (the default)

@@ -57,19 +57,22 @@ void swv_gfx_set_ui_callback(int (*fn)(void));
  * swv_gfx_set_soft_additive: 1 = soft glow edges, 0 = as on the Wii, -1 = unset. */
 void swv_gfx_set_render_scale(int n);
 void swv_gfx_set_soft_additive(int on);
-/* "Lighting" (docs/deviations/README.md entries 1 and 13): 1 = Corrected (soft glow edges, the PS2's glare of
+/* "Lighting" (docs/deviations/README.md entries 1 and 14): 1 = Corrected (soft glow edges, the PS2's glare of
  * glare mode 0), 0 = Wii original, -1 = unset (SWV_LIGHTING, else SWV_SOFT_ADDITIVE, else Corrected).
  * swv_gfx_set_soft_additive is the same switch under its old name. swv_gfx_lighting: what is in effect.
  * Game side (the game code declares these itself, GX thread): swv_gfx_ps2_glare_request: this frame has a glare
  * of mode 0 (records the PS2's frame alpha from now on, while requested every frame); swv_gfx_ps2_glare_active:
  * non-zero while that alpha is recorded (the glare may then run mode 0); swv_gfx_ps2_fba: the draws from now on
- * had the PS2's FBA set (1) or not (0); swv_gfx_ps2_copy_alpha: the next GXCopyTex keeps that alpha. */
+ * had the PS2's FBA set (1) or not (0); swv_gfx_ps2_copy_alpha: the next GXCopyTex keeps that alpha;
+ * swv_gfx_ps2_glare_allow: the scene is one whose glare was compared with the PS2 (1, the main menu) or not (0);
+ * requests are honoured only then (SWV_PS2_GLARE=all, dev: always). */
 void swv_gfx_set_lighting(int on);
 int swv_gfx_lighting(void);
 void swv_gfx_ps2_glare_request(void);
 int swv_gfx_ps2_glare_active(void);
 void swv_gfx_ps2_fba(int fba);
 void swv_gfx_ps2_copy_alpha(void);
+void swv_gfx_ps2_glare_allow(int on);
 /* Text edges (docs/deviations/README.md entry 11): 1 = above 640x480 the font's glyph textures are drawn with
  * sharp alpha edges, 2 = the same and outlines are solid (swv_gfx_text_outline_solid: the game's text draw then
  * makes the copies of an outline opaque, sixteen on a circle), 0 = filtered as on the Wii, -1 = unset

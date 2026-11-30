@@ -7,7 +7,7 @@ in `docs/controls.md` and `tools/README.md`, not here. Entries are numbered in t
 
 | # | Deviation | Default | Original behaviour |
 |---|---|---|---|
-| 1 | Soft edges on additive glows | on | PC settings "Glow edges: As on the Wii", or `SWV_SOFT_ADDITIVE=0` |
+| 1 | Lighting: soft edges on additive glows | on | PC settings "Lighting: Wii original", `lighting=wii`, or `SWV_LIGHTING=wii` |
 | 2 | Internal resolution above 640x480 | on | PC settings "Internal resolution: 1x", or `SWV_RENDER_SCALE=1` |
 | 3 | Above native resolution: 2D pictures (backgrounds, event CGs, character sprites, the still scene behind battle events) filtered across their tile borders; sprite edges kept from blending with the next sprite of their texture atlas | on | automatic at 640x480; `SWV_TILE_STITCH=0` at any resolution (`SWV_SPRITE_CLAMP=0`: the sprite part only) |
 | 4 | Keyboard, mouse and gamepad as one Wii Remote + Nunchuk | on | n/a |
@@ -20,8 +20,14 @@ in `docs/controls.md` and `tools/README.md`, not here. Entries are numbered in t
 | 11 | Above native resolution: the game's text (its font) drawn with sharp edges; the copies that make a text outline joined into one band | on, with the solid outline | automatic at 640x480; PC settings "Text edges: Original", or `SWV_TEXT_EDGES=0` |
 | 12 | Free (360-degree) walking on the free-movement maps | on | PC settings "Map walking: Original (Wii)", `map_walk=original`, or `SWV_MAP_WALK=original` |
 | 13 | The Wii Remote wrist-strap screen at start-up is not shown | on | `SWV_STRAP_SCREEN=1` |
+| 14 | Lighting: the PS2 version's glare (glare mode 0) on the main menu's ring of lights | on | PC settings "Lighting: Wii original", `lighting=wii`, or `SWV_LIGHTING=wii` |
 
-## 1. Soft edges on additive glows (`SWV_SOFT_ADDITIVE`)
+## 1. Lighting: soft edges on additive glows (`SWV_LIGHTING`)
+
+The PC setting "Lighting" groups what the port does to the lighting beyond the Wii: this entry and entry 14.
+"Corrected" (the default) turns both on, "Wii original" both off. The setting was called "Glow edges" (Soft / As
+on the Wii, `soft_glow=1|0`, `SWV_SOFT_ADDITIVE=1|0`) while this entry was its only part; the old key and
+variable are still read.
 
 **Original:** the game draws every blended object with the alpha test "alpha > 8". On an additive glow with a
 low material alpha, that test cuts off the faint outer part of the glow's soft edge, so the glow starts with a
@@ -31,8 +37,8 @@ faint rounded outline just above the character's shoulders that moves up and dow
 native resolution shows exactly the same outline; on a sharp, enlarged PC picture it is easier to notice.
 
 **Port:** for additive draws (`SRCALPHA`, `ONE`) that do not write depth, the test "alpha > r" with r <= 16 is
-dropped, so the glow fades out to nothing. Implemented in `platform/gfx/src/gx_bridge.cpp`. Also a row of the
-PC settings ("Glow edges: Soft / As on the Wii", `soft_glow=` in `sakurawars5.ini`); the environment variable
+dropped, so the glow fades out to nothing. Implemented in `platform/gfx/src/gx_bridge.cpp`. Part of the PC
+setting "Lighting" ("Corrected / Wii original", `lighting=` in `sakurawars5.ini`); the environment variable
 wins over the file.
 
 **Cost:** the part of each such glow that the Wii discards (below about 3.5 % of its colour) is drawn, so glows
@@ -49,7 +55,7 @@ Blue channel down one dark strip across the edge:
 | Line (of 480) | 240 | 242 | 244 | 246 | 248 | 250 | 252 | 254 |
 |---|---|---|---|---|---|---|---|---|
 | Dolphin | 5 | 2 | 7 | 6 | 1 | 17 | 30 | 31 |
-| Port, `SWV_SOFT_ADDITIVE=0` | 5 | 2 | 7 | 7 | 1 | 17 | 30 | 31 |
+| Port, `SWV_SOFT_ADDITIVE=0` (now `SWV_LIGHTING=wii`) | 5 | 2 | 7 | 7 | 1 | 17 | 30 | 31 |
 | Port, default | 8 | 5 | 11 | 11 | 6 | 22 | 37 | 38 |
 
 ## 2. Internal resolution (`SWV_RENDER_SCALE`)
@@ -304,6 +310,62 @@ two pictures and then goes straight to its end state without drawing them, so ev
 check, the logos) runs as before. Implemented in the decomp under `TARGET_PC` (`SysStrap_Phase2Pre`,
 text_800E0908.cpp), asked from `swv_pc_skip_strap_screen` in `src/main/main.cpp`. `SWV_STRAP_SCREEN=1` shows the
 screen as the Wii does.
+
+## 14. Lighting: the PS2's glare on the main menu (`SWV_LIGHTING`)
+
+**Original:** the main menu (the oval with New Game ... The Free & Easy Day in N.Y.) has a ring of small round
+lights around its rim whose brightness runs round the ring. On the Wii they are dim discs. The PS2 version draws
+the same lights, from the same data (the menu's file `mainmenu.dia` is byte for byte the same on the PS2 disc and
+the Wii disc), and on top a glare: each light gets a bright halo, the halos blur into each other and trail
+behind the running brightness, which reads as "orbs moving round the rim".
+
+How that was established. A GS dump of the PS2 menu (PCSX2, software renderer) holds every draw of a frame with
+its GS state. The lights are the same quads with the same texture and the same additive blend as on the Wii,
+and the PS2's vertex colours are the Wii's halved (the PS2 counts 0x80 as 1.0): same brightness. After the
+scene the PS2 game draws a glare. It shrinks the frame into a 128 x 128 buffer, taking only pixels whose frame
+alpha is below 0x59 (an alpha test); blurs that vertically and horizontally with weights 0.3 x (1 - i/n); mixes
+in the previous frame's glare with alpha 0.9 (the trail); adds the result over the whole screen; and keeps it
+for the next frame. The frame alpha says which pixels are glow sources. On the PS2 each draw writes its source
+alpha there, or at least 0x80 when the draw has the GS's FBA bit set; the frame is cleared to 0x80. On the menu
+only the lights and the sparkles round the rim have FBA clear.
+
+The Wii program has the same routine (`IzGlare_Draw`, called through the menu's Abk action 624 and
+`HyEnv_AddGlareFilter`, with the PS2's parameters 25 / 0.3 / 0.7 / 0.9). Its mode 0, the one the menu asks
+for, selects the sources by frame alpha, and the Wii version returns at once for that mode. The Wii's frame
+buffer has no alpha (RGB8) and the GPU has nothing like FBA. The FBA flag itself survives in the Wii program:
+it is bit 22 of the draws' attribute word, which `fn_8039D3AC` stores into the render state block. On the PS2
+that block went to the vector unit (`fn_8039B314`); on the Wii that function is empty.
+
+**Port:** with "Lighting: Corrected", in a frame in which the main menu asks for the mode-0 glare, the port
+records the PS2's frame alpha in the otherwise unused alpha channel of the frame buffer. Every draw writes its
+source alpha, or 1.0 when its attribute has bit 22 set; clears write 1.0; the colours drawn do not change. The
+glare's capture of the frame keeps that alpha, and `IzGlare_Draw` runs mode 0. It uses the PS2's factors as
+measured in the dump: threshold 0.7, blur weights without the Wii's extra 0.7, taps counted over the full frame
+height, the previous glare and the final add at full strength. Modes 1 and 2 keep the Wii's factors, as before.
+
+- Code: `cmake/patches/aurora-0008-ps2-frame-alpha.patch` (`GX_AURORA_SET_PS2_FRAME_ALPHA`),
+  `platform/gfx/src/gx_bridge.cpp` (`swv_gfx_ps2_*`).
+- Decompilation, `TARGET_PC` only: `HyEnv_AddGlareFilterEntry`, `HyEnv_RenderEntries`, `fn_8039D3AC`,
+  `IzGlare_CaptureEfb`, `IzGlare_Draw`, and `SysMainMenu_ctor` / `_dtor`, which allow it while the menu exists.
+- Frames that do not ask for the glare are drawn exactly as before.
+
+**Resolution:** the glare buffer is 128 x 128 logical pixels, as on the PS2. Like every other EFB region it is
+rendered at the internal resolution (at 6x a 768 x 768 region), and the blur offsets are in logical pixels.
+The glow therefore covers the same part of the picture at every resolution and is only smoother at higher ones.
+
+**Other scenes:** the game's data has more glare actions of mode 0, found by a scan of the disc's Abk files for
+action 624 records. They are listed below. They are not restored, because they could not be compared with the
+PS2 (there is no PS2 save near them); `SWV_PS2_GLARE=all` (development) restores them all for a look:
+
+- the free-movement maps `am_map001_002`, `am_map002_002`, `am_map003_002`, `am_map004_002` and
+  `am_map006_002`;
+- the battle event `glare_ev05_00` (battle 5);
+- the battle 7 map (`slg_map_07_00`, `vmap07_00_00`);
+- the battle 9 map `slg_map_09_01`.
+
+**Cost:** the main menu only: one more full-screen EFB capture with alpha and the glare's passes on a 128 x 128
+region, about as much as the glare the free-movement maps already draw. Pipelines that also write alpha
+(`pso_list.txt` lists them).
 
 ## Not listed: what a PC needs instead of a Wii
 

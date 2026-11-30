@@ -16,7 +16,7 @@ changed (always Wii Remote + Nunchuk, see "Input"); EFB copies can be read back 
 (`swv_gfx_copy_readback`, Cameratron photos); the picture is fitted 4:3 and rendered at an integer multiple of
 640x480 (`SWV_RENDER_SCALE`, `vi.cpp`); `screenshot.cpp` saves the game picture by GPU readback
 (`swv_gfx_screenshot`); the tiles of the game's 2D pictures are stitched above 640x480 (`stitch.cpp`, see
-"Textures: tile stitching"). Environment switches read here: `SWV_RENDER_SCALE`, `SWV_SOFT_ADDITIVE`,
+"Textures: tile stitching"). Environment switches read here: `SWV_RENDER_SCALE`, `SWV_LIGHTING` / `SWV_SOFT_ADDITIVE`, `SWV_PS2_GLARE`,
 `SWV_TILE_STITCH`, `SWV_TEXT_EDGES` (`docs/deviations/README.md`), `SWV_WPAD_DEVICE`, `SWV_TRACE=gx|input`, `SWV_DUMP_PRIMS=N[-M]`,
 `SWV_DUMP_TEX=DIR` (with a dump frame: raw texel data of each loaded texture); the full list is in
 `docs/controls.md`.
@@ -392,6 +392,41 @@ textures that follow the glyph cache, and still a soft edge of about one pixel a
 of the alpha before the edge (16 taps; curves very slightly rounder, otherwise the same as bilinear on the crops),
 and the bilinear edge, which was taken.
 
+### The PS2 frame alpha and the glare of mode 0 ("Lighting: Corrected")
+
+Why: `docs/deviations/README.md` entry 14. The game's glare filter (`IzGlare_Draw`, decomp `text_803866D0.c`) has a
+mode 0 that takes as glow sources the pixels whose frame alpha is below a threshold. The frame alpha is the PS2's:
+each draw writes its source alpha there, or at least 0x80 if it has the GS's FBA bit set (attribute bit 22 in this
+program, `fn_8039D3AC`), and the frame is cleared to 0x80. The Wii version returns from mode 0 at once.
+
+How, from the game's side to aurora:
+- `HyEnv_AddGlareFilterEntry` calls `swv_gfx_ps2_glare_request()` for a glare of mode 0. The bridge honours it only
+  while a scene that was compared with the PS2 allows it (`swv_gfx_ps2_glare_allow`, from `SysMainMenu_ctor` /
+  `_dtor`; `SWV_PS2_GLARE=all` honours every request) and only with "Lighting: Corrected". From the request on, it
+  turns on aurora's `GX_AURORA_SET_PS2_FRAME_ALPHA` (`aurora-0008-ps2-frame-alpha.patch`). When a frame goes by
+  without a request, it turns it off again at the next call.
+- `fn_8039D3AC` (the render state's copy of attribute bit 22) calls `swv_gfx_ps2_fba(bit)`, and
+  `HyEnv_RenderEntries` sets FBA before and after its entries. The bridge passes changes to aurora while the
+  frame alpha is on.
+- In aurora, while it is on, every draw that writes colour also writes alpha, without blending. The pipeline
+  config's `dstAlpha` is 255 for FBA (aurora's own destination-alpha path, blend constant), or `PS2DstAlphaSource`
+  for "the source alpha": alpha blend component One / Zero. The colour blend factors stay those of the real
+  (RGB8) format, so the colours are unchanged. Clears that clear colour also clear alpha.
+- `IzGlare_CaptureEfb` calls `swv_gfx_ps2_copy_alpha()` before its `GXCopyTex`. That one copy is made as from an
+  EFB with alpha (`copy_tex` swaps the pixel format for the call). Every other copy keeps the opaque alpha of an
+  RGB8 EFB.
+- `IzGlare_Draw` runs mode 0 when `swv_gfx_ps2_glare_active()`. It then uses the PS2's factors (deviation 14).
+- aurora keeps this state in `lib/gx/ps2_frame_alpha.hpp`, not in `gx.hpp`. That header is part of the pipeline
+  stamp, and the layout of the pipeline configuration does not change, so the shipped list stays valid. The
+  configurations the glowing menu adds (alpha written) were merged into `pso_list.txt` from menu runs at 1x and
+  2x (`tools/pso_list.py collect ... --merge`).
+
+With the frame alpha off (any frame without such a request, and "Wii original"), aurora gets no new command and
+draws as before: the same pipelines, the same output. The alpha channel of the EFB colour target is otherwise
+unused with RGB8: copies force it opaque, `DSTALPHA` blend factors are mapped to ONE / ZERO, and nothing presents
+it. Recording into it therefore changes no colour. `SWV_TRACE=gx` logs the FBA calls every 60 frames
+(`ps2 glare: frame N, fba 0: ...`).
+
 ### Textures: 3D models and maps (session 16)
 
 The game sets up every texture of its 3D scenes (battle units and fields, free-movement maps, event models,
@@ -608,8 +643,8 @@ For the PC settings screen (`docs/options.md`; API in `swv/gfx.h`):
   ImGui frame open. While it returns non-zero, `swv_frame_present` keeps presenting the game's last picture
   (aurora's XFB) with the UI on top and does not return to the game; the present hook still runs per pass, the
   VI clock is moved on by the time held, and the frame buffer is not resized while held.
-- `swv_gfx_set_render_scale`, `swv_gfx_set_soft_additive`, `swv_gfx_set_text_edges`: what `SWV_RENDER_SCALE` /
-  `SWV_SOFT_ADDITIVE` / `SWV_TEXT_EDGES` set, changeable at run time.
+- `swv_gfx_set_render_scale`, `swv_gfx_set_lighting` (old name `swv_gfx_set_soft_additive`), `swv_gfx_set_text_edges`:
+  what `SWV_RENDER_SCALE` / `SWV_LIGHTING` / `SWV_TEXT_EDGES` set, changeable at run time.
 - `swv_input_poll`, `swv_input_last_hold`, `swv_input_suppress_until_release`: the emulated remote for the UI
   while the game does not read it, and "no buttons for the game until all are released" after the UI closes
   (also used for Alt+Enter, whose Enter is the game's Plus).

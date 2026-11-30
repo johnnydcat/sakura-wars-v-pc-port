@@ -196,7 +196,7 @@ asked for. Sources: `src/main/main.cpp` (options, hotkeys), `src/main/dev_cheats
 `sakurawars5.ini` (working directory, then next to the executable; `--config FILE` names another): `data=DIR`,
 `backend=auto|vulkan|d3d12|d3d11` (the graphics backend; also a row of the PC settings; `backend_auto_avoid=` is
 written by the game), the lines the installer writes about the installed data (`data_version=`,
-`overlay=`), and the PC settings (`fullscreen`, `window`, `render_scale`, `soft_glow`, `text_edges`, `vsync`,
+`overlay=`), and the PC settings (`fullscreen`, `window`, `render_scale`, `lighting`, `text_edges`, `vsync`,
 `volume_master`, `volume_voice`, `volume_music`, `volume_sfx`, `volume_movie`, `stick_deadzone`, `map_walk`, `game_version`,
 `window_pos`), which the
 game writes itself when they are changed in the PC settings screen. Keys, values and precedence: [options.md](options.md).
@@ -227,7 +227,8 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 | `SWV_BACKEND_TEST_FAIL=vulkan,d3d12` | test: those backends are refused as if they had no usable adapter (the next one of the order is tried) |
 | `SWV_BACKEND_TEST_LOST=F` | test: Dawn loses the device at frame F (the path of a driver reset: `backend_auto_avoid=`, message, exit status 4) |
 | `SWV_RENDER_SCALE=N` | internal resolution N x 640x480 (1 = native; 0 = the window's own size). Default: the smallest multiple that covers the picture in the window, at most 6. Overrides `render_scale=` of the ini for the run. `docs/deviations/README.md` entry 2 |
-| `SWV_SOFT_ADDITIVE=0` | glow edges as on the Wii (default: soft). Overrides `soft_glow=`. `docs/deviations/README.md` entry 1 |
+| `SWV_LIGHTING=wii` | lighting as on the Wii (`corrected`, the default: soft glow edges and the PS2's glare of the main menu). Overrides `lighting=`. `docs/deviations/README.md` entries 1 and 14. Its older name `SWV_SOFT_ADDITIVE=0` / `1` still works (`SWV_LIGHTING` wins) |
+| `SWV_PS2_GLARE=all` | dev, with Lighting: Corrected: the PS2's glare of glare mode 0 in every scene that asks for it, not only on the main menu (the other scenes were not compared with the PS2; `docs/deviations/README.md` entry 14) |
 | `SWV_TEXT_EDGES=0` | the game's text drawn with the soft edges of the magnified font, as on the Wii (default: above 640x480 sharp edges with a solid outline, `solid`). `SWV_TEXT_EDGES=solid`: sharp edges and a solid outline (the default); `1`: sharp edges with the game's translucent outline. Overrides `text_edges=`. `docs/deviations/README.md` entry 11. Dev: `SWV_TEXT_EDGES=point` draws the font with point sampling instead of sharp edges (a comparison) |
 | `SWV_TILE_STITCH=0` | 2D pictures are drawn from the game's own tiles and sprites with their own texture coordinates at every internal resolution (default: above 640x480 the tiles are filtered across their borders, and sprite edges next to another sprite in their atlas are kept inside the sprite). `docs/deviations/README.md` entry 3 |
 | `SWV_SPRITE_CLAMP=0` | only the sprite-edge part of the above off (the picture tiles stay stitched) |
@@ -257,7 +258,7 @@ Linux only, dev: sending the process `SIGUSR1` dumps the GX state of the next tw
 | `SWV_SPRITE_CLAMP_TEST=MIN,RATIO[,alt]` | dev: thresholds of the sprite-edge test (default 10,2.5); `alt`: only in every second frame, to compare the two frames of a dump (`docs/gfx_bridge.md`, "Textures: sprite edges") |
 | `SWV_DUMP_STATE=NAME:K[:CHARA[:TIMES[:FROM]]]` | dev, with `--autobattle`: when a unit has been in battle state NAME for K frames, dump two frames as `SWV_DUMP_PRIMS` does |
 | `SWV_MEM_NO_EARLY_MAP=1` | dev: do not reserve the Wii address ranges before the C++ initialisers (they are then mapped at the start of `main`) |
-| `SWV_AUTO_TITLE=N` | dev, with `--autostart`: main menu item N (0 New Game, 1 Load Game, 2 Continue, 3 Option, 4 The Free & Easy Day) |
+| `SWV_AUTO_TITLE=N` | dev, with `--autostart`: main menu item N (0 New Game, 1 Load Game, 2 Continue, 3 Option, 4 The Free & Easy Day); `hold`: stays on the main menu without input (comparisons of the menu itself) |
 | `SWV_AUTO_SAVE=1` | dev, with `--autobattle`: save at every intermission menu |
 | `SWV_AUTO_CHOICE=N` | dev, with `--autobattle`: story choices start at row N |
 | `SWV_AUTO_OBJECT=CHAR`, `SWV_AUTO_GOAL=X,Z` | dev, with `--autobattle`: objective missions (see above) |

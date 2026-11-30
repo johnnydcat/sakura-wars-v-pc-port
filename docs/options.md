@@ -44,7 +44,7 @@ keyboard, right mouse button), HOME, Esc, F1, L3 + R3, the "Close" button or a c
 |---|---|---|---|
 | Display mode | Windowed / Fullscreen | Windowed | Fullscreen is a borderless window of the desktop's size; the desktop's resolution is not changed and the picture keeps its 4:3 shape (bars at the sides). **F11** and **Alt+Enter** (either Alt key, either Enter key) switch at any time; that Enter does not reach the game. The window's size is remembered |
 | Internal resolution | Automatic, 1x … 6x | Automatic | the resolution the game is rendered at before it is scaled to the window, in multiples of 640x480. Automatic: the smallest multiple that covers the picture. 1x is the Wii's ([deviation 2](deviations/README.md)) |
-| Glow edges | Soft / As on the Wii | Soft | [deviation 1](deviations/README.md) |
+| Lighting | Corrected / Wii original | Corrected | everything the port does to the lighting beyond the Wii: additive glows fade out to nothing ([deviation 1](deviations/README.md)) and the PS2 version's glare is drawn where the Wii leaves it out, the main menu's ring of lights ([deviation 14](deviations/README.md)). Wii original: as the Wii draws. Takes effect at once. Called "Glow edges" (Soft / As on the Wii) before |
 | Text edges | Sharp / Sharp, solid outline / Original | Sharp, solid outline | above 1x only: Sharp draws the game's text with crisp edges and a joined outline; Sharp, solid outline also turns the outline of outlined text (movie subtitles) into one even, opaque border with a round rim instead of translucent overlapping copies; Original magnifies the font with the Wii's soft filtering. 1x is the same either way ([deviation 11](deviations/README.md)). Sharp is checked at every start (below, "Start-up check of the text edges"); if the check fails the text is drawn as Original for that run |
 | VSync | Off / On | Off | off: the game paces itself at 59.94 frames per second, as before |
 | Graphics backend | Windows: Automatic / Vulkan / Direct3D 12 / Direct3D 11; Linux: Vulkan (greyed: the only one) | Automatic | how the game draws: see "Graphics backend" below. The row shows the setting and what this run uses ("Automatic  (using Vulkan)"). Takes effect at the next start |
@@ -284,7 +284,7 @@ written the settings last for the run, and the log says so.
 | `window` | `WxH` | size of the window when not fullscreen (absent: chosen from the display, see "Window") |
 | `window_pos` | `X,Y` | where the window was at the end of the last run (the top left corner of its inside, in desktop coordinates); not written on Wayland |
 | `render_scale` | `auto`, `1`…`8`, `0` | internal resolution; `0` = the window's own size (not offered in the screen) |
-| `soft_glow` | `0`, `1` | glow edges |
+| `lighting` | `corrected`, `wii` (also `1`, `0`) | lighting. An ini of an earlier release has `soft_glow=1` / `0` instead: it is read when `lighting=` is absent, and the next save writes `lighting=` in its place |
 | `text_edges` | `sharp`, `solid`, `original` (also `1`, `0`) | text edges (`solid`: Sharp, solid outline) |
 | `vsync` | `0`, `1` | |
 | `volume_master`, `volume_voice`, `volume_music`, `volume_sfx`, `volume_movie` | `0`…`100` | per cent |
@@ -298,7 +298,7 @@ written the settings last for the run, and the log says so.
 A key that is absent has its default. For one run, a value can be overridden without changing the file:
 `--fullscreen`, `--windowed`, `--window WxH`, `--game-version us|undub`, or `--set KEY=VALUE` for any key above
 (`--set window_pos=X,Y` too);
-the environment variables `SWV_RENDER_SCALE`, `SWV_SOFT_ADDITIVE`, `SWV_TEXT_EDGES`, `SWV_MAP_WALK`,
+the environment variables `SWV_RENDER_SCALE`, `SWV_LIGHTING` (its older name `SWV_SOFT_ADDITIVE` works too), `SWV_TEXT_EDGES`, `SWV_MAP_WALK`,
 `SWV_GAME_VERSION` and `SWV_BACKEND` do the same. An
 overridden value is shown in the screen and is written to the file only if it is then changed there.
 
@@ -387,7 +387,8 @@ Fullscreen is SDL's desktop fullscreen (`SDL_SetWindowFullscreen` with no fullsc
 window of the desktop's size). The 4:3 letterboxing is aurora's viewport policy, as before. Internal resolution
 and glow edges were environment variables only (`SWV_RENDER_SCALE`, `SWV_SOFT_ADDITIVE`); they are settings now
 and can be changed while the game runs (`swv_gfx_set_render_scale`, `swv_gfx_set_soft_additive`); the variables
-still work and win over the file. VSync is aurora's `aurora_enable_vsync`. Text edges (added in session 18,
+still work and win over the file. Glow edges became "Lighting" (`lighting=`, `swv_gfx_set_lighting`,
+`SWV_LIGHTING`) when the PS2's glare of the main menu was restored under the same choice (deviation 14). VSync is aurora's `aurora_enable_vsync`. Text edges (added in session 18,
 `swv_gfx_set_text_edges`, `SWV_TEXT_EDGES`) work the same way and take effect at the next text drawn; the
 default is Sharp by design decision ("sharpen the font texture's edges above 1x"). The third value, Sharp with
 a solid outline (session 27, `swv_gfx_text_outline_solid`), is asked by the game's text draw at every text drawn;

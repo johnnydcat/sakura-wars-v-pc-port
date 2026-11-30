@@ -194,7 +194,7 @@ button of a gamepad, Backspace on the keyboard), F1, or both stick buttons of a 
 second. The game is held while it is open. It has:
 
   Display     Windowed / Fullscreen (borderless, the desktop's resolution; also F11 or Alt+Enter), internal
-              resolution, glow edges (soft / as on the Wii), text edges (sharp / original), VSync, graphics
+              resolution, lighting (corrected / Wii original), text edges (sharp / original), VSync, graphics
               backend (Windows: Automatic, Vulkan, Direct3D 12 or Direct3D 11; at the next start)
   Volume      Master, Voices, Music, Sound effects, Movies: 0 to 100 %; 100 % is the game's original level
   Controller  Stick deadzone: Standard, or 0 to 50 % (for sticks that drift), with a live view of the stick;
@@ -222,12 +222,12 @@ Everything is kept in sakurawars5.ini; OPTIONS.md describes the keys and what ea
   --log FILE|off    the log file (default sakurawars5.log next to sakurawars5.ini)
   --help            prints the names of all options; the development ones are explained in CONTROLS.md
 Environment variables: SWV_DATA, SWV_SAVE_DIR, SWV_USER_DIR, SWV_BACKEND (auto|vulkan|d3d12|d3d11), SWV_RENDER_SCALE=N (internal
-resolution N x 640x480; default: fitted to the window), SWV_SOFT_ADDITIVE=0, SWV_WPAD_DEVICE=core|nunchuk|classic.
+resolution N x 640x480; default: fitted to the window), SWV_LIGHTING=wii, SWV_WPAD_DEVICE=core|nunchuk|classic.
 
 8. Differences from the Wii version
 -----------------------------------
 The port aims to look and behave like the Wii release. The deliberate differences (higher internal resolution,
-soft glow edges, sharp text edges, stitched picture tiles, combined input devices, no HOME Button Menu, no
+lighting: soft glow edges and the PS2 version's glare on the main menu, sharp text edges, stitched picture tiles, combined input devices, no HOME Button Menu, no
 wrist-strap screen, free map walking, the PC settings screen with its volume controls, the choice between two
 installed game versions, support for the fan undub's data) and how to get the original behaviour where that is
 possible are listed in DEVIATIONS.md (docs/deviations/README.md in the source tree, which also has a comparison

@@ -121,6 +121,10 @@ game still uses the distribution's 32-bit zlib, zstd, libpng and FreeType, which
    `BACKEND_AUTO` and no window instead of aborting), an adapter filter, a WebGPU error during an attempt's
    set-up fails that attempt, one Dawn cache file per backend, and a test hook for a device loss
    (`src/main/pc_backend.cpp`; `docs/options.md`, "Graphics backend").
+   `aurora-0008-ps2-frame-alpha.patch`: the `GX_AURORA_SET_PS2_FRAME_ALPHA` command. While it is on, draws
+   record the PS2's frame alpha in the unused alpha of an RGB8 EFB, and one texture copy can keep it. It is used
+   for the glare of "Lighting: Corrected" (`docs/gfx_bridge.md`, "The PS2 frame alpha and the glare of mode 0";
+   `docs/deviations/README.md` entry 14).
 
 Dawn configure fixes (options, not patches): with the toolchain file,
 `CMAKE_CROSSCOMPILING` is true, and Dawn's `third_party/protobuf.cmake`

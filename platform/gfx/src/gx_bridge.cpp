@@ -135,7 +135,7 @@ struct SoftAdditive {
   GXAlphaOp op = GX_AOP_AND;
   bool relaxed = false;
 } s_soft;
-// "Lighting" (docs/deviations/README.md entries 1 and 13): 1 = Corrected (soft glow edges and the PS2's glare
+// "Lighting" (docs/deviations/README.md entries 1 and 14): 1 = Corrected (soft glow edges and the PS2's glare
 // below), 0 = Wii original. swv_gfx_set_lighting / swv_gfx_set_soft_additive: -1 = not set, the environment
 // decides (SWV_LIGHTING=corrected|wii|1|0, else SWV_SOFT_ADDITIVE=1|0, else Corrected).
 std::atomic<int> s_softSetting{-1};
@@ -413,7 +413,7 @@ extern "C" void swv_gfx_set_soft_additive(int on) { s_softSetting.store(on < 0 ?
 extern "C" void swv_gfx_set_lighting(int on) { swv_gfx_set_soft_additive(on); }
 extern "C" int swv_gfx_lighting(void) { return soft_additive_on() ? 1 : 0; }
 
-// ---- PS2 glare (docs/deviations/README.md entry 13; "Lighting: Corrected")
+// ---- PS2 glare (docs/deviations/README.md entry 14; "Lighting: Corrected")
 // The game's glare filter (IzGlare_Draw, ported from the PS2) has a mode 0 that takes as glow sources the pixels
 // whose frame alpha is below a threshold. On the PS2 that alpha is what the last draw wrote there: its source
 // alpha, or at least 0x80 when the draw had FBA set (the PS2 clears it to 0x80 too). The Wii's EFB has no alpha
@@ -438,9 +438,20 @@ void ps2_check_stale() {
     ps2_send(0);
   }
 }
+// Where the glare of mode 0 is restored: only in the scenes that were compared with the PS2 (the main menu, which
+// allows it while it exists); SWV_PS2_GLARE=all (dev): in every scene that asks for it.
+int s_ps2Allow = 0;
+bool ps2_glare_everywhere() {
+  static const bool all = [] {
+    const char* v = std::getenv("SWV_PS2_GLARE");
+    return v != nullptr && std::strcmp(v, "all") == 0;
+  }();
+  return all;
+}
 } // namespace
+extern "C" void swv_gfx_ps2_glare_allow(int on) { s_ps2Allow = on != 0 ? 1 : 0; }
 extern "C" void swv_gfx_ps2_glare_request(void) {
-  if (!soft_additive_on()) {
+  if (!soft_additive_on() || (s_ps2Allow == 0 && !ps2_glare_everywhere())) {
     return;
   }
   s_ps2ReqFrame = g_stats.frames;
