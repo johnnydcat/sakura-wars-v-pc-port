@@ -1,0 +1,208 @@
+diff --git a/include/dolphin/gx/GXAurora.h b/include/dolphin/gx/GXAurora.h
+index d992e20..2d56e2c 100644
+--- a/include/dolphin/gx/GXAurora.h
++++ b/include/dolphin/gx/GXAurora.h
+@@ -111,6 +111,18 @@ extern "C" {
+ /** Sets whether subsequent draws wait for pipeline compilation. Followed by a u8 boolean. */
+ #define GX_AURORA_SET_DRAWS_BLOCKING 0x0042
+ 
++/**
++ * PS2 frame alpha (port addition, SWV "Lighting: Corrected"). Followed by a u8 of flags:
++ * bit 0 = on: the alpha channel of the EFB colour target, which an EFB without alpha (GX_PF_RGB8_Z24) leaves
++ *   unused, records what the PS2's frame alpha held: every draw that writes colour also writes alpha, without
++ *   blending, and clears that clear colour also clear alpha. The colours drawn are unchanged.
++ * bit 1 = the PS2's FBA: the draws write alpha 1.0 (as FBA=1 made the PS2's alpha at least 0x80); clear: they
++ *   write their source alpha.
++ * bit 2 = the next texture copy keeps that alpha (instead of the opaque alpha of an EFB without alpha); one copy.
++ * Off (0) restores aurora's behaviour exactly.
++ */
++#define GX_AURORA_SET_PS2_FRAME_ALPHA 0x0061
++
+ /**
+  * Asynchronous readback of EFB points.
+  *
+@@ -183,6 +195,11 @@ void GXPopDebugGroup();
+  */
+ void GXInsertDebugMarker(const char* label);
+ 
++/**
++ * See GX_AURORA_SET_PS2_FRAME_ALPHA.
++ */
++void GXSetPs2FrameAlpha(u8 flags);
++
+ typedef enum _AuroraViewportPolicy {
+   AURORA_VIEWPORT_FIT = 0,     // Preserve logical aspect in the content framebuffer
+   AURORA_VIEWPORT_STRETCH = 1, // Match content framebuffer aspect to the native surface
+diff --git a/lib/dolphin/gx/GXAurora.cpp b/lib/dolphin/gx/GXAurora.cpp
+index 0424b21..c02770c 100644
+--- a/lib/dolphin/gx/GXAurora.cpp
++++ b/lib/dolphin/gx/GXAurora.cpp
+@@ -89,6 +89,11 @@ void GXSetProjectionFull(const void* mtx) {
+   }
+ }
+ 
++void GXSetPs2FrameAlpha(u8 flags) {
++  GX_WRITE_AURORA(GX_AURORA_SET_PS2_FRAME_ALPHA);
++  GX_WRITE_U8(flags & 7);
++}
++
+ void GX2SetPolygonOffset(f32 mFrontOffset, f32 mFrontScale, f32 mBackOffset, f32 mBackScale, f32 mClamp) {
+   GX_WRITE_AURORA(GX2_SET_POLYGON_OFFSET);
+   GX_WRITE_F32(mFrontOffset);
+diff --git a/lib/dolphin/gx/GXFrameBuffer.cpp b/lib/dolphin/gx/GXFrameBuffer.cpp
+index 5cb88ce..2164773 100644
+--- a/lib/dolphin/gx/GXFrameBuffer.cpp
++++ b/lib/dolphin/gx/GXFrameBuffer.cpp
+@@ -42,6 +42,23 @@ void copy_tex(const void* dest, GXBool clear) noexcept {
+       .height = dstHeight,
+       .format = texCopyFmt,
+   });
++  // SWV: PS2 frame alpha: a copy asked for with GX_AURORA_SET_PS2_FRAME_ALPHA bit 2 keeps the EFB's alpha. It is
++  // made as from an EFB with alpha; the pixel format is restored when this function returns.
++  struct Ps2CopyAlphaScope {
++    GXPixelFmt saved = g_gxState.pixelFmt;
++    bool active = g_gxState.ps2FrameAlpha && g_gxState.ps2CopyAlpha;
++    Ps2CopyAlphaScope() {
++      g_gxState.ps2CopyAlpha = false;
++      if (active) {
++        g_gxState.pixelFmt = GX_PF_RGBA6_Z24;
++      }
++    }
++    ~Ps2CopyAlphaScope() {
++      if (active) {
++        g_gxState.pixelFmt = saved;
++      }
++    }
++  } ps2CopyAlphaScope;
+   auto& current = g_gxState.copyTextures[dest];
+   current.width = g_gxState.texCopyDstWidth;
+   current.height = g_gxState.texCopyDstHeight;
+@@ -80,7 +97,8 @@ void copy_disp(GXBool clear) noexcept {
+ 
+   const auto rect = map_logical_scissor(g_gxState.dispCopySrc);
+   const auto clearColor = clear && g_gxState.colorUpdate;
+-  const auto clearAlpha = clear && g_gxState.alphaUpdate && efb_has_alpha(g_gxState.pixelFmt);
++  const auto clearAlpha = clear && ((g_gxState.alphaUpdate && efb_has_alpha(g_gxState.pixelFmt)) ||
++                                    (g_gxState.ps2FrameAlpha && g_gxState.colorUpdate));
+   const auto clearDepth = clear && g_gxState.depthUpdate;
+   gfx::copy_disp(rect, clearColor, clearAlpha, clearDepth, g_gxState.clearColor, clear_depth_value());
+ }
+@@ -100,7 +118,9 @@ void clear_efb(const gfx::ClipRect& logicalRect, bool wholeTarget, bool clearCol
+       static_cast<float>(color.b) / 255.f,
+       static_cast<float>(color.a) / 255.f,
+   };
+-  gfx::clear_rect(rect, clearColor, clearAlpha && efb_has_alpha(g_gxState.pixelFmt), clearDepth, clearColorValue,
++  gfx::clear_rect(rect, clearColor,
++                  (clearAlpha && efb_has_alpha(g_gxState.pixelFmt)) || (g_gxState.ps2FrameAlpha && clearColor),
++                  clearDepth, clearColorValue,
+                   clear_depth_value(z));
+ }
+ } // namespace aurora::gx
+diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
+index 9f124e5..1d9becb 100644
+--- a/lib/gx/command_processor.cpp
++++ b/lib/gx/command_processor.cpp
+@@ -471,7 +471,8 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
+       .vtxCount = vtxCount,
+       .indexCount = numIndices,
+       .instanceCount = instanceCount,
+-      .dstAlpha = state.dstAlpha,
++      // SWV: PS2 frame alpha with FBA: the blend constant holds the 1.0 written as alpha
++      .dstAlpha = state.ps2FrameAlpha ? (state.ps2Fba ? 255u : UINT32_MAX) : state.dstAlpha,
+   });
+ }
+ 
+@@ -758,6 +759,16 @@ void handle_aurora(ByteReader& reader) noexcept {
+     gfx::begin_offscreen(width, height);
+   } else if (subCmd == GX_AURORA_END_OFFSCREEN) {
+     gfx::end_offscreen();
++  } else if (subCmd == GX_AURORA_SET_PS2_FRAME_ALPHA) {
++    const u8 flags = reader.read<u8>();
++    const bool on = (flags & 1) != 0;
++    const bool fba = on && (flags & 2) != 0;
++    if (g_gxState.ps2FrameAlpha != on || g_gxState.ps2Fba != fba) {
++      g_gxState.ps2FrameAlpha = on;
++      g_gxState.ps2Fba = fba;
++      g_gxState.dirty |= DirtyPipeline;
++    }
++    g_gxState.ps2CopyAlpha = on && (flags & 4) != 0;
+   } else if (subCmd == GX_AURORA_DESTROY_TEXOBJ) {
+     evict_texture_object(reader.read<u32>());
+   } else if (subCmd == GX_AURORA_DESTROY_TLUT) {
+diff --git a/lib/gx/gx.cpp b/lib/gx/gx.cpp
+index 7416862..06d1090 100644
+--- a/lib/gx/gx.cpp
++++ b/lib/gx/gx.cpp
+@@ -171,7 +171,13 @@ wgpu::BlendState to_blend_state(GXBlendMode mode, GXBlendFactor srcFac, GXBlendF
+     colorBlendComponent.dstFactor = remap(colorBlendComponent.dstFactor);
+   }
+   wgpu::BlendComponent alphaBlendComponent;
+-  if (dstAlpha != UINT32_MAX) {
++  if (dstAlpha == PS2DstAlphaSource) {
++    alphaBlendComponent = wgpu::BlendComponent{
++        .operation = wgpu::BlendOperation::Add,
++        .srcFactor = wgpu::BlendFactor::One,
++        .dstFactor = wgpu::BlendFactor::Zero,
++    };
++  } else if (dstAlpha != UINT32_MAX) {
+     alphaBlendComponent = wgpu::BlendComponent{
+         .operation = wgpu::BlendOperation::Add,
+         .srcFactor = wgpu::BlendFactor::Constant,
+@@ -473,7 +479,10 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
+   const auto cullMode = config.shaderConfig.lineMode == 0 ? g_gxState.cullMode : GX_CULL_NONE;
+   const auto [polygonOffset, polygonOffsetScale] = polygon_offset_for_cull_mode(cullMode);
+   const bool hasAlpha = efb_has_alpha(g_gxState.pixelFmt);
+-  const bool alphaUpdate = hasAlpha && g_gxState.alphaUpdate;
++  // SWV: PS2 frame alpha (GX_AURORA_SET_PS2_FRAME_ALPHA): draws that write colour write alpha too, 1.0 (FBA) or
++  // the source alpha unblended (PS2DstAlphaSource); the colour blend factors stay those of the real format
++  const bool ps2Alpha = g_gxState.ps2FrameAlpha;
++  const bool alphaUpdate = ps2Alpha ? g_gxState.colorUpdate : hasAlpha && g_gxState.alphaUpdate;
+   const auto blendFactor = [hasAlpha](GXBlendFactor factor) {
+     if (!hasAlpha) {
+       if (factor == GX_BL_DSTALPHA) {
+@@ -493,7 +502,9 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
+       .blendFacSrc = blendFactor(g_gxState.blendFacSrc),
+       .blendFacDst = blendFactor(g_gxState.blendFacDst),
+       .blendOp = g_gxState.blendOp,
+-      .dstAlpha = alphaUpdate ? g_gxState.dstAlpha : UINT32_MAX,
++      .dstAlpha = ps2Alpha    ? (g_gxState.ps2Fba ? 255u : PS2DstAlphaSource)
++                  : alphaUpdate ? g_gxState.dstAlpha
++                                : UINT32_MAX,
+       .polygonOffsetBits = std::bit_cast<uint32_t>(polygonOffset),
+       .polygonOffsetScaleBits = std::bit_cast<uint32_t>(polygonOffsetScale),
+       .polygonOffsetClampBits = std::bit_cast<uint32_t>(g_gxState.clamp),
+diff --git a/lib/gx/gx.hpp b/lib/gx/gx.hpp
+index 32e3cea..e9fb6ef 100644
+--- a/lib/gx/gx.hpp
++++ b/lib/gx/gx.hpp
+@@ -384,6 +384,10 @@ struct GXState {
+   bool depthUpdate = true;
+   bool colorUpdate = true;
+   bool alphaUpdate = true;
++  // SWV: GX_AURORA_SET_PS2_FRAME_ALPHA
++  bool ps2FrameAlpha = false;
++  bool ps2Fba = false;
++  bool ps2CopyAlpha = false;
+   u8 numChans = 0;
+   u8 numIndStages = 0;
+   u8 numTevStages = 0;
+@@ -564,4 +568,6 @@ u8 comp_type_size(GXAttr attr, GXCompType type) noexcept;
+ u8 comp_cnt_count(GXAttr attr, GXCompCnt cnt) noexcept;
+ 
+ constexpr bool efb_has_alpha(GXPixelFmt format) noexcept { return format == GX_PF_RGBA6_Z24; }
++// SWV: PipelineConfig::dstAlpha value for "write the source alpha without blending" (PS2 frame alpha, no FBA)
++constexpr u32 PS2DstAlphaSource = 0x100;
+ } // namespace aurora::gx
+diff --git a/lib/gx/pipeline.cpp b/lib/gx/pipeline.cpp
+index aaf7c60..2d7de16 100644
+--- a/lib/gx/pipeline.cpp
++++ b/lib/gx/pipeline.cpp
+@@ -27,7 +27,7 @@ gfx::CompiledPipeline create_pipeline(const PipelineConfig& config, const gfx::R
+       .depthUpdate = config.depthUpdate,
+   };
+   gfx::CompiledPipeline pipeline;
+-  if (config.alphaUpdate && config.dstAlpha != UINT32_MAX && config.dstAlpha != 0) {
++  if (config.alphaUpdate && config.dstAlpha <= 0xFF && config.dstAlpha != 0) {
+     const auto usesSourceAlpha = [](GXBlendFactor factor) {
+       return factor == GX_BL_SRCALPHA || factor == GX_BL_INVSRCALPHA;
+     };

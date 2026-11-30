@@ -12,6 +12,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 namespace swv::gfx {
 void log(const char* fmt, ...) {
@@ -134,14 +135,23 @@ struct SoftAdditive {
   GXAlphaOp op = GX_AOP_AND;
   bool relaxed = false;
 } s_soft;
-std::atomic<int> s_softSetting{-1};  // swv_gfx_set_soft_additive: -1 = not set, the environment decides
-bool soft_additive_on() {
+// "Lighting" (docs/deviations/README.md entries 1 and 13): 1 = Corrected (soft glow edges and the PS2's glare
+// below), 0 = Wii original. swv_gfx_set_lighting / swv_gfx_set_soft_additive: -1 = not set, the environment
+// decides (SWV_LIGHTING=corrected|wii|1|0, else SWV_SOFT_ADDITIVE=1|0, else Corrected).
+std::atomic<int> s_softSetting{-1};
+bool lighting_env_on() {
   static const bool envOn = [] {
+    if (const char* v = std::getenv("SWV_LIGHTING")) {
+      return !(std::strcmp(v, "wii") == 0 || std::strcmp(v, "0") == 0);
+    }
     const char* v = std::getenv("SWV_SOFT_ADDITIVE");
     return !v || std::atoi(v) != 0;
   }();
+  return envOn;
+}
+bool soft_additive_on() {
   const int set = s_softSetting.load(std::memory_order_relaxed);
-  return set < 0 ? envOn : set != 0;
+  return set < 0 ? lighting_env_on() : set != 0;
 }
 // Re-send the alpha test when the blend / depth state changes whether it is relaxed.
 void soft_additive_sync(bool force) {
@@ -396,6 +406,76 @@ SWV_RENDER_MODE(GXNtsc480Prog, {VI_TVMODE_NTSC_PROG, 640, 480, 480, 40, 0, 640, 
 SWV_RENDER_MODE(GXEurgb60Hz480Prog, {static_cast<VITVMode>(VI_TVMODE(VI_EURGB60, VI_PROGRESSIVE)), 640, 480, 480,
                                      40, 0, 640, 480, VI_XFBMODE_SF, GX_FALSE, GX_FALSE, RM_AA_OFF, RM_NOFILTER})
 
-// Host setting (the port's options, docs/options.md): 1 = soft glow edges, 0 = as on the Wii, -1 = back to the
-// default (SWV_SOFT_ADDITIVE, else on). Takes effect with the next blend / alpha-test state the game sets.
+// Host setting (the port's options, docs/options.md, "Lighting"): 1 = Corrected, 0 = Wii original, -1 = back to the
+// default (SWV_LIGHTING, else SWV_SOFT_ADDITIVE, else on). Takes effect with the next blend / alpha-test state the
+// game sets; the glare with the next frame that asks for it.
 extern "C" void swv_gfx_set_soft_additive(int on) { s_softSetting.store(on < 0 ? -1 : (on ? 1 : 0)); }
+extern "C" void swv_gfx_set_lighting(int on) { swv_gfx_set_soft_additive(on); }
+extern "C" int swv_gfx_lighting(void) { return soft_additive_on() ? 1 : 0; }
+
+// ---- PS2 glare (docs/deviations/README.md entry 13; "Lighting: Corrected")
+// The game's glare filter (IzGlare_Draw, ported from the PS2) has a mode 0 that takes as glow sources the pixels
+// whose frame alpha is below a threshold. On the PS2 that alpha is what the last draw wrote there: its source
+// alpha, or at least 0x80 when the draw had FBA set (the PS2 clears it to 0x80 too). The Wii's EFB has no alpha
+// (GX_PF_RGB8_Z24) and nothing like FBA, so the Wii build returns from mode 0 at once (the main menu's ring of
+// lights loses its glow). With the setting, for a frame in which the game asks for a mode-0 glare
+// (swv_gfx_ps2_glare_request, from HyEnv_AddGlareFilterEntry), aurora records that alpha in the otherwise unused
+// alpha channel of the EFB (GX_AURORA_SET_PS2_FRAME_ALPHA); the game code says per draw whether FBA was set
+// (swv_gfx_ps2_fba, from the attribute word's bit 18) and asks for the glare's capture of the EFB to keep the
+// alpha (swv_gfx_ps2_copy_alpha). Frames without such a request are drawn exactly as before.
+namespace {
+bool s_ps2Active = false;       // aurora's PS2 frame alpha is on
+bool s_ps2Fba = true;           // last FBA sent
+bool s_ps2FbaWanted = true;     // FBA of the current draws
+unsigned s_ps2ReqFrame = 0;     // g_stats.frames at the last request
+void ps2_send(u8 extra) {
+  GXSetPs2FrameAlpha(static_cast<u8>((s_ps2Active ? 1 : 0) | (s_ps2Active && s_ps2Fba ? 2 : 0) | extra));
+}
+// called on the GX thread from the game's draws: ends the frame alpha once frames go by without a request
+void ps2_check_stale() {
+  if (s_ps2Active && g_stats.frames > s_ps2ReqFrame + 1) {
+    s_ps2Active = false;
+    ps2_send(0);
+  }
+}
+} // namespace
+extern "C" void swv_gfx_ps2_glare_request(void) {
+  if (!soft_additive_on()) {
+    return;
+  }
+  s_ps2ReqFrame = g_stats.frames;
+  if (!s_ps2Active) {
+    gx_pre("swv_gfx_ps2_glare_request");
+    s_ps2Active = true;
+    s_ps2Fba = s_ps2FbaWanted;
+    ps2_send(0);
+  }
+}
+extern "C" int swv_gfx_ps2_glare_active(void) {
+  ps2_check_stale();
+  return s_ps2Active && soft_additive_on() ? 1 : 0;
+}
+extern "C" void swv_gfx_ps2_fba(int fba) {
+  if (trace_gx() && s_ps2Active) {
+    static unsigned n[2], lastFrame;
+    ++n[fba != 0];
+    if (g_stats.frames != lastFrame && g_stats.frames % 60 == 0) {
+      log("ps2 glare: frame %u, fba 0: %u calls, fba 1: %u calls", g_stats.frames, n[0], n[1]);
+      n[0] = n[1] = 0;
+    }
+    lastFrame = g_stats.frames;
+  }
+  s_ps2FbaWanted = fba != 0;
+  ps2_check_stale();
+  if (s_ps2Active && s_ps2Fba != s_ps2FbaWanted) {
+    gx_pre("swv_gfx_ps2_fba");
+    s_ps2Fba = s_ps2FbaWanted;
+    ps2_send(0);
+  }
+}
+extern "C" void swv_gfx_ps2_copy_alpha(void) {
+  if (s_ps2Active) {
+    gx_pre("swv_gfx_ps2_copy_alpha");
+    ps2_send(4);
+  }
+}

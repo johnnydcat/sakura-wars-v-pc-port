@@ -69,7 +69,7 @@ struct Row {
   const char* help;
 };
 enum {
-  R_MODE, R_SCALE, R_GLOW, R_TEXT, R_VSYNC, R_BACKEND, R_MASTER, R_VOICE, R_MUSIC, R_SFX, R_MOVIE, R_DEADZONE, R_MAPWALK, R_VERSION, R_DEFAULTS,
+  R_MODE, R_SCALE, R_LIGHTING, R_TEXT, R_VSYNC, R_BACKEND, R_MASTER, R_VOICE, R_MUSIC, R_SFX, R_MOVIE, R_DEADZONE, R_MAPWALK, R_VERSION, R_DEFAULTS,
   R_CLOSE, R_EXIT, R_COUNT
 };
 const Row kRows[R_COUNT] = {
@@ -79,9 +79,10 @@ const Row kRows[R_COUNT] = {
     {nullptr, "Internal resolution", CHOICE, R_SCALE,
      "Resolution the game is rendered at before it is scaled to the window. Automatic: the smallest multiple of "
      "640x480 that covers the picture. 1x is the Wii's own resolution."},
-    {nullptr, "Glow edges", CHOICE, R_GLOW,
-     "Soft: additive glows fade out to nothing. As on the Wii: their faint outer part is cut off, which leaves a "
-     "thin outline around some glows."},
+    {nullptr, "Lighting", CHOICE, R_LIGHTING,
+     "Corrected: additive glows fade out to nothing, and the glare of the PS2 version is drawn where the Wii "
+     "version leaves it out (the main menu's ring of lights). Wii original: as the Wii draws it; the faint outer "
+     "part of glows is cut off, which leaves a thin outline around some of them."},
     {nullptr, "Text edges", CHOICE, R_TEXT,
      "Above 1x. Sharp: the game's text and its outline keep crisp edges at any resolution. Sharp, solid outline: "
      "also, the outline of outlined text (movie subtitles) is one even, opaque border instead of translucent "
@@ -104,7 +105,7 @@ const Row kRows[R_COUNT] = {
      "the game snaps the stick towards the four axes, which makes the walk feel like eight directions."},
     {"Game", "Game version", CHOICE, R_VERSION, ""},
     {nullptr, "Defaults", BUTTON, R_DEFAULTS,
-     "Windowed, automatic resolution, soft glow edges, sharp text edges, VSync off, every volume at 100 %, standard stick deadzone, free map walking. "
+     "Windowed, automatic resolution, corrected lighting, sharp text edges, VSync off, every volume at 100 %, standard stick deadzone, free map walking. "
      "The graphics backend and the game version are not changed."},
     {nullptr, "Close", BUTTON, R_CLOSE, "Back to the game. Settings are saved in sakurawars5.ini."},
     {nullptr, "Exit game", BUTTON, R_EXIT,
@@ -132,7 +133,7 @@ Field field_of(int id) {
   switch (id) {
   case R_MODE: return F_FULLSCREEN;
   case R_SCALE: return F_RENDER_SCALE;
-  case R_GLOW: return F_SOFT_GLOW;
+  case R_LIGHTING: return F_LIGHTING;
   case R_TEXT: return F_TEXT_EDGES;
   case R_VSYNC: return F_VSYNC;
   case R_MASTER: return F_VOL_MASTER;
@@ -228,7 +229,7 @@ std::string choice_text(int id) {
     }
     std::snprintf(b, sizeof b, "%dx  (%dx%d)", s.renderScale, 640 * s.renderScale, 480 * s.renderScale);
     return b;
-  case R_GLOW: return s.softGlow ? "Soft" : "As on the Wii";
+  case R_LIGHTING: return s.lighting ? "Corrected" : "Wii original";
   case R_TEXT:  // the start-up check (docs/options.md) failed: the text is drawn as Original whatever the setting
     if (s.textEdges == 0) {
       return "Original";
@@ -278,7 +279,7 @@ void change(int id, int dir) {
     s.renderScale = v == 0 ? -1 : v;
     break;
   }
-  case R_GLOW: s.softGlow = !s.softGlow; break;
+  case R_LIGHTING: s.lighting = !s.lighting; break;
   case R_TEXT: s.textEdges = (s.textEdges + dir + 3) % 3; break;
   case R_VSYNC: s.vsync = !s.vsync; break;
   case R_MAPWALK: s.mapWalkFree = !s.mapWalkFree; break;
@@ -312,13 +313,13 @@ void defaults() {
     apply_fullscreen(false);
   }
   s.renderScale = d.renderScale;
-  s.softGlow = d.softGlow;
+  s.lighting = d.lighting;
   s.textEdges = d.textEdges;
   s.vsync = d.vsync;
   s.volMaster = s.volVoice = s.volMusic = s.volSfx = s.volMovie = 100;
   s.stickDeadzone = d.stickDeadzone;
   s.mapWalkFree = d.mapWalkFree;
-  for (int f : {F_FULLSCREEN, F_RENDER_SCALE, F_SOFT_GLOW, F_TEXT_EDGES, F_VSYNC, F_VOL_MASTER, F_VOL_VOICE, F_VOL_MUSIC, F_VOL_SFX,
+  for (int f : {F_FULLSCREEN, F_RENDER_SCALE, F_LIGHTING, F_TEXT_EDGES, F_VSYNC, F_VOL_MASTER, F_VOL_VOICE, F_VOL_MUSIC, F_VOL_SFX,
                 F_VOL_MOVIE, F_STICK_DEADZONE, F_MAP_WALK}) {
     touch(static_cast<Field>(f));
   }

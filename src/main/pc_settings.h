@@ -13,7 +13,8 @@ struct Settings {
   bool windowPosSet = false;      // windowX/Y hold where the window was last (client area, desktop coordinates)
   int windowX = 0, windowY = 0;
   int renderScale = -1;           // internal resolution: -1 automatic, N = N x 640x480, 0 = the window's own size
-  bool softGlow = true;           // soft edges on additive glows (deviation 1); false = as on the Wii
+  bool lighting = true;           // "Lighting" (deviations 1 and 13): true = Corrected (soft edges on additive
+                                  // glows, the PS2's glare); false = Wii original. Key lighting=, formerly soft_glow=
   int textEdges = 2;              // the game's text above 640x480 (deviation 11): 0 = original, 1 = sharp edges,
                                   // 2 = sharp edges and a solid outline (the default)
   bool vsync = false;
@@ -39,7 +40,7 @@ struct DataInfo {
 
 // Field ids for the override / touched bookkeeping.
 enum Field {
-  F_FULLSCREEN, F_WINDOW, F_RENDER_SCALE, F_SOFT_GLOW, F_VSYNC, F_VOL_MASTER, F_VOL_VOICE, F_VOL_MUSIC, F_VOL_SFX,
+  F_FULLSCREEN, F_WINDOW, F_RENDER_SCALE, F_LIGHTING, F_VSYNC, F_VOL_MASTER, F_VOL_VOICE, F_VOL_MUSIC, F_VOL_SFX,
   F_VOL_MOVIE, F_GAME_VERSION, F_STICK_DEADZONE, F_TEXT_EDGES, F_MAP_WALK, F_WINDOW_POS, F_BACKEND, F_COUNT
 };
 

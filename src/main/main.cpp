@@ -86,7 +86,7 @@
 // Environment: SWV_DATA (data root), SWV_TRACE (comma list of trace channels: gx, input, audio, pso, or all; read in
 // platform/gfx and platform/snd), SWV_BACKEND (auto|vulkan|d3d12|d3d11|null, as --set backend=; tests:
 // SWV_BACKEND_TEST_FAIL=vulkan,d3d12 refuses those, SWV_BACKEND_TEST_LOST=F loses the device at frame F),
-// SWV_SAVE_DIR (save folder, as --save), SWV_USER_DIR (as --user-dir), SWV_NO_DIALOG (Windows: no error dialog). The platform layers read more (SWV_RENDER_SCALE, SWV_SOFT_ADDITIVE,
+// SWV_SAVE_DIR (save folder, as --save), SWV_USER_DIR (as --user-dir), SWV_NO_DIALOG (Windows: no error dialog). The platform layers read more (SWV_RENDER_SCALE, SWV_LIGHTING (formerly SWV_SOFT_ADDITIVE),
 // SWV_TEXT_EDGES, SWV_WPAD_DEVICE, SWV_LANGUAGE, logging and dump switches): the full table is in docs/controls.md.
 // DEV: SWV_SCRIPT_LOG=1 prints the game's own script log (ADV / SLG event script instructions with arguments and
 // result; seen to print the call text only for the outermost script level, nested calls show the result only).
@@ -1155,8 +1155,10 @@ int main(int argc, char** argv) {
   if (const char* e = std::getenv("SWV_RENDER_SCALE")) {
     swvpc::override_value("render_scale", e);
   }
-  if (const char* e = std::getenv("SWV_SOFT_ADDITIVE")) {
-    swvpc::override_value("soft_glow", std::atoi(e) != 0 ? "1" : "0");
+  if (const char* e = std::getenv("SWV_LIGHTING")) {
+    swvpc::override_value("lighting", std::strcmp(e, "wii") == 0 || std::strcmp(e, "0") == 0 ? "wii" : "corrected");
+  } else if (const char* e2 = std::getenv("SWV_SOFT_ADDITIVE")) {  // the variable's older name
+    swvpc::override_value("lighting", std::atoi(e2) != 0 ? "corrected" : "wii");
   }
   if (const char* e = std::getenv("SWV_TEXT_EDGES")) {
     swvpc::override_value("text_edges", std::strcmp(e, "0") == 0 || std::strcmp(e, "original") == 0
@@ -1323,7 +1325,7 @@ int main(int argc, char** argv) {
   if (swv_audio_init() != 0) {
     std::fprintf(stderr, "[boot] no audio device: running silent\n");
   }
-  swvpc::apply_runtime();  // volumes, internal resolution, glow edges
+  swvpc::apply_runtime();  // volumes, internal resolution, lighting
   std::fprintf(stderr, "[boot] settings: %s\n", iniPath.c_str());
   std::fprintf(stderr, "[boot] per-user folder: %s (saves: %s)\n", swv_user_dir(), swv_nand_root());
 

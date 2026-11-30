@@ -2144,6 +2144,10 @@ extern "C" int swv_autotitle_step(unsigned frame, unsigned* buttons) {
     *buttons = 0;
     return 1;  // the menu is up but not reading input yet: no A either
   }
+  if (std::strcmp(env, "hold") == 0) {
+    *buttons = 0;  // SWV_AUTO_TITLE=hold: stay on the main menu (comparisons of the menu itself)
+    return 1;
+  }
   if (frame < holdUntil) {
     *buttons = held;
     return 1;

@@ -26,9 +26,13 @@ std::string g_path;
 std::vector<std::string> g_lines;  // the file as read, line by line (unknown keys and comments survive a save)
 bool g_saveFailed = false;
 
-const char* const kKeys[] = {"fullscreen", "window",       "render_scale", "soft_glow",   "vsync",        "volume_master",
+const char* const kKeys[] = {"fullscreen", "window",       "render_scale", "lighting",    "vsync",        "volume_master",
                              "volume_voice", "volume_music", "volume_sfx",  "volume_movie", "game_version",
                              "stick_deadzone", "text_edges",  "map_walk",    "window_pos", "backend"};
+
+// The key of "Lighting" before it had that name (it was "Glow edges"). Read when lighting= is absent; a save
+// writes lighting= in its place.
+const char* const kLegacyGlowKey = "soft_glow";
 
 int clamp_pct(int v) { return v < 0 ? 0 : (v > 100 ? 100 : v); }
 
@@ -90,8 +94,15 @@ int set_field(Settings& s, const std::string& key, const std::string& v) {
     }
     return parse_int(v, &n) && n >= -1 && n <= 8 ? (s.renderScale = n, F_RENDER_SCALE) : -1;
   }
-  if (key == "soft_glow") {
-    return parse_bool(v, &b) ? (s.softGlow = b, F_SOFT_GLOW) : -1;
+  if (key == "lighting") {
+    if (v == "corrected" || v == "wii") {
+      s.lighting = v == "corrected";
+      return F_LIGHTING;
+    }
+    return parse_bool(v, &b) ? (s.lighting = b, F_LIGHTING) : -1;
+  }
+  if (key == kLegacyGlowKey) {  // before "Lighting": soft_glow=1|0 (read when the file has no lighting=)
+    return parse_bool(v, &b) ? (s.lighting = b, F_LIGHTING) : -1;
   }
   if (key == "text_edges") {
     if (v == "sharp" || v == "original" || v == "solid") {
@@ -184,7 +195,7 @@ std::string field_text(const Settings& s, Field f) {
     }
     std::snprintf(b, sizeof b, "%d", s.renderScale);
     return b;
-  case F_SOFT_GLOW: return s.softGlow ? "1" : "0";
+  case F_LIGHTING: return s.lighting ? "corrected" : "wii";
   case F_VSYNC: return s.vsync ? "1" : "0";
   case F_VOL_MASTER: return std::to_string(s.volMaster);
   case F_VOL_VOICE: return std::to_string(s.volVoice);
@@ -331,6 +342,12 @@ std::string load(const std::string& path, const std::string& exeDir) {
       }
     }
   }
+  {
+    std::string light = ini_value("lighting");  // lighting= wins over the old soft_glow=, whatever their order
+    if (!light.empty()) {
+      set_field(g_file, "lighting", light);
+    }
+  }
   g_set = g_file;
   return g_path;
 }
@@ -430,6 +447,9 @@ bool save() {
           field = f;
         }
       }
+      if (k == kLegacyGlowKey) {
+        field = F_LIGHTING;
+      }
     }
     if (field < 0) {
       lines.push_back(l);
@@ -437,7 +457,7 @@ bool save() {
       seen[field] = true;
       const std::string t = field_text(out, static_cast<Field>(field));
       if (!t.empty()) {
-        lines.push_back(k + "=" + t);
+        lines.push_back(std::string(kKeys[field]) + "=" + t);
       }
     }
   }
@@ -512,12 +532,13 @@ void apply_runtime() {
   if (first || s.volSfx != applied.volSfx) {
     swv_snd_set_gain(static_cast<float>(s.volSfx) / 100.0f);
   }
-  // (SWV_RENDER_SCALE / SWV_SOFT_ADDITIVE / SWV_TEXT_EDGES in the environment arrive here as overrides: main.cpp)
+  // (SWV_RENDER_SCALE / SWV_LIGHTING / SWV_SOFT_ADDITIVE / SWV_TEXT_EDGES in the environment arrive here as
+  // overrides: main.cpp)
   if (first || s.renderScale != applied.renderScale) {
     swv_gfx_set_render_scale(s.renderScale);
   }
-  if (first || s.softGlow != applied.softGlow) {
-    swv_gfx_set_soft_additive(s.softGlow ? 1 : 0);
+  if (first || s.lighting != applied.lighting) {
+    swv_gfx_set_lighting(s.lighting ? 1 : 0);
   }
   if (first || s.textEdges != applied.textEdges) {
     swv_gfx_set_text_edges(s.textEdges);
