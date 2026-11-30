@@ -10,6 +10,9 @@ the release text repeats the section below with the two SHA-256 values. Develope
 - **Fixed: Subaru's second normal attack used wrong timing data.** Three of its tables (damage delays by
   distance, range limits, the centre of the area attack) were read from the wrong place, so hits and their
   effects could land too early or at once. Present since 1.0; the Wii version is not affected.
+- **Six more reads of the same kind made safe** (found by a check of the whole game for code that only works
+  with the Wii's memory layout): two error messages that showed the wrong text, and four that happened to work.
+  Nothing a player would have seen.
 - **Fixed: a rare crash while shaders are compiled** (the program ended at an unpredictable point, more
   likely early in a session or when a new scene loads). Present since 1.0.
 - **Lighting: the PS2 version's glare.** The ring of lights around the main menu now glows and
