@@ -11,7 +11,7 @@ commit/tag archive, SQLite and Dear ImGui by URL + SHA-256, fmt / xxHash / Tracy
 
 # ---- sources (pushed commits of public repositories)
 DECOMP_URL = "https://gitlab.com/johnny-d-cat-group/sakura-wars-v-decomp.git"
-DECOMP_COMMIT_FULL = "39a949021986edb79a905ed98b32fd08e4218496"   # branch pc-port
+DECOMP_COMMIT_FULL = "57e9b57001accfd71c6d6e8a72f84a4263276a7d"   # branch pc-port
 UNDUB_URL = "https://gitlab.com/johnny-d-cat-group/sakura-wars-v-wii-undub.git"
 UNDUB_COMMIT_FULL = "b91202bbbfd6c18da9ea6234c815f2151bedcc4d"    # branch main (pushed)
 
