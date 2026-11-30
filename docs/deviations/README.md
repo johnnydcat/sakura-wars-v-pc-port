@@ -350,8 +350,11 @@ height, the previous glare and the final add at full strength. Modes 1 and 2 kee
 - Frames that do not ask for the glare are drawn exactly as before.
 
 **Resolution:** the glare buffer is 128 x 128 logical pixels, as on the PS2. Like every other EFB region it is
-rendered at the internal resolution (at 6x a 768 x 768 region), and the blur offsets are in logical pixels.
-The glow therefore covers the same part of the picture at every resolution and is only smoother at higher ones.
+rendered at the internal resolution (at 6x a 768 x 768 region), and the blur offsets are in logical pixels, so the
+glow covers the same part of the picture at every resolution. Above 1x the PS2's taps, one logical pixel apart,
+would leave gaps between the shifted copies (stripes at 6x). The taps are therefore 1/scale apart, and their
+weights are scaled so that each blur pass keeps the total weight of the 1x blur. Measured on the main menu, the
+glare adds on average about 85 % as much brightness at 6x as at 1x (the sources are sampled more finely).
 
 **Other scenes:** the game's data has more glare actions of mode 0, found by a scan of the disc's Abk files for
 action 624 records. They are listed below. They are not restored, because they could not be compared with the
@@ -363,9 +366,9 @@ PS2 (there is no PS2 save near them); `SWV_PS2_GLARE=all` (development) restores
 - the battle 7 map (`slg_map_07_00`, `vmap07_00_00`);
 - the battle 9 map `slg_map_09_01`.
 
-**Cost:** the main menu only: one more full-screen EFB capture with alpha and the glare's passes on a 128 x 128
-region, about as much as the glare the free-movement maps already draw. Pipelines that also write alpha
-(`pso_list.txt` lists them).
+**Cost:** on the main menu only: one more full-screen EFB capture with alpha, and the glare's passes on a 128 x 128
+region. Measured unthrottled on the menu (RX 7900 GRE, Vulkan, Linux): 0.70 → 0.81 ms per frame at 1x, and
+0.74 → 2.38 ms at 6x. The new pipelines, which also write alpha, are in `pso_list.txt`.
 
 ## Not listed: what a PC needs instead of a Wii
 
