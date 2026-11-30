@@ -7,6 +7,13 @@ the release text repeats the section below with the two SHA-256 values. Develope
 
 ## Unreleased
 
+- **Windows downloads.** The installer is also published as a plain `.zip` (unpack, start
+  `SakuraWarsV-setup.exe`), and the Windows programs now carry version information and an icon. Reason: a few
+  heuristic virus scanners flagged the 1.0.1 setup program (4 of 67 on VirusTotal, generic labels only; not
+  Microsoft Defender), as they tend to with unsigned programs that unpack themselves.
+
+## 1.0.1 (2026-11-29)
+
 - **Text edges: Sharp, solid outline.** A third choice for "Text edges" in the PC settings (HOME or F1). The
   border of the movie subtitles becomes one even, opaque dark border with a round rim, instead of the eight
   translucent overlapping copies the game draws, which show as stamps at high resolution. It is the new

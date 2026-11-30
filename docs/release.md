@@ -5,8 +5,9 @@ The release artifacts are two programs, both made by `installer/package.py` (doc
 | File | What |
 |---|---|
 | `SakuraWarsV-setup-VERSION-windows-x64.exe` | the Windows installer, one program (64-bit: its Python and LLVM are 64-bit; it builds the 32-bit game) |
+| `SakuraWarsV-setup-VERSION-windows-x64.zip` | the same Windows installer as a plain archive (the folder the program unpacks, with `SakuraWarsV-setup.exe` to start the window); added after 1.0.1 because a few heuristic virus scanners flag self-unpacking unsigned programs |
 | `SakuraWarsV-setup-VERSION-x86_64.AppImage` | the Linux installer (64-bit; it builds the 32-bit game with the system's clang) |
-| `SHA256SUMS` | the SHA-256 of both |
+| `SHA256SUMS` | the SHA-256 of all three |
 
 They are built by the pipeline (`.gitlab-ci.yml`) on a release's tag, from a clean checkout, with no disc and no
 file of the game anywhere. The same steps run on a developer's machine with `tools/ci_build.sh linux|windows`.

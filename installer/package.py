@@ -4,7 +4,7 @@
     installer/package.py linux   [--build build-release-linux]   [--work DIR] [--out dist] [--shared-libstdcxx]
     installer/package.py windows [--build build-release-windows] [--work DIR] [--out dist] --llvm-win DIR
     ... --downloads DIR        (installer/fetch_deps.py's folder: Python, LLVM, AppImage tools, by SHA-256)
-    ... [--release VERSION] [--zip | --tarball] [--undub-repo DIR] [--undub-commit REV]
+    ... [--release VERSION] [--no-zip | --tarball] [--undub-repo DIR] [--undub-commit REV]
     ... [--reuse-payload STAGED-TREE]   (developer: only the installer programs, the GUI and the Python are new)
 
 It does not configure or build aurora / Dawn: it reuses the archives of an existing build directory of the
@@ -252,7 +252,8 @@ def build_installer(target, work, stage, xwin):
         objdir.mkdir(parents=True, exist_ok=True)
         run(["clang-cl", "--target=i686-pc-windows-msvc", "/nologo", "/O2", "/MT", "/W3", "/D_CRT_SECURE_NO_WARNINGS", "/DUNICODE", "/D_UNICODE",
              f"/clang:-ffile-prefix-map={PORT}=.", *inc, f"/Fo{objdir}/", "/c", *srcs])
-        run(["lld-link", "/nologo", f"/out:{out}", "/subsystem:console", "/machine:x86", *lib, *sorted(objdir.glob("*.obj")),
+        res = win_resource(work, "swv-install", "Sakura Wars V PC port: installer (command line)", "swv-install.exe")
+        run(["lld-link", "/nologo", f"/out:{out}", "/subsystem:console", "/machine:x86", "/manifest:no", *lib, *sorted(objdir.glob("*.obj")), res,
              "kernel32.lib", "user32.lib", "shell32.lib", "ole32.lib", "comdlg32.lib", "uuid.lib"])
     log(f"installer program: {out.name} ({out.stat().st_size // 1024} kB)")
     return out
@@ -737,7 +738,9 @@ def readme_parts(windows):
                "It is not code-signed (that needs a paid certificate tied to a verified identity), so Windows SmartScreen\n"
                "may say \"Windows protected your PC\" the first time: choose \"More info\", then \"Run anyway\". Check that the\n"
                "download is the real one: its SHA-256 must be the one published with the release (SHA256SUMS); in\n"
-               "PowerShell: Get-FileHash {windows_name}\n\n"
+               "PowerShell: Get-FileHash {windows_name}\n"
+               "A few virus scanners that judge by guesswork flag unsigned programs that unpack themselves; the release\n"
+               "also has this installer as a plain .zip (start SakuraWarsV-setup.exe in it).\n\n"
                "With arguments it is the command line, in the window it was started from (cmd or PowerShell):")
 
         inside = ("  payload/runtime    sakurawars5.exe (the platform part; it loads swvgame.dll, the game's program, which is\n"
@@ -906,8 +909,9 @@ def stage_gui(stage, payload, target, a, work):
         obj.parent.mkdir(parents=True, exist_ok=True)
         run(["clang-cl", "--target=i686-pc-windows-msvc", "/nologo", "/O2", "/MT", "/W3", "/D_CRT_SECURE_NO_WARNINGS", "/DUNICODE", "/D_UNICODE",
              f"/clang:-ffile-prefix-map={PORT}=.", *inc, f"/Fo{obj}", "/c", INST / "win/gui_launcher.c"])
+        res = win_resource(work, "setup-window", "Sakura Wars V PC port: installer", "SakuraWarsV-setup.exe")
         run(["lld-link", "/nologo", f"/out:{stage / 'SakuraWarsV-setup.exe'}", "/subsystem:windows", "/entry:wWinMainCRTStartup", "/machine:x86",
-             "/Brepro", *lib, obj, "kernel32.lib", "user32.lib"])
+             "/Brepro", "/manifest:no", *lib, obj, res, "kernel32.lib", "user32.lib"])
     log(f"gui: {', '.join(sorted(p.name for p in gui.iterdir()))}; launcher {'install-gui' if target == 'linux' else 'the setup program'}")
     return {"python": interp, "undub_patcher": commit}
 
@@ -1249,7 +1253,8 @@ def main():
     ap.add_argument("--appimage-runtime", help="linux: the AppImage type2 runtime 20251108 (runtime-x86_64; SHA-256 pinned here)")
     ap.add_argument("--appimage-runtime-licence", help="linux: that runtime's LICENSE (SHA-256 pinned here)")
     ap.add_argument("--tarball", action="store_true", help="linux: also the folder as a .tar.xz (the AppImage's contents)")
-    ap.add_argument("--zip", action="store_true", help="windows: also the folder as a .zip (the setup program's contents)")
+    ap.add_argument("--zip", action=argparse.BooleanOptionalAction, default=True,
+                    help="windows: also the folder as a .zip (the setup program's contents; default on, --no-zip leaves it out)")
     ap.add_argument("--release", help="the release version the package is stamped with (default: the pipeline's tag v*, else 0.0.0+<commit>)")
     ap.add_argument("--no-pso-list", action="store_true", help="ship no pipeline pre-warm list (platform/gfx/pso_list.txt; "
                     "needed only while the list is stale for the build, docs/release.md)")
@@ -1258,6 +1263,7 @@ def main():
     ap.add_argument("--downloads", help="the folder installer/fetch_deps.py filled: the defaults of --python-archive, "
                     "--python-licences, --appimagetool, --appimage-runtime(-licence), --llvm-win")
     a = ap.parse_args()
+    release_version_cached(a)  # before anything stamps a file with it
     if a.downloads:
         d = Path(a.downloads).resolve()
         a.python_archive = a.python_archive or str(d / pins.FILES[f"python-{a.target}"][0])
@@ -1543,7 +1549,8 @@ def main():
         rt = payload / "runtime"
         rt.mkdir(exist_ok=True)  # may hold initial_pipeline_cache.db already
         cmd = ["lld-link", "/nologo", *new_objs, str(winobj / "host_glue.obj"), f"/out:{rt / 'sakurawars5.exe'}", f"/implib:{payload / 'win/sakurawars5.lib'}",
-               f"/def:{work / 'host.def'}", "/version:0.0", *lflags, *new_libs, str(work / "swvgame_imp.lib"), "/Brepro",
+               f"/def:{work / 'host.def'}", "/version:0.0", *lflags, *new_libs, str(work / "swvgame_imp.lib"), "/Brepro", "/manifest:no",
+               str(win_resource(work, "sakurawars5", "Sakura Wars V PC port", "sakurawars5.exe")),
                # named explicitly so that their symbols are known before the export names are matched: otherwise
                # lld-link binds the export `floor` to the C++ overload ?floor@@YAOO@Z it has already seen
                "libucrt.lib", "libcmt.lib", "libvcruntime.lib"]
@@ -1666,7 +1673,55 @@ def release_version_cached(a=None):
 
 def artifact_names(release):
     """the release's files: what the program is (the installer itself is 64-bit; the game it builds is 32-bit)"""
-    return {"linux": f"SakuraWarsV-setup-{release}-x86_64.AppImage", "windows": f"SakuraWarsV-setup-{release}-windows-x64.exe"}
+    return {"linux": f"SakuraWarsV-setup-{release}-x86_64.AppImage", "windows": f"SakuraWarsV-setup-{release}-windows-x64.exe",
+            "windows_zip": f"SakuraWarsV-setup-{release}-windows-x64.zip"}
+
+
+WIN_MANIFEST = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="SakuraWarsVPCPort.{ident}" version="{v4}" processorArchitecture="x86"/>
+  <description>{description}</description>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}}"/>
+    </application>
+  </compatibility>
+</assembly>
+"""
+
+
+def win_resource(work, ident, description, filename):
+    """Version information, the icon (installer/win/app.ico, drawn by make_icon.py) and an application manifest
+    (run as the user, never elevated) for one of the port's Windows programs, as a .res that lld-link takes like an
+    object. A program that says what it is: Explorer shows it, and scanners judge an anonymous unsigned program
+    harder. Link with /manifest:no (the manifest is the resource)."""
+    import re
+    release = release_version_cached()
+    m = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?", release)
+    nums = [int(x or 0) for x in m.groups()] if m else [0, 0, 0]
+    v4 = ".".join(str(n) for n in nums + [0])
+    d = work / "winres" / ident
+    d.mkdir(parents=True, exist_ok=True)
+    shutil.copy(INST / "win/app.ico", d / "app.ico")
+    (d / "app.manifest").write_text(WIN_MANIFEST.format(ident=ident, v4=v4, description=description), newline="\r\n")
+    strings = {"CompanyName": "Sakura Wars V PC port project", "FileDescription": description, "FileVersion": release,
+               "InternalName": ident, "LegalCopyright": "The port's own code: CC0 1.0. Contains nothing of the game.",
+               "OriginalFilename": filename, "ProductName": "Sakura Wars V PC port", "ProductVersion": release}
+    rc = ['1 ICON "app.ico"', '1 24 "app.manifest"', "1 VERSIONINFO", f"FILEVERSION {v4.replace('.', ',')}",
+          f"PRODUCTVERSION {v4.replace('.', ',')}", "FILEFLAGSMASK 0x3fL", "FILEFLAGS 0x0L", "FILEOS 0x40004L", "FILETYPE 0x1L",
+          "FILESUBTYPE 0x0L", "BEGIN", '  BLOCK "StringFileInfo"', "  BEGIN", '    BLOCK "040904b0"', "    BEGIN"]
+    rc += [f'      VALUE "{k}", "{v}\\0"' for k, v in strings.items()]
+    rc += ["    END", "  END", '  BLOCK "VarFileInfo"', "  BEGIN", '    VALUE "Translation", 0x409, 1200', "  END", "END", ""]
+    (d / "app.rc").write_text("\n".join(rc))
+    run(["llvm-rc", "/no-preprocess", "/fo", "app.res", "app.rc"], cwd=d)
+    return d / "app.res"
 
 APPIMAGETOOL = pins.FILES["appimagetool"]
 APPIMAGE_RUNTIME = pins.FILES["appimage-runtime"]
@@ -1829,7 +1884,8 @@ def build_launcher(a, work):
     run(["clang-cl", "--target=i686-pc-windows-msvc", "/nologo", "/O2", "/MT", "/W3", "/D_CRT_SECURE_NO_WARNINGS", "/DUNICODE", "/D_UNICODE",
          f"/clang:-ffile-prefix-map={PORT}=.", *inc, f"/Fo{objdir}/", "/c", INST / "win/setup_launcher.c", INST / "src/crypto.c"])
     exe = work / "setup_launcher.exe"
-    run(["lld-link", "/nologo", f"/out:{exe}", "/subsystem:console", "/machine:x86", "/Brepro", *lib, objdir / "setup_launcher.obj",
+    res = win_resource(work, "setup", "Sakura Wars V PC port: installer", artifact_names(release_version_cached())["windows"])
+    run(["lld-link", "/nologo", f"/out:{exe}", "/subsystem:console", "/machine:x86", "/Brepro", "/manifest:no", *lib, objdir / "setup_launcher.obj", res,
          objdir / "crypto.obj", "kernel32.lib", "user32.lib", "shell32.lib", "ole32.lib"])
     return exe
 
@@ -1974,10 +2030,19 @@ def finish_artifact(a, windows, work, stage, payload, name, manifest, game_def):
         out = Path(a.out)
         out.mkdir(parents=True, exist_ok=True)
         if windows:
-            arc = out / f"{name}.zip"
+            # the same folder as a plain .zip, for whoever prefers not to run a program that unpacks itself
+            import zipfile
+            arc = out / names["windows_zip"]
             if arc.exists():
                 arc.unlink()
-            run(["7z", "a", "-tzip", "-mx=9", "-bso0", "-bsp0", arc, name], cwd=work)
+            with zipfile.ZipFile(arc, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+                for f in sorted(q for q in stage.rglob("*") if q.is_file()):
+                    zi = zipfile.ZipInfo(f"{name}/{f.relative_to(stage).as_posix()}", date_time=(2026, 1, 1, 0, 0, 0))
+                    zi.compress_type = zipfile.ZIP_DEFLATED
+                    zi.external_attr = 0o644 << 16
+                    with open(f, "rb") as src, z.open(zi, "w", force_zip64=True) as dst:
+                        shutil.copyfileobj(src, dst, 1 << 22)
+            check_no_build_paths_file(arc)
         else:
             arc = out / f"{name}.tar.xz"
             run(["tar", "-C", work, "--owner=0", "--group=0", "--numeric-owner", "-cJf", arc, name], env={**os.environ, "XZ_OPT": "-9 -T0"})

@@ -101,10 +101,12 @@ Windows).
 
 ## Installing
 
-Releases will appear at <https://gitlab.com/johnny-d-cat-group/sakura-wars-v-pc-port/-/releases> (there is none
-yet). Each release has two downloads and a checksum file; neither download contains anything of the game:
+Releases are at <https://gitlab.com/johnny-d-cat-group/sakura-wars-v-pc-port/-/releases>. Each release has these
+downloads and a checksum file; no download contains anything of the game:
 
-- **Windows:** `SakuraWarsV-setup-VERSION-windows-x64.exe`, one program (about 100 MB).
+- **Windows:** `SakuraWarsV-setup-VERSION-windows-x64.exe`, one program (about 100 MB). The same installer as a
+  plain archive: `SakuraWarsV-setup-VERSION-windows-x64.zip` (unpack it anywhere and start `SakuraWarsV-setup.exe`
+  inside), for whoever prefers not to run a program that unpacks itself.
 - **Linux:** `SakuraWarsV-setup-VERSION-x86_64.AppImage`, one file (about 30 MB).
 - `SHA256SUMS`: compare a download with it before running it (Linux: `sha256sum -c SHA256SUMS`; Windows,
   PowerShell: `Get-FileHash SakuraWarsV-setup-VERSION-windows-x64.exe`, and compare by eye).
@@ -116,6 +118,11 @@ yet). Each release has two downloads and a checksum file; neither download conta
    "Run anyway". The first start unpacks it once (about 270 MB, a few seconds) to
    `%LOCALAPPDATA%\SakuraWarsV-installer`. Linux: make the AppImage executable (`chmod +x`, or the file manager's
    properties) and start it; without FUSE, start it with `--appimage-extract-and-run`.
+   **Antivirus:** a few scanners that judge by guesswork flag the Windows setup program as "generic" or "unsafe"
+   (4 of 67 on VirusTotal for 1.0.1; Microsoft Defender and the other well-known ones do not). The reasons are its
+   shape, not its content: it is unsigned and new, it carries a packed folder that it unpacks and starts, and that
+   folder holds a compiler. The `.zip` is the same installer without the self-unpacking part; everything is built
+   from this repository by its pipeline, and `SHA256SUMS` tells a real download from a changed one.
 2. **Checks**: what the computer needs (Windows: nothing; Linux: clang and the 32-bit libraries, with the package
    names when something is missing).
 3. **Task**: new installation; or, for an existing one, add the other version, remove it, repair / update, or

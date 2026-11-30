@@ -607,7 +607,9 @@ Behaviour:
 - **Checks**: `package.py` unpacks the finished exe with a Python implementation of the same format
   (`unpack_sfx`), compares the file list with the staged folder and runs the content, key and path checks on what
   came out; the key scan and the home-path scan also run on the exe file itself.
-- `package.py windows --zip` still makes the folder as a zip (with its old `SakuraWarsV-setup.exe` launcher).
+- `package.py windows` also makes the folder as `SakuraWarsV-setup-VERSION-windows-x64.zip` (with the
+  `SakuraWarsV-setup.exe` launcher that starts the window; `--no-zip` leaves it out). It is a release file since
+  the version after 1.0.1: see "Windows: virus scanners" below. Written with Python's `zipfile` (fixed dates).
 
 Tested (session 20, Wine 11.22, private prefix; docs/bringup.md "Session 20 — release"): first start unpacks in
 about 9 s, cached starts in 0.2 s; GUI tour, US installation (game objects bit-identical), the undub from the discs;
@@ -624,6 +626,26 @@ command line is the same program with arguments (`SakuraWarsV-setup-VERSION-wind
 `install.ps1` (it could not be tested here: Wine has no PowerShell). Whether a download is the real one: its SHA-256
 against the `SHA256SUMS` published with the release (`Get-FileHash` in PowerShell). SmartScreen's behaviour has not been
 documented from a real Windows machine (Wine has none); the note above is what Windows does with unsigned downloads.
+
+### Windows: virus scanners
+
+VirusTotal on the 1.0.1 setup program: 4 of 67 engines flagged it, all with labels that name no malware family
+(Arctic Wolf "Unsafe", Bkav Pro "W32.Malware.<hash>", SecureAge "Malicious", VBA32 "BScope.Trojan.Win32.Generic":
+machine-learning and heuristic verdicts); Microsoft, Kaspersky, ESET, BitDefender and the rest found nothing. What
+such engines react to is the program's shape: unsigned, new, no version information or icon, a large packed
+overlay that it unpacks and starts, and a compiler inside. Done about it (not signing, which needs a paid
+certificate tied to an identity):
+
+- Every Windows program the package makes (`SakuraWarsV-setup-VERSION-windows-x64.exe`, `SakuraWarsV-setup.exe`,
+  `swv-install.exe`, `sakurawars5.exe`) carries version information (product, description, version, file name),
+  an icon (`installer/win/app.ico`, an own drawing made by `installer/win/make_icon.py`) and an application
+  manifest (`asInvoker`: it never asks for elevation), from `win_resource()` in `package.py` (`llvm-rc`, then
+  linked with `/manifest:no`).
+- The `.zip` is published next to the setup program, for whoever (or whichever scanner) objects to a program that
+  unpacks itself.
+
+Whether this changes any engine's verdict is not known until a release built this way is scanned. False-positive
+reports to the vendors are the owner's to send.
 
 ### Results (session 18, 2026-11-28)
 
