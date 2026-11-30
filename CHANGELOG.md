@@ -9,8 +9,9 @@ the release text repeats the section below with the two SHA-256 values. Develope
 
 - **Text edges: Sharp, solid outline.** A third choice for "Text edges" in the PC settings (HOME or F1). The
   border of the movie subtitles becomes one even, opaque dark border with a round rim, instead of the eight
-  translucent overlapping copies the game draws, which show as stamps at high resolution. Off by default
-  (the default stays Sharp); see [deviation 11](docs/deviations/README.md).
+  translucent overlapping copies the game draws, which show as stamps at high resolution. It is the new
+  default; an existing `sakurawars5.ini` keeps what it says (`text_edges=sharp`), so pick it in the settings
+  or use Defaults there. See [deviation 11](docs/deviations/README.md).
 
 ## 1.0 (2026-11-29): first release
 

@@ -479,7 +479,7 @@ extern "C" void swv_gfx_set_text_edges(int on) { s_textEdgesSetting.store(on < 0
 extern "C" int swv_gfx_text_outline_solid(void) {
   static const bool env = [] {
     const char* v = std::getenv("SWV_TEXT_EDGES");
-    return v != nullptr && std::strcmp(v, "solid") == 0;
+    return v == nullptr || *v == 0 || std::strcmp(v, "solid") == 0;  // unset: the default
   }();
   const int set = s_textEdgesSetting.load(std::memory_order_relaxed);
   return (set == 2 || (set < 0 && env)) && swv_gfx_text_edges_active() ? 1 : 0;

@@ -73,7 +73,7 @@ from play-testing and from the project's decisions.
 - [Session 25 — paths](#session-25--paths): every file name UTF-8 inside, UTF-16 at the Windows API (`swv/u8path.h`), long paths with `\\?\`; the game data, the overlay, screenshots and the installation under non-ASCII and long paths; installation folders over 150 characters refused
 - [After session 25 (state at the first release)](#after-session-25-state-at-the-first-release): real Windows (one PC), the pipeline on GitLab's runners
 - [Session 26 — tables](#session-26--tables): the sound envelope tables out of the repository (sustain by formula, attack from the player's dol as a tenth asset include), the save tool's gallery lists read at run time, the inventory of game-derived data; no playthrough statements in the status texts
-- [Session 27 — outline](#session-27--outline): a third Text edges choice, "Sharp, solid outline": opaque outline copies, sixteen on a circle (movie subtitles)
+- [Session 27 — outline](#session-27--outline): a third Text edges choice and the new default, "Sharp, solid outline": opaque outline copies, sixteen on a circle (movie subtitles)
 
 ## Build and run
 
@@ -3851,7 +3851,8 @@ as eight overlapping translucent stamps (darker where they overlap, lumpy rim). 
   same radius: an even border with a round rim. (2) was chosen by the owner, opaque accepted. Not built: a border
   that stays 70 % translucent without overlaps (needs the outline as one shape, in the shader or off screen).
 - **Done.** `text_edges` has a third value `solid` ("Sharp, solid outline" in the PC settings, `SWV_TEXT_EDGES=solid`;
-  the default stays Sharp). `Settings::textEdges` is an int (0 / 1 / 2); the bridge answers
+  first with Sharp as the default, then, on the owner's word, solid as the default; an ini that says
+  `text_edges=sharp` keeps Sharp). `Settings::textEdges` is an int (0 / 1 / 2); the bridge answers
   `swv_gfx_text_outline_solid()`; the change is in the decomp's `GnuTextBuf_DrawText` (`TARGET_PC`), with the
   vertex buffers of `GnuTextBuf_Draw` and `GnuTextParts_Draw` doubled while it is on. Styles with two or more
   copies other than the eight-copy one (style 3, four diagonal copies) only become opaque. Design:
