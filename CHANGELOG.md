@@ -5,7 +5,7 @@ Release notes for players. Each release is published at
 the release text repeats the section below with the two SHA-256 values. Developer details are in
 [docs/bringup.md](docs/bringup.md) and the commit history.
 
-## Unreleased
+## 1.0.2 (2026-11-29)
 
 - **Windows downloads.** The installer is also published as a plain `.zip` (unpack, start
   `SakuraWarsV-setup.cmd`), and the Windows programs now carry version information and an icon. Reason: a few
