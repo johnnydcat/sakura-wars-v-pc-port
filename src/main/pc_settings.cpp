@@ -94,11 +94,11 @@ int set_field(Settings& s, const std::string& key, const std::string& v) {
     return parse_bool(v, &b) ? (s.softGlow = b, F_SOFT_GLOW) : -1;
   }
   if (key == "text_edges") {
-    if (v == "sharp" || v == "original") {
-      s.textEdges = v == "sharp";
+    if (v == "sharp" || v == "original" || v == "solid") {
+      s.textEdges = v == "solid" ? 2 : (v == "sharp" ? 1 : 0);
       return F_TEXT_EDGES;
     }
-    return parse_bool(v, &b) ? (s.textEdges = b, F_TEXT_EDGES) : -1;
+    return parse_bool(v, &b) ? (s.textEdges = b ? 1 : 0, F_TEXT_EDGES) : -1;
   }
   if (key == "map_walk") {
     if (v == "free" || v == "original") {
@@ -193,7 +193,7 @@ std::string field_text(const Settings& s, Field f) {
   case F_VOL_MOVIE: return std::to_string(s.volMovie);
   case F_GAME_VERSION: return s.gameVersion;
   case F_STICK_DEADZONE: return s.stickDeadzone < 0 ? "standard" : std::to_string(s.stickDeadzone);
-  case F_TEXT_EDGES: return s.textEdges ? "sharp" : "original";
+  case F_TEXT_EDGES: return s.textEdges == 2 ? "solid" : (s.textEdges ? "sharp" : "original");
   case F_MAP_WALK: return s.mapWalkFree ? "free" : "original";
   case F_BACKEND: {
     static const char* const names[] = {"auto", "vulkan", "d3d12", "d3d11", "null"};
@@ -520,7 +520,7 @@ void apply_runtime() {
     swv_gfx_set_soft_additive(s.softGlow ? 1 : 0);
   }
   if (first || s.textEdges != applied.textEdges) {
-    swv_gfx_set_text_edges(s.textEdges ? 1 : 0);
+    swv_gfx_set_text_edges(s.textEdges);
   }
   if (first || s.stickDeadzone != applied.stickDeadzone) {
     swv_input_set_stick_deadzone(s.stickDeadzone < 0 ? -1.0f : static_cast<float>(s.stickDeadzone) / 100.0f);

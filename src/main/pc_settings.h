@@ -14,7 +14,8 @@ struct Settings {
   int windowX = 0, windowY = 0;
   int renderScale = -1;           // internal resolution: -1 automatic, N = N x 640x480, 0 = the window's own size
   bool softGlow = true;           // soft edges on additive glows (deviation 1); false = as on the Wii
-  bool textEdges = true;          // sharp edges of the game's text above 640x480 (deviation 11); false = original
+  int textEdges = 1;              // the game's text above 640x480 (deviation 11): 0 = original, 1 = sharp edges,
+                                  // 2 = sharp edges and a solid outline
   bool vsync = false;
   int volMaster = 100, volVoice = 100, volMusic = 100, volSfx = 100, volMovie = 100;  // per cent
   std::string gameVersion;        // "us" | "undub"; empty = the version of the base data tree

@@ -17,7 +17,7 @@ in `docs/controls.md` and `tools/README.md`, not here. Entries are numbered in t
 | 8 | Volume settings: master, voices, music, sound effects, movies | 100 % each = the original mix | leave them at 100 % |
 | 9 | Two installed game versions (US Wii release / undub) chosen by a setting | the version installed first; a one-image installation has no choice | install one image |
 | 10 | Stick dead zone setting | "Standard" = the input handling as before | leave it at Standard |
-| 11 | Above native resolution: the game's text (its font) drawn with sharp edges; the copies that make a text outline joined into one band | on | automatic at 640x480; PC settings "Text edges: Original", or `SWV_TEXT_EDGES=0` |
+| 11 | Above native resolution: the game's text (its font) drawn with sharp edges; the copies that make a text outline joined into one band | on (the solid outline: off) | automatic at 640x480; PC settings "Text edges: Original", or `SWV_TEXT_EDGES=0` |
 | 12 | Free (360-degree) walking on the free-movement maps | on | PC settings "Map walking: Original (Wii)", `map_walk=original`, or `SWV_MAP_WALK=original` |
 | 13 | The Wii Remote wrist-strap screen at start-up is not shown | on | `SWV_STRAP_SCREEN=1` |
 
@@ -245,6 +245,17 @@ glyph. Before / after at 6x: soft letters in a blurred halo, against crisp lette
 outer rim is a little lighter where only one copy covers it (the same 70 % alpha as on the Wii). The outline is
 slightly darker on average (mean brightness of the subtitle band 175 against 186 of 255 on the measured line),
 because the streaks between the copies are now covered.
+
+**Solid outline (a third choice, off by default).** With Sharp, an outline is still the game's eight translucent
+copies: crisp, but each copy can be made out, darker where two or three overlap and with a lumpy rim. "Text edges:
+Sharp, solid outline" (`text_edges=solid`, `SWV_TEXT_EDGES=solid`) changes what the text draw puts out for an
+outline, above 640x480 only: the copies are opaque instead of 70 %, so overlaps cannot be seen, and for the
+eight-copy style (the movie subtitles) there are sixteen copies on a circle of the same 2-pixel radius instead of
+eight on a square, which makes the rim round and even. The result is one dark border of a single colour (the
+outline's own colour, RGB 0x181818) around the letters. It departs from the Wii in two visible ways: the movie no
+longer shows through the border, and the border's corners are rounder and its diagonal reach shorter (2 pixels
+instead of 2.8). Text that fades (a per-character fade, or a faded text group) would show the overlaps again while
+it is translucent; the movie subtitles appear and disappear within one frame, so they never do.
 
 Only the two font textures are touched: the game's font registers their texel buffers with the graphics bridge
 (decomp `TARGET_PC`), and the text draw marks which of its quads are outline copies. Art that shows text (title

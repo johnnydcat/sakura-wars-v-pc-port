@@ -472,7 +472,18 @@ extern "C" void swv_gfx_glyph_texture(const void* data, unsigned int bytes) {
   }
 }
 
-extern "C" void swv_gfx_set_text_edges(int on) { s_textEdgesSetting.store(on < 0 ? -1 : (on ? 1 : 0)); }
+extern "C" void swv_gfx_set_text_edges(int on) { s_textEdgesSetting.store(on < 0 ? -1 : (on > 2 ? 1 : on)); }
+
+// "Sharp, solid outline": asked by the game's text draw (decomp GnuTextBuf_DrawText), which then makes the copies of
+// an outline opaque and puts them on a circle. Only while the sharp edges are drawn at all.
+extern "C" int swv_gfx_text_outline_solid(void) {
+  static const bool env = [] {
+    const char* v = std::getenv("SWV_TEXT_EDGES");
+    return v != nullptr && std::strcmp(v, "solid") == 0;
+  }();
+  const int set = s_textEdgesSetting.load(std::memory_order_relaxed);
+  return (set == 2 || (set < 0 && env)) && swv_gfx_text_edges_active() ? 1 : 0;
+}
 
 extern "C" void swv_gfx_invalidate_range(const void* addr, unsigned int len) {
   const auto lo = reinterpret_cast<uintptr_t>(addr);

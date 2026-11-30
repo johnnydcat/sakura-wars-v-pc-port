@@ -339,6 +339,13 @@ the font textures gets a sharp edge:
   the alpha at eight points half a texel round the sample before the edge (the shape widened by half a texel),
   which closes the stripes. Vertices and draw order are the game's; a single shadow copy keeps mode 1. Half a
   texel was chosen on the 6x subtitle crops among 0, 0.5, 0.6, 0.75 (0: stripes; above 0.5: heavier outline).
+* **Solid outline** (setting value 2, `swv_gfx_text_outline_solid()`, non-zero only while text edges are active).
+  Nothing changes in the bridge or the shader: the game's text draw (decomp `GnuTextBuf_DrawText`, `TARGET_PC`)
+  asks it per glyph with an outline style of two or more copies and then (a) gives the copies the full alpha
+  (times the glyph's fade) and (b) for the eight-copy style puts out sixteen copies at 22.5° steps on a circle of
+  radius `glyph->f14` instead of the 3x3 grid. The copies are still marked as outline copies, so mode 2 (widened
+  by half a texel) closes the ring to the glyph. Both callers that size the vertex buffer from the text's quad
+  count (`GnuTextBuf_Draw`, `GnuTextParts_Draw`) double it while the setting is on.
 * **Scope checks.** `SWV_DUMP_PRIMS` prints `[gx] text edges: maps M mode N` at every change; replaying a dump
   with the TEV orders of each draw shows which loaded textures were drawn with the treatment (`docs/bringup.md`,
   "Session 18 — font": only the 512x128 CI4 font texture). At 640x480 no command is ever sent and the list nodes

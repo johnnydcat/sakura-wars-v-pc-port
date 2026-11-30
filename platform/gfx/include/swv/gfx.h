@@ -58,7 +58,9 @@ void swv_gfx_set_ui_callback(int (*fn)(void));
 void swv_gfx_set_render_scale(int n);
 void swv_gfx_set_soft_additive(int on);
 /* Text edges (docs/deviations/README.md entry 11): 1 = above 640x480 the font's glyph textures are drawn with
- * sharp alpha edges, 0 = filtered as on the Wii, -1 = unset (SWV_TEXT_EDGES decides; default sharp).
+ * sharp alpha edges, 2 = the same and outlines are solid (swv_gfx_text_outline_solid: the game's text draw then
+ * makes the copies of an outline opaque, sixteen on a circle), 0 = filtered as on the Wii, -1 = unset
+ * (SWV_TEXT_EDGES decides; default sharp).
  * Game side (the game code declares these itself): swv_gfx_glyph_texture registers the texel buffers of the
  * font's glyph textures (bytes 0 when one is freed); only textures whose data lies in one of them are treated.
  * swv_gfx_text_edges_active: non-zero while they are (setting on, render size above 640x480).
@@ -67,6 +69,7 @@ void swv_gfx_set_soft_additive(int on);
 void swv_gfx_set_text_edges(int on);
 void swv_gfx_glyph_texture(const void *data, unsigned int bytes);
 int swv_gfx_text_edges_active(void);
+int swv_gfx_text_outline_solid(void);
 void swv_gfx_text_outline(int outline);
 /* The start-up check of the sharp text edges (text_test.cpp, docs/gfx_bridge.md): a test card drawn through the
  * same shader path inside the game's first GXInit and read back a few frames later. 1 = passed, 0 = pending or not

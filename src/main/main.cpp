@@ -877,7 +877,7 @@ void log_display_summary(const char* when) {
                when, backend_name(g_backend), g_adapterName.empty() ? "?" : g_adapterName.c_str(), ww, wh, pw, ph,
                scale, x, y, fs ? "fullscreen" : "windowed", as.fb_width, as.fb_height,
                s.renderScale < 0 ? "automatic" : (s.renderScale == 0 ? "window" : std::to_string(s.renderScale).c_str()),
-               s.textEdges ? "sharp" : "original",
+               s.textEdges == 2 ? "sharp, solid outline" : (s.textEdges ? "sharp" : "original"),
                [] {
                  switch (swv_gfx_text_edges_check()) {
                  case 1: return "passed";
@@ -1159,8 +1159,9 @@ int main(int argc, char** argv) {
     swvpc::override_value("soft_glow", std::atoi(e) != 0 ? "1" : "0");
   }
   if (const char* e = std::getenv("SWV_TEXT_EDGES")) {
-    swvpc::override_value("text_edges", std::strcmp(e, "0") == 0 || std::strcmp(e, "original") == 0 ? "original"
-                                                                                                         : "sharp");
+    swvpc::override_value("text_edges", std::strcmp(e, "0") == 0 || std::strcmp(e, "original") == 0
+                                            ? "original"
+                                            : (std::strcmp(e, "solid") == 0 ? "solid" : "sharp"));
   }
   if (const char* e = std::getenv("SWV_MAP_WALK")) {
     swvpc::override_value("map_walk", std::strcmp(e, "0") == 0 || std::strcmp(e, "original") == 0 ? "original" : "free");

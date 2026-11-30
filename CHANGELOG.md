@@ -5,6 +5,13 @@ Release notes for players. Each release is published at
 the release text repeats the section below with the two SHA-256 values. Developer details are in
 [docs/bringup.md](docs/bringup.md) and the commit history.
 
+## Unreleased
+
+- **Text edges: Sharp, solid outline.** A third choice for "Text edges" in the PC settings (HOME or F1). The
+  border of the movie subtitles becomes one even, opaque dark border with a round rim, instead of the eight
+  translucent overlapping copies the game draws, which show as stamps at high resolution. Off by default
+  (the default stays Sharp); see [deviation 11](docs/deviations/README.md).
+
 ## 1.0 (2026-11-29): first release
 
 The first public release of the PC port of *Sakura Wars: So Long, My Love* (Wii, US release). It contains nothing

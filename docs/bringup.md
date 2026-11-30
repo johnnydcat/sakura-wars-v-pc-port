@@ -73,6 +73,7 @@ from play-testing and from the project's decisions.
 - [Session 25 — paths](#session-25--paths): every file name UTF-8 inside, UTF-16 at the Windows API (`swv/u8path.h`), long paths with `\\?\`; the game data, the overlay, screenshots and the installation under non-ASCII and long paths; installation folders over 150 characters refused
 - [After session 25 (state at the first release)](#after-session-25-state-at-the-first-release): real Windows (one PC), the pipeline on GitLab's runners
 - [Session 26 — tables](#session-26--tables): the sound envelope tables out of the repository (sustain by formula, attack from the player's dol as a tenth asset include), the save tool's gallery lists read at run time, the inventory of game-derived data; no playthrough statements in the status texts
+- [Session 27 — outline](#session-27--outline): a third Text edges choice, "Sharp, solid outline": opaque outline copies, sixteen on a circle (movie subtitles)
 
 ## Build and run
 
@@ -3838,3 +3839,27 @@ Found on the way (not changed here):
   `winemenubuilder.exe=d` override, and Wine rewrote six existing `wine-extension-*.desktop` file associations of
   the user's desktop (and re-exported their icons) to point at the private prefix; the `Exec=` lines were set
   back to the user's own prefix. Every Wine call needs that override.
+
+## Session 27 — outline
+
+Request after the 1.0 release: the border of the movie subtitles should be solid; at 6x with Sharp text it shows
+as eight overlapping translucent stamps (darker where they overlap, lumpy rim). That is the game's outline method
+(session 17), only made visible by the sharp edges.
+
+- **Tried** (environment switch, first subtitle line of mv1000 at 6x, `--autostart 60`, frame 3000): (1) the eight
+  copies opaque: one colour, the rim still shows the eight stamps; (2) opaque and sixteen copies on a circle of the
+  same radius: an even border with a round rim. (2) was chosen by the owner, opaque accepted. Not built: a border
+  that stays 70 % translucent without overlaps (needs the outline as one shape, in the shader or off screen).
+- **Done.** `text_edges` has a third value `solid` ("Sharp, solid outline" in the PC settings, `SWV_TEXT_EDGES=solid`;
+  the default stays Sharp). `Settings::textEdges` is an int (0 / 1 / 2); the bridge answers
+  `swv_gfx_text_outline_solid()`; the change is in the decomp's `GnuTextBuf_DrawText` (`TARGET_PC`), with the
+  vertex buffers of `GnuTextBuf_Draw` and `GnuTextParts_Draw` doubled while it is on. Styles with two or more
+  copies other than the eight-copy one (style 3, four diagonal copies) only become opaque. Design:
+  `docs/gfx_bridge.md`, "Solid outline"; deviation 11.
+- **Checked.** 6x crops of the line, Sharp against solid (workspace `subtitle-outline-experiment/`, not in the
+  repository). At 3x with the ini value, every frame from 2600 to 3260 of the opening movie: each subtitle line
+  appears and disappears within one frame (dark pixels of the band 0 to 35273 and back), so the overlaps a
+  translucent fade would show do not occur there. Log: `text edges sharp, solid outline (check: passed)`. Wii
+  `main.dol` SHA-1 unchanged (`bcac2ab2…`).
+- **Not checked.** Text of the four-copy style or outlined text that fades (none was found on screen in these
+  runs); the gallery's movie viewer (same draw); Windows.

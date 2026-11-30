@@ -83,9 +83,10 @@ const Row kRows[R_COUNT] = {
      "Soft: additive glows fade out to nothing. As on the Wii: their faint outer part is cut off, which leaves a "
      "thin outline around some glows."},
     {nullptr, "Text edges", CHOICE, R_TEXT,
-     "Above 1x. Sharp: the game's text and its outline keep crisp edges at any resolution. Original: the font is "
-     "magnified with the soft edges of the Wii's filtering. Sharp is checked at every start; if the check fails, "
-     "the text is drawn as Original (see sakurawars5.log)."},
+     "Above 1x. Sharp: the game's text and its outline keep crisp edges at any resolution. Sharp, solid outline: "
+     "also, the outline of outlined text (movie subtitles) is one even, opaque border instead of translucent "
+     "overlapping copies. Original: the font is magnified with the soft edges of the Wii's filtering. Sharp is "
+     "checked at every start; if the check fails, the text is drawn as Original (see sakurawars5.log)."},
     {nullptr, "VSync", CHOICE, R_VSYNC,
      "Off: the game paces itself at 59.94 frames per second. On: frames are also synchronised with the display."},
     {nullptr, "Graphics backend", CHOICE, R_BACKEND, ""},  // help: backend_help()
@@ -229,7 +230,13 @@ std::string choice_text(int id) {
     return b;
   case R_GLOW: return s.softGlow ? "Soft" : "As on the Wii";
   case R_TEXT:  // the start-up check (docs/options.md) failed: the text is drawn as Original whatever the setting
-    return s.textEdges ? (swv_gfx_text_edges_check() < 0 ? "Sharp (failed check: Original)" : "Sharp") : "Original";
+    if (s.textEdges == 0) {
+      return "Original";
+    }
+    if (swv_gfx_text_edges_check() < 0) {
+      return s.textEdges == 2 ? "Sharp, solid outline (failed check: Original)" : "Sharp (failed check: Original)";
+    }
+    return s.textEdges == 2 ? "Sharp, solid outline" : "Sharp";
   case R_VSYNC: return s.vsync ? "On" : "Off";
   case R_MAPWALK: return s.mapWalkFree ? "Free (360\xc2\xb0)" : "Original (Wii)";
   case R_VERSION:
@@ -272,7 +279,7 @@ void change(int id, int dir) {
     break;
   }
   case R_GLOW: s.softGlow = !s.softGlow; break;
-  case R_TEXT: s.textEdges = !s.textEdges; break;
+  case R_TEXT: s.textEdges = (s.textEdges + dir + 3) % 3; break;
   case R_VSYNC: s.vsync = !s.vsync; break;
   case R_MAPWALK: s.mapWalkFree = !s.mapWalkFree; break;
   case R_VERSION: s.gameVersion = pending_version() == "undub" ? "us" : "undub"; break;
